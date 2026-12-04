@@ -64,12 +64,12 @@ final class SupplyReminderServiceTests: XCTestCase {
         var changed = entry(); changed.day = 5
         _ = await service.save(changed)
         await service.reconcile()
-        XCTAssertEqual(client.requests.count, 2)
+        XCTAssertEqual(client.requests.count, 3)
         XCTAssertEqual(try repo.loadSupply().reminder?.history.count, 1)
         await service.setHandledOrDisabled(handled: true)
         XCTAssertTrue(service.status.hasPrefix("Handled"))
         XCTAssertEqual(Set(client.requests.keys), ["dosetap_dose2_alarm"])
-        XCTAssertEqual(Set(client.removed), [SupplyReminderService.requestID])
+        XCTAssertEqual(Set(client.removed), Set(SupplyReminderService.allRequestIDs))
     }
 
     func testPermissionFailureSilentDropAndRetryRetainSourceWithoutFalseSuccess() async throws {
@@ -210,6 +210,51 @@ final class SupplyReminderServiceTests: XCTestCase {
         let current = try XCTUnwrap(repo.loadSupply().reminder?.current)
         XCTAssertEqual(current.day, 7)
         XCTAssertEqual(current.source, "snoozed_tomorrow")
+    }
+
+    func testBeforeRunningOutModeSchedulesCallByAndFollowUpAndAdvancesThroughCallStates() async throws {
+        let client = Client()
+        client.requests["dosetap_dose2_alarm"] = UNNotificationRequest(identifier: "dosetap_dose2_alarm",
+            content: UNMutableNotificationContent(), trigger: UNTimeIntervalNotificationTrigger(timeInterval: 60, repeats: false))
+        let repo = SessionRepository(storage: EventStorage.inMemory())
+        let utc = TimeZone(secondsFromGMT: 0)!
+        let jul1 = ISO8601DateFormatter().date(from: "2026-07-01T14:00:00Z")!
+        let service = SupplyReminderService(repository: repo, client: client, now: { jul1 }, timeZone: { utc })
+
+        // 1 full bottle (90 g) + 0 sealed at 9 g/night -> 10 nights -> out Jul 11 -> call by Jul 4.
+        let checked = await service.change { value in
+            try value.recordShelfCheck(
+                SupplyShelfCheck(checkedAt: jul1, checkedDay: "2026-07-01", recordedAt: jul1, sealedBottleCount: 0, openBottle: .full),
+                plan: SupplyDosePlanEntry(dose1Mg: 4_500, dose2Mg: 4_500, effectiveDay: "2026-07-01", recordedAt: jul1),
+                now: jul1
+            )
+        }
+        XCTAssertTrue(checked)
+        var entry = SupplyReminderEntry(year: 2026, month: 7, day: 1, hour: 9, minute: 0)
+        entry.mode = .beforeRunningOut
+        entry.leadDays = 7
+        entry.timeZonePolicy = "entered-time-zone-v1"
+        entry.enteredTimeZoneIdentifier = "GMT"
+        let saved = await service.save(entry)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(service.estimate?.callByDay, "2026-07-04")
+        XCTAssertNotNil(client.requests[SupplyReminderService.requestID])
+        XCTAssertNotNil(client.requests[SupplyReminderService.followUpRequestID], "D3: 2-day uncalled follow-up must be scheduled")
+        XCTAssertNotNil(client.requests["dosetap_dose2_alarm"])
+
+        // Mark called with expected delivery Jul 9 -> switches follow-up to Jul 10 (late delivery).
+        let called = await service.markPharmacyCalled(expectedDeliveryDay: "2026-07-09")
+        XCTAssertTrue(called)
+        XCTAssertEqual(try repo.loadSupply().refillWorkflow?.phase, .deliveryExpected)
+        XCTAssertEqual(client.requests[SupplyReminderService.followUpRequestID]?.content.userInfo["supplyFollowUpKind"] as? String, "late_delivery")
+
+        // Delivery arrives (3 bottles) + update reminder -> resets workflow to idle and pushes call-by out.
+        let arrived = await service.recordDeliveryArrived(count: 3, receivedAt: jul1, updateReminderToSuggested: true)
+        XCTAssertTrue(arrived)
+        XCTAssertEqual(try repo.loadSupply().refillWorkflow?.phase, .idle)
+        XCTAssertEqual(service.estimate?.estimatedSealedBottles, 3)
+        XCTAssertEqual(service.estimate?.nightsLeft, 40)
+        XCTAssertNotNil(client.requests["dosetap_dose2_alarm"])
     }
 
 }

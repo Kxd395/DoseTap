@@ -19,7 +19,7 @@ struct SupplyUsageSummary: Equatable {
 }
 
 private typealias SupplyDoseRow = (id: String, type: CanonicalDoseEventType?, time: Date, day: String,
-                                   session: String?, conflictingIdentity: Bool)
+                                   session: String?, conflictingIdentity: Bool, amountMg: Int?)
 
 extension EventStorage {
     /// Both supply projections use the same checked logical-date groups, including
@@ -54,6 +54,33 @@ extension EventStorage {
             && group.filter { $0.type == .dose2 }.count <= 1
     }
 
+    /// Per-night summary of unambiguous taken/skipped doses for supply estimation.
+    func supplyNightDoseRecords() throws -> [SupplyNightDoseRecord] {
+        var result: [SupplyNightDoseRecord] = []
+        for group in try supplyDoseGroups() {
+            guard unambiguousSupplyGroup(group), let day = group.first?.day else { continue }
+            var rec = SupplyNightDoseRecord(sessionDay: day)
+            for row in group {
+                switch row.type {
+                case .dose1:
+                    rec.dose1Taken = true
+                    if let mg = row.amountMg { rec.dose1AmountMg = mg }
+                case .dose2:
+                    rec.dose2Taken = true
+                    if let mg = row.amountMg { rec.dose2AmountMg = mg }
+                case .dose2Skipped:
+                    rec.dose2Skipped = true
+                case .extraDose:
+                    rec.extraDosesMg.append(row.amountMg)
+                default:
+                    break
+                }
+            }
+            if rec.hasAnyRecord { result.append(rec) }
+        }
+        return result.sorted { $0.sessionDay < $1.sessionDay }
+    }
+
     /// One SELECT supplies the snapshot; conflicts outside the requested time
     /// range still participate in date/session identity and duplicate checks.
     private func supplyDoseGroups() throws -> [[SupplyDoseRow]] {
@@ -74,7 +101,7 @@ extension EventStorage {
             SELECT session_id, COUNT(DISTINCT session_date) AS n FROM identities
             WHERE session_id IS NOT NULL AND session_id != session_date GROUP BY session_id
         )
-        SELECT e.id, e.event_type, e.timestamp, e.session_date, e.session_id, COALESCE(i.n, 0), COALESCE(d.n, 0)
+        SELECT e.id, e.event_type, e.timestamp, e.session_date, e.session_id, COALESCE(i.n, 0), COALESCE(d.n, 0), e.metadata
         FROM dose_events e LEFT JOIN identity_counts i ON i.session_date = e.session_date
         LEFT JOIN session_date_counts d ON d.session_id = e.session_id
         """) { stmt in
@@ -92,8 +119,16 @@ extension EventStorage {
             if sqlite3_column_type(stmt, 4) == SQLITE_NULL { session = nil }
             else { let raw = try text(4, allowEmpty: true); session = raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : raw }
             guard sqlite3_column_type(stmt, 5) == SQLITE_INTEGER, sqlite3_column_type(stmt, 6) == SQLITE_INTEGER else { throw SupplyStorageError.invalid }
+            var parsedMg: Int? = nil
+            if sqlite3_column_type(stmt, 7) == SQLITE_TEXT, let rawMeta = try? text(7, allowEmpty: true),
+               let data = rawMeta.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let mg = obj["amount_mg"] as? Int, mg > 0 { parsedMg = mg }
+                else if let mg = obj["dose_mg"] as? Int, mg > 0 { parsedMg = mg }
+            }
             return (id: id, type: CanonicalDoseEventType(canonicalizing: type), time: time, day: day, session: session,
-                    conflictingIdentity: sqlite3_column_int64(stmt, 5) != 1 || sqlite3_column_int64(stmt, 6) != 1)
+                    conflictingIdentity: sqlite3_column_int64(stmt, 5) != 1 || sqlite3_column_int64(stmt, 6) != 1,
+                    amountMg: parsedMg)
         }
         return Array(Dictionary(grouping: rows, by: \.day).values)
     }
@@ -133,6 +168,9 @@ extension SessionRepository {
     }
     func supplyUsage(since: Date, through: Date) throws -> SupplyUsageSummary {
         try storage.supplyUsage(since: since, through: through)
+    }
+    func supplyNightDoseRecords() throws -> [SupplyNightDoseRecord] {
+        try storage.supplyNightDoseRecords()
     }
     func loadSupply() throws -> SupplyBackup { try storage.loadSupply() }
     func saveSupply(_ value: SupplyBackup) throws {

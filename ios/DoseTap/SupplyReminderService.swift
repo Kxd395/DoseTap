@@ -6,10 +6,18 @@ import DoseCore
 @MainActor
 final class SupplyReminderService: ObservableObject {
     nonisolated static let requestID = "dosetap_supply_order_reminder"
+    nonisolated static let followUpRequestID = "dosetap_supply_order_followup"
+    nonisolated static let allRequestIDs = [requestID, followUpRequestID]
+    nonisolated static func owns(_ identifier: String) -> Bool {
+        identifier == requestID || identifier == followUpRequestID
+    }
     static let shared = SupplyReminderService(repository: .shared, client: SystemAlarmNotificationCenterClient())
 
     @Published private(set) var backup: SupplyBackup?
+    @Published private(set) var estimate: SupplyEstimate?
     @Published private(set) var status = "Not checked"
+    @Published private(set) var followUpStatus: String?
+    @Published private(set) var suggestedEarlierCallByDay: String?
     @Published private(set) var isBusy = false
     @Published private(set) var needsSettings = false
     @Published private(set) var isReminderDue = false
@@ -86,17 +94,104 @@ final class SupplyReminderService: ObservableObject {
         guard let tomorrow = calendar.date(byAdding: .day, value: 1, to: currentNow) else { return false }
         let parts = calendar.dateComponents([.year, .month, .day], from: tomorrow)
         guard let year = parts.year, let month = parts.month, let day = parts.day else { return false }
+        let tomorrowDay = SupplyCivilDay.string(year: year, month: month, day: day)
         return await change(requestPermission: true) { value in
-            guard var document = value.reminder else { return }
-            var entry = document.current
-            entry.mode = .reminderDate
-            entry.year = year
-            entry.month = month
-            entry.day = day
+            if var document = value.reminder {
+                var entry = document.current
+                entry.mode = .reminderDate
+                entry.year = year
+                entry.month = month
+                entry.day = day
+                entry.enabled = true
+                entry.handledAt = nil
+                document.replace(with: entry, at: currentNow, source: "snoozed_tomorrow")
+                value.reminder = document
+            } else {
+                try value.snoozeRefillCall(untilDay: tomorrowDay, at: currentNow, now: currentNow)
+            }
+        }
+    }
+
+    func markPharmacyCalled(expectedDeliveryDay: String? = nil) async -> Bool {
+        let currentNow = now()
+        return await change(requestPermission: expectedDeliveryDay != nil) { value in
+            try value.markPharmacyCalled(at: currentNow, expectedDeliveryDay: expectedDeliveryDay, now: currentNow)
+            if var document = value.reminder {
+                var entry = document.current
+                entry.enabled = false
+                entry.handledAt = currentNow
+                document.replace(with: entry, at: currentNow, source: "pharmacy_called")
+                value.reminder = document
+            }
+        }
+    }
+
+    func setExpectedDelivery(day: String) async -> Bool {
+        let currentNow = now()
+        return await change(requestPermission: true) { value in
+            try value.setExpectedDelivery(day: day, at: currentNow, now: currentNow)
+        }
+    }
+
+    func recordDeliveryArrived(count: Int, receivedAt: Date, updateReminderToSuggested: Bool = false) async -> Bool {
+        let currentNow = now()
+        let zone = timeZone()
+        return await change(requestPermission: updateReminderToSuggested) { value in
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = zone
+            let receivedDay = min(calendar.startOfDay(for: receivedAt), currentNow)
+            try value.recordDeliveryArrived(count: count, receivedAt: receivedDay, recordedAt: currentNow, now: currentNow)
+            if updateReminderToSuggested {
+                let today = SupplyCivilDay.dayString(for: currentNow, in: zone)
+                let nights = (try? repository.supplyNightDoseRecords()) ?? []
+                let lead = value.reminder?.current.leadDays ?? SupplyEstimateEngine.defaultLeadDays
+                let updatedEst = SupplyEstimateEngine.estimate(supply: value, nightRecords: nights, todayDay: today, now: currentNow, leadDays: lead, timeZone: zone)
+                if updatedEst.status == .available, let parts = SupplyCivilDay.dateComponents(from: updatedEst.callByDay) {
+                    var entry = value.reminder?.current ?? SupplyReminderEntry(year: parts.year, month: parts.month, day: parts.day, hour: 9, minute: 0)
+                    entry.mode = .beforeRunningOut
+                    entry.year = parts.year
+                    entry.month = parts.month
+                    entry.day = parts.day
+                    entry.leadDays = lead
+                    entry.enabled = true
+                    entry.handledAt = nil
+                    entry.timeZonePolicy = "entered-time-zone-v1"
+                    entry.enteredTimeZoneIdentifier = zone.identifier
+                    if var doc = value.reminder {
+                        doc.replace(with: entry, at: currentNow, source: "delivery_arrived")
+                        value.reminder = doc
+                    } else {
+                        entry.changedAt = currentNow
+                        entry.source = "delivery_arrived"
+                        value.reminder = SupplyReminderDocument(current: entry)
+                    }
+                }
+            }
+        }
+    }
+
+    func adoptEarlierCallByDate(_ day: String) async -> Bool {
+        guard let parts = SupplyCivilDay.dateComponents(from: day) else { return false }
+        let currentNow = now()
+        let zone = timeZone()
+        return await change(requestPermission: true) { value in
+            var entry = value.reminder?.current ?? SupplyReminderEntry(year: parts.year, month: parts.month, day: parts.day, hour: 9, minute: 0)
+            entry.mode = .beforeRunningOut
+            entry.year = parts.year
+            entry.month = parts.month
+            entry.day = parts.day
             entry.enabled = true
             entry.handledAt = nil
-            document.replace(with: entry, at: currentNow, source: "snoozed_tomorrow")
-            value.reminder = document
+            entry.timeZonePolicy = "entered-time-zone-v1"
+            entry.enteredTimeZoneIdentifier = zone.identifier
+            if var doc = value.reminder {
+                doc.replace(with: entry, at: currentNow, source: "adopted_call_by")
+                value.reminder = doc
+            } else {
+                entry.changedAt = currentNow
+                entry.source = "adopted_call_by"
+                value.reminder = SupplyReminderDocument(current: entry)
+            }
         }
     }
 
@@ -119,9 +214,14 @@ final class SupplyReminderService: ObservableObject {
         client.removePendingRequests(withIdentifiers: [Self.requestID])
     }
 
+    private func cancelFollowUp() {
+        client.removePendingRequests(withIdentifiers: [Self.followUpRequestID])
+        client.removeDeliveredNotifications(withIdentifiers: [Self.followUpRequestID])
+    }
+
     private func cancel() {
-        client.removePendingRequests(withIdentifiers: [Self.requestID])
-        client.removeDeliveredNotifications(withIdentifiers: [Self.requestID])
+        client.removePendingRequests(withIdentifiers: Self.allRequestIDs)
+        client.removeDeliveredNotifications(withIdentifiers: Self.allRequestIDs)
     }
 
     private func stillCurrent(_ generation: UInt) -> Bool {
@@ -134,34 +234,125 @@ final class SupplyReminderService: ObservableObject {
         return true
     }
 
+    private func resolveFireDate(for entry: SupplyReminderEntry, estimate: SupplyEstimate?, zone: TimeZone) -> (date: Date, effectiveZone: TimeZone)? {
+        let effectiveZone: TimeZone
+        if entry.timeZonePolicy == "entered-time-zone-v1", let pinned = TimeZone(identifier: entry.enteredTimeZoneIdentifier) {
+            effectiveZone = pinned
+        } else {
+            effectiveZone = zone
+        }
+        if entry.mode == .beforeRunningOut, let est = estimate, est.status == .available,
+           let parts = SupplyCivilDay.dateComponents(from: est.callByDay) {
+            var dynamic = entry
+            dynamic.mode = .reminderDate
+            dynamic.year = parts.year
+            dynamic.month = parts.month
+            dynamic.day = parts.day
+            guard let date = dynamic.fireDate(in: effectiveZone) else { return nil }
+            return (date, effectiveZone)
+        }
+        guard let date = entry.fireDate(in: effectiveZone) else { return nil }
+        return (date, effectiveZone)
+    }
+
+    private func civilFireDate(day: String, hour: Int, minute: Int, zone: TimeZone) -> Date? {
+        guard let parts = SupplyCivilDay.dateComponents(from: day) else { return nil }
+        var entry = SupplyReminderEntry(year: parts.year, month: parts.month, day: parts.day, hour: hour, minute: minute)
+        entry.mode = .reminderDate
+        return entry.fireDate(in: zone)
+    }
+
     private func reconcileLocked(requestPermission: Bool) async {
         needsSettings = false
         isReminderDue = false
         scheduledFireDate = nil
+        suggestedEarlierCallByDay = nil
+        followUpStatus = nil
         status = "Checking reminder…"
         backup = nil
+        estimate = nil
         do {
-            backup = try repository.loadSupply()
+            let loaded = try repository.loadSupply()
+            backup = loaded
             let generation = repository.supplyGeneration
-            guard let entry = backup?.reminder?.current else {
-                cancel(); status = "Disabled — no reminder set"; return
+            let zone = timeZone()
+            let currentNow = now()
+            let todayDay = SupplyCivilDay.dayString(for: currentNow, in: zone)
+            let lead = loaded.reminder?.current.leadDays ?? SupplyEstimateEngine.defaultLeadDays
+            if let nightRecords = try? repository.supplyNightDoseRecords() {
+                estimate = SupplyEstimateEngine.estimate(
+                    supply: loaded,
+                    nightRecords: nightRecords,
+                    todayDay: todayDay,
+                    now: currentNow,
+                    leadDays: lead,
+                    timeZone: zone
+                )
             }
-            guard entry.enabled, entry.handledAt == nil else {
-                cancel()
-                status = entry.handledAt == nil ? "Disabled" : "Handled — acknowledged in DoseTap"
+            let wf = loaded.refillWorkflow
+
+            guard let entry = loaded.reminder?.current else {
+                cancelPending()
+                client.removeDeliveredNotifications(withIdentifiers: [Self.requestID])
+                status = "Disabled — no reminder set"
+                await reconcileFollowUp(
+                    backup: loaded,
+                    primaryFireDate: nil,
+                    hour: 9,
+                    minute: 0,
+                    zone: zone,
+                    generation: generation,
+                    requestPermission: requestPermission
+                )
                 return
             }
-            let zone = timeZone()
-            guard let fireDate = entry.fireDate(in: zone) else {
-                cancelPending(); status = "Needs attention: this local time does not exist. Choose another time."; return
+            guard entry.enabled, entry.handledAt == nil else {
+                client.removePendingRequests(withIdentifiers: [Self.requestID])
+                client.removeDeliveredNotifications(withIdentifiers: [Self.requestID])
+                status = entry.handledAt == nil ? "Disabled" : "Handled — acknowledged in DoseTap"
+                await reconcileFollowUp(
+                    backup: loaded,
+                    primaryFireDate: nil,
+                    hour: entry.hour,
+                    minute: entry.minute,
+                    zone: zone,
+                    generation: generation,
+                    requestPermission: requestPermission
+                )
+                return
             }
+            guard let resolved = resolveFireDate(for: entry, estimate: estimate, zone: zone) else {
+                cancelPending(); cancelFollowUp()
+                status = "Needs attention: this local time does not exist. Choose another time."
+                return
+            }
+            let fireDate = resolved.date
+            let effectiveZone = resolved.effectiveZone
             scheduledFireDate = fireDate
-            guard fireDate > now() else {
+
+            // Never move a manually set date later; offer "Use earlier date" if suggestion is earlier.
+            if entry.mode != .beforeRunningOut, let est = estimate, est.status == .available {
+                let manualDay = SupplyCivilDay.dayString(for: fireDate, in: effectiveZone)
+                if est.callByDay < manualDay {
+                    suggestedEarlierCallByDay = est.callByDay
+                }
+            }
+
+            guard fireDate > currentNow else {
                 // Keep any delivered notification in Notification Center until the user
                 // explicitly marks it handled, disables, deletes, or reschedules it.
                 cancelPending()
-                isReminderDue = true
+                isReminderDue = (wf?.phase != .called && wf?.phase != .deliveryExpected)
                 status = "Needs attention: reminder date has arrived. Mark handled or choose a new date."
+                await reconcileFollowUp(
+                    backup: loaded,
+                    primaryFireDate: fireDate,
+                    hour: entry.hour,
+                    minute: entry.minute,
+                    zone: effectiveZone,
+                    generation: generation,
+                    requestPermission: requestPermission
+                )
                 return
             }
             var authorization = await client.authorizationStatus()
@@ -178,9 +369,9 @@ final class SupplyReminderService: ObservableObject {
                 return
             }
             var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = zone
+            calendar.timeZone = effectiveZone
             var parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: fireDate)
-            parts.timeZone = zone
+            parts.timeZone = effectiveZone
             parts.calendar = calendar
             let content = UNMutableNotificationContent()
             content.title = "DoseTap"
@@ -193,7 +384,8 @@ final class SupplyReminderService: ObservableObject {
             guard stillCurrent(generation) else { return }
             if !pending.contains(where: { matches($0, expected: request, fireDate: fireDate) }) {
                 // Replacing this stable identifier cannot touch a medication alarm.
-                cancel()
+                client.removePendingRequests(withIdentifiers: [Self.requestID])
+                client.removeDeliveredNotifications(withIdentifiers: [Self.requestID])
                 try await client.add(request)
                 guard stillCurrent(generation) else { return }
             }
@@ -202,11 +394,99 @@ final class SupplyReminderService: ObservableObject {
             guard verified.contains(where: { matches($0, expected: request, fireDate: fireDate) }) else {
                 cancel(); status = "Failed: iOS did not confirm the reminder. Retry scheduling."; return
             }
-            status = "Scheduled: \(fireDate.formatted(date: .abbreviated, time: .shortened)) (\(zone.identifier))"
+            status = "Scheduled: \(fireDate.formatted(date: .abbreviated, time: .shortened)) (\(effectiveZone.identifier))"
+            await reconcileFollowUp(
+                backup: loaded,
+                primaryFireDate: fireDate,
+                hour: entry.hour,
+                minute: entry.minute,
+                zone: effectiveZone,
+                generation: generation,
+                requestPermission: false
+            )
         } catch {
             cancel()
             status = "Failed: \(error.localizedDescription) Retry scheduling."
         }
+    }
+
+    /// Decision D3: schedule one follow-up alert 2 days after call-by if not marked called,
+    /// OR 1 day after an expected delivery date if delivery has not arrived.
+    private func reconcileFollowUp(
+        backup: SupplyBackup,
+        primaryFireDate: Date?,
+        hour: Int,
+        minute: Int,
+        zone: TimeZone,
+        generation: UInt,
+        requestPermission: Bool
+    ) async {
+        let currentNow = now()
+        let wf = backup.refillWorkflow
+        let targetDate: Date?
+        let kind: String
+
+        if wf?.phase == .deliveryExpected, let expectedDay = wf?.expectedDeliveryDay,
+           let nextDay = SupplyCivilDay.addDays(1, to: expectedDay),
+           let fire = civilFireDate(day: nextDay, hour: hour, minute: minute, zone: zone),
+           fire > currentNow {
+            targetDate = fire
+            kind = "late_delivery"
+        } else if let primary = primaryFireDate,
+                  wf?.phase != .called && wf?.phase != .deliveryExpected {
+            let primaryDay = SupplyCivilDay.dayString(for: primary, in: zone)
+            if let plusTwo = SupplyCivilDay.addDays(2, to: primaryDay),
+               let fire = civilFireDate(day: plusTwo, hour: hour, minute: minute, zone: zone),
+               fire > currentNow {
+                targetDate = fire
+                kind = "call_followup"
+            } else {
+                targetDate = nil
+                kind = ""
+            }
+        } else {
+            targetDate = nil
+            kind = ""
+        }
+
+        guard let followUpDate = targetDate else {
+            cancelFollowUp()
+            followUpStatus = nil
+            return
+        }
+
+        var authorization = await client.authorizationStatus()
+        guard stillCurrent(generation) else { return }
+        if authorization == .notDetermined && requestPermission {
+            _ = try? await client.requestAuthorization(options: [.alert, .sound])
+            guard stillCurrent(generation) else { return }
+            authorization = await client.authorizationStatus()
+            guard stillCurrent(generation) else { return }
+        }
+        guard authorization == .authorized || authorization == .provisional || authorization == .ephemeral else {
+            cancelFollowUp()
+            followUpStatus = nil
+            return
+        }
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        var parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: followUpDate)
+        parts.timeZone = zone
+        parts.calendar = calendar
+        let content = UNMutableNotificationContent()
+        content.title = "DoseTap"
+        content.body = "DoseTap reminder due."
+        content.sound = .default
+        content.userInfo = ["supplyFollowUpKind": kind]
+        let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
+        let request = UNNotificationRequest(identifier: Self.followUpRequestID, content: content, trigger: trigger)
+        client.removePendingRequests(withIdentifiers: [Self.followUpRequestID])
+        try? await client.add(request)
+        guard stillCurrent(generation) else { return }
+        followUpStatus = kind == "late_delivery"
+            ? "Late-delivery follow-up: \(followUpDate.formatted(date: .abbreviated, time: .shortened))"
+            : "Follow-up if uncalled: \(followUpDate.formatted(date: .abbreviated, time: .shortened))"
     }
 
     private func matches(_ actual: UNNotificationRequest, expected: UNNotificationRequest, fireDate: Date) -> Bool {

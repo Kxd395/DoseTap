@@ -1409,7 +1409,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         guard storage.clearAllData() else { return false }
         dataResetGeneration &+= 1
         supplyGeneration &+= 1
-        notificationScheduler.cancelNotifications(withIdentifiers: [SupplyReminderService.requestID])
+        notificationScheduler.cancelNotifications(withIdentifiers: SupplyReminderService.allRequestIDs)
         cancelPendingNotifications()
         
         // Reset in-memory state
