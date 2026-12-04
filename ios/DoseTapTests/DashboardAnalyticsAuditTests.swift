@@ -364,20 +364,20 @@ final class DashboardAnalyticsAuditTests: XCTestCase {
         let first = date("2026-09-01").addingTimeInterval(22 * 3600)
         let second = first.addingTimeInterval(180 * 60)
         let exactEvents = [
-            DoseCore.StoredDoseEvent(id: "e1", eventType: "dose1", timestamp: first, sessionDate: "2026-09-01", sessionId: "s-exact", metadata: nil),
-            DoseCore.StoredDoseEvent(id: "e2", eventType: "dose2", timestamp: second, sessionDate: "2026-09-01", sessionId: "s-exact", metadata: nil)
+            DoseCore.StoredDoseEvent(id: "e1", eventType: "dose1", timestamp: first, sessionDate: "2026-09-01", metadata: nil, sessionId: "s-exact"),
+            DoseCore.StoredDoseEvent(id: "e2", eventType: "dose2", timestamp: second, sessionDate: "2026-09-01", metadata: nil, sessionId: "s-exact")
         ]
         let approxEvents = [
-            DoseCore.StoredDoseEvent(id: "a1", eventType: "dose1", timestamp: first, sessionDate: "2026-09-02", sessionId: "s-approx", metadata: nil),
-            DoseCore.StoredDoseEvent(id: "a2", eventType: "dose2", timestamp: second, sessionDate: "2026-09-02", sessionId: "s-approx", metadata: #"{"time_precision":"approximate"}"#)
+            DoseCore.StoredDoseEvent(id: "a1", eventType: "dose1", timestamp: first, sessionDate: "2026-09-02", metadata: nil, sessionId: "s-approx"),
+            DoseCore.StoredDoseEvent(id: "a2", eventType: "dose2", timestamp: second, sessionDate: "2026-09-02", metadata: #"{"time_precision":"approximate"}"#, sessionId: "s-approx")
         ]
         let unknownEvents = [
-            DoseCore.StoredDoseEvent(id: "u1", eventType: "dose1", timestamp: first, sessionDate: "2026-09-03", sessionId: "s-unknown", metadata: nil),
-            DoseCore.StoredDoseEvent(id: "u2", eventType: "dose2", timestamp: second, sessionDate: "2026-09-03", sessionId: "s-unknown", metadata: #"{"time_precision":"unknown"}"#)
+            DoseCore.StoredDoseEvent(id: "u1", eventType: "dose1", timestamp: first, sessionDate: "2026-09-03", metadata: nil, sessionId: "s-unknown"),
+            DoseCore.StoredDoseEvent(id: "u2", eventType: "dose2", timestamp: second, sessionDate: "2026-09-03", metadata: #"{"time_precision":"unknown"}"#, sessionId: "s-unknown")
         ]
-        let exactNight = DashboardNightAggregate(sessionID: "s-exact", sessionDate: "2026-09-01", dose1Time: first, dose2Time: second, dose2Skipped: false, snoozeCount: 0, extraDoseCount: 0, events: [], doseEvents: exactEvents, duplicateClusterCount: 0, napSummary: .init(count: 0, totalMinutes: 0))
-        let approxNight = DashboardNightAggregate(sessionID: "s-approx", sessionDate: "2026-09-02", dose1Time: first, dose2Time: second, dose2Skipped: false, snoozeCount: 0, extraDoseCount: 0, events: [], doseEvents: approxEvents, duplicateClusterCount: 0, napSummary: .init(count: 0, totalMinutes: 0))
-        let unknownNight = DashboardNightAggregate(sessionID: "s-unknown", sessionDate: "2026-09-03", dose1Time: first, dose2Time: second, dose2Skipped: false, snoozeCount: 0, extraDoseCount: 0, events: [], doseEvents: unknownEvents, duplicateClusterCount: 0, napSummary: .init(count: 0, totalMinutes: 0))
+        let exactNight = DashboardNightAggregate(sessionDate: "2026-09-01", dose1Time: first, dose2Time: second, dose2Skipped: false, snoozeCount: 0, extraDoseCount: 0, events: [], morningCheckIn: nil, preSleepLog: nil, healthSummary: nil, whoopSummary: nil, duplicateClusterCount: 0, napSummary: .init(count: 0, totalMinutes: 0), sessionID: "s-exact", doseEvents: exactEvents)
+        let approxNight = DashboardNightAggregate(sessionDate: "2026-09-02", dose1Time: first, dose2Time: second, dose2Skipped: false, snoozeCount: 0, extraDoseCount: 0, events: [], morningCheckIn: nil, preSleepLog: nil, healthSummary: nil, whoopSummary: nil, duplicateClusterCount: 0, napSummary: .init(count: 0, totalMinutes: 0), sessionID: "s-approx", doseEvents: approxEvents)
+        let unknownNight = DashboardNightAggregate(sessionDate: "2026-09-03", dose1Time: first, dose2Time: second, dose2Skipped: false, snoozeCount: 0, extraDoseCount: 0, events: [], morningCheckIn: nil, preSleepLog: nil, healthSummary: nil, whoopSummary: nil, duplicateClusterCount: 0, napSummary: .init(count: 0, totalMinutes: 0), sessionID: "s-unknown", doseEvents: unknownEvents)
 
         XCTAssertEqual(exactNight.exactIntervalMinutes, 180)
         XCTAssertEqual(exactNight.onTimeDosing, true)
@@ -395,7 +395,7 @@ final class DashboardAnalyticsAuditTests: XCTestCase {
     }
 
     func testMorningAuditBoundsUnknownTimeNoMedAndAmountProvenance() throws {
-        let storage = try EventStorage(inMemory: true)
+        let storage = EventStorage.inMemory()
         let now = date("2026-09-02").addingTimeInterval(8 * 3600)
         let repo = SessionRepository(storage: storage, clock: { now })
         let d1Time = date("2026-09-01").addingTimeInterval(22 * 3600)
@@ -423,11 +423,9 @@ final class DashboardAnalyticsAuditTests: XCTestCase {
         XCTAssertNil(meta["amount_mg"], "Untouched prefilled amount must not be persisted as confirmed fact.")
 
         // M3: Dose 1 skipped (no medication tonight)
-        let sid2 = "session-audit-2"
         let skipResult = repo.reconcileDose1Skipped(sessionDate: "2026-09-02", missingForSessionId: nil)
         XCTAssertTrue(skipResult.isCommitted)
         XCTAssertTrue(storage.fetchDoseEvents(sessionId: nil, sessionDate: "2026-09-02").contains { $0.eventType == "dose1_skipped" })
-        _ = sid2
     }
 
     private func night(_ key: String, dose1: Date? = nil, interval: Double? = 180, skipped: Bool = false, answers: DoseTap.PreSleepLogAnswers? = nil, completion: String = "complete", health: HealthKitService.SleepNightSummary? = nil, quality: Double? = nil, whoop: WHOOPNightSummary? = nil) -> DashboardNightAggregate {

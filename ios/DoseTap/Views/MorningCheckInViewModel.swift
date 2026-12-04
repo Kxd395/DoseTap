@@ -138,14 +138,18 @@ class MorningCheckInViewModel: ObservableObject {
     @Published var reconcileDose1Time: Date? {
         didSet { if reconcileDose1Time != oldValue { outsideWindowEstimateConfirmed = false } }
     }
-    @Published var reconcileDose1AmountMg: Int = 4500
+    @Published var reconcileDose1AmountMg: Int = 4500 {
+        didSet { if reconcileDose1AmountMg != oldValue { didConfirmDose1Amount = true } }
+    }
     @Published var didConfirmDose1Amount = false
     @Published var dose2Reconciliation: Dose2ReconciliationChoice = .leaveAsIs
     @Published var reconcileDose2Time: Date? {
         didSet { if reconcileDose2Time != oldValue { outsideWindowEstimateConfirmed = false } }
     }
     @Published var outsideWindowEstimateConfirmed = false
-    @Published var reconcileDose2AmountMg: Int = 4500
+    @Published var reconcileDose2AmountMg: Int = 4500 {
+        didSet { if reconcileDose2AmountMg != oldValue { didConfirmDose2Amount = true } }
+    }
     @Published var didConfirmDose2Amount = false
 
     private static let rememberSettingsKey = "morningCheckIn.rememberSettings"
