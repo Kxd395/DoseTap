@@ -130,24 +130,8 @@ class SetupWizardService: ObservableObject {
     }
     
     private func validateMedicationProfile() {
-        if userConfig.medicationProfile.medicationName.isEmpty {
+        if userConfig.medicationProfile.medicationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             validationErrors.append("Medication name is required")
-        }
-        
-        if userConfig.medicationProfile.doseMgDose1 <= 0 {
-            validationErrors.append("Dose 1 amount must be positive")
-        }
-        
-        if userConfig.medicationProfile.doseMgDose2 <= 0 {
-            validationErrors.append("Dose 2 amount must be positive")
-        }
-        
-        if userConfig.medicationProfile.doseMgDose2 > userConfig.medicationProfile.doseMgDose1 {
-            validationWarnings.append("Dose 2 is typically smaller than Dose 1")
-        }
-        
-        if userConfig.medicationProfile.dosesPerBottle <= 0 {
-            validationErrors.append("Doses per bottle must be positive")
         }
     }
     

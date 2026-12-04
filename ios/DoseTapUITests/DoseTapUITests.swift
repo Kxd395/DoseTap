@@ -2495,16 +2495,11 @@ final class DoseTapUITests: XCTestCase {
     }
 
     private func confirmFullBottleFromPreSleep() {
-        XCTAssertTrue(app.navigationBars["Bottles & supply"].waitForExistence(timeout: 5))
-        let start = app.buttons["bottle-start"]
-        for _ in 0..<10 where !start.isHittable { app.swipeUp() }
-        XCTAssertTrue(start.isHittable); start.tap()
+        XCTAssertTrue(app.navigationBars["Start a bottle"].waitForExistence(timeout: 5))
         let save = app.buttons["bottle-entry-save"]
         XCTAssertTrue(save.waitForExistence(timeout: 5))
         for _ in 0..<8 where !save.isHittable { app.swipeUp() }
         save.tap()
-        XCTAssertTrue(app.navigationBars["Bottles & supply"].waitForExistence(timeout: 8))
-        app.navigationBars["Bottles & supply"].buttons["Done"].tap()
     }
 
     func testSupplyBottleIsFirstInPreSleepAndNeverCarriedForward() throws {
@@ -2530,7 +2525,7 @@ final class DoseTapUITests: XCTestCase {
         let remembered = app.staticTexts["Remember room setup"]
         XCTAssertLessThan(bottle.frame.minY, remembered.frame.minY)
         bottle.tap()
-        app.navigationBars["Bottles & supply"].buttons["Done"].tap()
+        app.navigationBars["Start a bottle"].buttons["Cancel"].tap()
         XCTAssertTrue(bottle.waitForExistence(timeout: 5))
         bottle.tap()
         confirmFullBottleFromPreSleep()

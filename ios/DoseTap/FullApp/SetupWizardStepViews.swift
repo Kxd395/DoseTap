@@ -68,12 +68,15 @@ struct SleepScheduleStepView: View {
 
 struct MedicationStepView: View {
     @Binding var config: WizardMedicationConfig
+    @State private var showingSupplyCheck = false
+    @State private var supplyConfigured = false
+    @State private var deferredSupply = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             StepHeaderView(
-                title: "Medication Profile",
-                subtitle: "Configure your XYWAV prescription details for accurate tracking"
+                title: "Medication & Supply",
+                subtitle: "Optionally check what bottles you have now so DoseTap can estimate when to call the pharmacy"
             )
 
             VStack(spacing: 16) {
@@ -86,52 +89,41 @@ struct MedicationStepView: View {
                         .textFieldStyle(RoundedBorderTextFieldStyle())
                 }
 
-                HStack(spacing: 16) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Dose 1 (mg)")
-                            .font(.subheadline)
-                            .fontWeight(.medium)
-
-                        TextField("4500", value: $config.doseMgDose1, format: .number)
-                            .textFieldStyle(RoundedBorderTextFieldStyle())
-                            .keyboardType(.numberPad)
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Dose 2 (mg)")
-                            .font(.subheadline)
-                            .fontWeight(.medium)
-
-                        TextField("4500", value: $config.doseMgDose2, format: .number)
-                            .textFieldStyle(RoundedBorderTextFieldStyle())
-                            .keyboardType(.numberPad)
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Bottle Information")
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Bottle Supply & Dose Plan")
                         .font(.subheadline)
                         .fontWeight(.medium)
 
-                    HStack(spacing: 16) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Doses per bottle")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
+                    Text("Record your sealed bottles, open bottle amount (or Not sure), and Dose 1 / Dose 2 grams in one step.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
 
-                            TextField("20", value: $config.dosesPerBottle, format: .number)
-                                .textFieldStyle(RoundedBorderTextFieldStyle())
-                                .keyboardType(.numberPad)
+                    if supplyConfigured {
+                        Label("Supply check saved", systemImage: "checkmark.circle.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.green)
+                            .accessibilityIdentifier("wizard-supply-saved")
+                    } else if deferredSupply {
+                        Text("Skipped for now. You can run Check my supply anytime from Tonight or Settings.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .accessibilityIdentifier("wizard-supply-deferred")
+                    }
+
+                    HStack(spacing: 12) {
+                        Button(supplyConfigured ? "Update supply check" : "Set up supply") {
+                            showingSupplyCheck = true
                         }
+                        .buttonStyle(SecondaryButtonStyle())
+                        .accessibilityIdentifier("wizard-setup-supply")
 
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Total mg per bottle")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-
-                            TextField("90000", value: $config.bottleMgTotal, format: .number)
-                                .textFieldStyle(RoundedBorderTextFieldStyle())
-                                .keyboardType(.numberPad)
+                        if !supplyConfigured {
+                            Button("Do this later") {
+                                deferredSupply = true
+                            }
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .accessibilityIdentifier("wizard-supply-later")
                         }
                     }
                 }
@@ -141,9 +133,16 @@ struct MedicationStepView: View {
             .cornerRadius(12)
 
             InfoBoxView(
-                message: "This information helps track your medication supply and maintain accurate records. Always follow your prescriber's instructions. DoseTap does not replace medical advice.",
+                message: "Supply tracking is optional and local to this device. Always follow your prescriber's instructions. DoseTap does not place orders or replace medical advice.",
                 type: .info
             )
+        }
+        .sheet(isPresented: $showingSupplyCheck) {
+            SupplyCheckSheet(onSaved: {
+                supplyConfigured = true
+                deferredSupply = false
+            })
+            .nightModePresentation()
         }
     }
 }
