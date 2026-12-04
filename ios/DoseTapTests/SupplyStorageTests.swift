@@ -237,6 +237,35 @@ final class SupplyStorageTests: XCTestCase {
         XCTAssertNotNil(model.error)
     }
 
+    func testV4SupplyAndNightDoseRecordsRoundTripInSQLite() throws {
+        let storage = EventStorage.inMemory()
+        let jul1 = ISO8601DateFormatter().date(from: "2026-07-01T14:00:00Z")!
+        var supply = SupplyBackup()
+        try supply.recordShelfCheck(
+            SupplyShelfCheck(checkedAt: jul1, checkedDay: "2026-07-01", recordedAt: jul1, sealedBottleCount: 1, openBottle: .full),
+            plan: SupplyDosePlanEntry(dose1Mg: 4_500, dose2Mg: 4_500, effectiveDay: "2026-07-01", recordedAt: jul1),
+            now: jul1
+        )
+        try supply.recordLoss(
+            SupplyLossEntry(kind: .bottleSpill, amountMg: 4_500, reason: "Spilled while measuring",
+                            occurredAt: jul1.addingTimeInterval(60), occurredDay: "2026-07-01", recordedAt: jul1.addingTimeInterval(60)),
+            now: jul1.addingTimeInterval(60)
+        )
+        try storage.saveSupply(supply)
+        let loaded = try storage.loadSupply()
+        XCTAssertEqual(loaded, supply)
+        XCTAssertEqual(loaded.version, 4)
+
+        try usageDose(storage, id: "d1", at: jul1.addingTimeInterval(28_800), type: "dose1", day: "2026-07-01", session: "s1")
+        try usageDose(storage, id: "d2s", at: jul1.addingTimeInterval(39_600), type: "dose2_skipped", day: "2026-07-01", session: "s1")
+        let nights = try storage.supplyNightDoseRecords()
+        XCTAssertEqual(nights.count, 1)
+        XCTAssertEqual(nights.first?.sessionDay, "2026-07-01")
+        XCTAssertEqual(nights.first?.dose1Taken, true)
+        XCTAssertEqual(nights.first?.dose2Skipped, true)
+        XCTAssertEqual(nights.first?.dose2Taken, false)
+    }
+
     private func usageDose(_ storage: EventStorage, id: String, at date: Date, type: String,
                            day: String = "2027-01-28", session: String = "a") throws {
         let stamp = ISO8601DateFormatter().string(from: date)

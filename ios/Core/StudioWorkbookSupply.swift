@@ -67,6 +67,53 @@ extension StudioWorkbookData {
                 rows.append((entry.changedAt, cells))
             }
         }
+        for check in supply.shelfChecks ?? [] {
+            var cells = row("Shelf check", check.voidedAt == nil ? "Recorded" : "Voided", check.checkedAt, check.recordedAt, check.id)
+            if let sealed = check.sealedBottleCount { cells[5] = .number(Double(sealed)) }
+            cells[8] = date(check.voidedAt)
+            cells[15] = .text("Supply v4 · \(check.checkedDay)")
+            if let openMg = check.openBottle.knownMg {
+                cells[16] = .number(Double(openMg) / 1000)
+                cells[17] = .number(Double(openMg) / Double(SupplyQuantity.xywavMgPerML))
+            }
+            cells[25] = .text("Open bottle: \(check.openBottle.displayLabel)")
+            rows.append((check.recordedAt, cells))
+        }
+        for plan in supply.dosePlans ?? [] {
+            var cells = row("Dose plan", plan.voidedAt == nil ? "Recorded" : "Voided", nil, plan.recordedAt, plan.id)
+            cells[8] = date(plan.voidedAt)
+            cells[10] = .text(plan.effectiveDay)
+            cells[15] = .text("Supply v4 dose plan")
+            cells[16] = .number(Double(plan.nightlyTotalMg) / 1000)
+            cells[25] = .text("Dose 1: \(Double(plan.dose1Mg) / 1000) g · Dose 2: \(Double(plan.dose2Mg) / 1000) g")
+            rows.append((plan.recordedAt, cells))
+        }
+        for loss in supply.losses ?? [] {
+            var cells = row("Loss: \(loss.kind.rawValue)", loss.voidedAt == nil ? "Recorded" : "Voided", loss.occurredAt, loss.recordedAt, loss.id)
+            if loss.bottleCount > 0 { cells[5] = .number(Double(-loss.bottleCount)) }
+            cells[8] = date(loss.voidedAt)
+            cells[15] = .text("Supply v4 loss · \(loss.occurredDay)")
+            cells[16] = .number(Double(loss.amountMg) / 1000)
+            cells[18] = SW.text(loss.bottleID?.uuidString)
+            cells[25] = .text(loss.reason)
+            rows.append((loss.recordedAt, cells))
+        }
+        for correction in supply.openingCorrections ?? [] {
+            var cells = row("Opening date corrected", "Recorded", correction.correctedOpenedAt, correction.recordedAt, correction.id)
+            cells[15] = .text("Supply v4 opening correction")
+            cells[18] = .text(correction.bottleID.uuidString)
+            cells[25] = .text("Previous: \(ISO8601DateFormatter().string(from: correction.previousOpenedAt))")
+            rows.append((correction.recordedAt, cells))
+        }
+        if let workflow = supply.refillWorkflow {
+            for event in workflow.history {
+                var cells = row("Refill workflow: \(event.action)", event.phase.rawValue, event.occurredAt, event.occurredAt, event.id)
+                cells[7] = SW.text(event.receiptID?.uuidString)
+                cells[10] = SW.text(event.expectedDeliveryDay)
+                cells[15] = .text("Supply v4 refill workflow")
+                rows.append((event.occurredAt, cells))
+            }
+        }
         let sorted = rows.sorted { a, b in
             a.0 == b.0 ? String(describing: a.1[6]) < String(describing: b.1[6]) : a.0 > b.0
         }.map(\.1)

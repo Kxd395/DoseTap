@@ -109,3 +109,42 @@ version 3. All new-bottle entry points use the same full-bottle confirmation.
 Without a receipt, an explicit full opening can initialize 90 g but stays
 unlinked, with stock-based refill notices unavailable. Existing dated openings
 never receive an automatic backfill. Quantity pages refresh after a saved change.
+
+## Supply check, v4 corrections, and nights-left estimate (DOSETAP-102)
+
+Version 4 extends the single SQLite `supply_state` JSON payload (no SQL migration)
+while retaining lossless reading and export of versions 1–3 and rejecting version 5+.
+
+- **Check my supply (`SupplyShelfCheck` & `SupplyDosePlanEntry`):** One screen records
+  counted sealed bottles (or *Not sure*), the open bottle level (*Full*, *About ¾*, *½*,
+  *¼*, *Exact g*, *Not sure*, or *None*), and an effective-dated Dose 1 / Dose 2 gram plan
+  (Dose 2 may be none for single-dose schedules). Saving keeps prior history intact and
+  never subtracts a sealed bottle for an already-open bottle or fabricates a delivery.
+- **Unblocked openings, date corrections, and losses:** Opening a bottle is never disabled
+  at zero sealed stock; the sheet asks whether a delivery arrived and can record both
+  atomically. Undoing the only delivery returns unopened stock to *not recorded* rather than
+  `0`. Same-day receipt/opening checks compare by calendar day. Any non-voided opening
+  supports **Correct date** with retained correction history (`SupplyOpeningDateCorrection`),
+  a 10-second **Undo** banner after saving, and a duplicate-opening check when the current
+  bottle has more than 2 nights left. **Report a loss** (`SupplyLossEntry`) covers damaged
+  sealed bottles, bottle spills, and discarded mixed doses with chip reasons and voidable
+  history.
+- **Conservative nights-left & call-by estimate (`SupplyEstimateEngine`):** Starts from the
+  latest known anchor (shelf check or confirmed opening) and counts night by night: logged
+  doses subtract their logged grams or active plan grams, explicit skips subtract `0`, and
+  unlogged completed nights subtract the planned nightly amount so missing data errs early
+  (D1). Losses subtract once. An open bottle marked *Not sure* adds `0` to call-by and labels
+  the estimate **At least**. Anchors older than 14 days display a stale-check prompt. When
+  the open bottle's estimated balance reaches `0`, Tonight displays a daytime prompt asking
+  whether another bottle was opened. **How estimated** discloses the inputs and counts.
+- **Night Mode, Pre-Sleep, Setup, and legacy cleanup:** Every supply sheet applies
+  `nightModePresentation()`. During an active post-Dose-1 night, Tonight collapses supply to
+  one muted single-line disclosure without banners or prompts. Pre-Sleep Check shows a single
+  compact row (`Opened a bottle?`) that opens the confirmation sheet directly, highlights
+  when 2 nights or fewer remain (D4), and stays read-only on historical questionnaire edits.
+  Settings → Medications retires the duplicate editable snapshot form in favor of **Open
+  Supply** while preserving read-only **Past snapshots** and Studio `inventory.csv` exports
+  (D5). Setup Wizard replaces its obsolete bottle/mg inputs with **Set up supply** / **Do
+  this later** (D6).
+- **Exports:** `supplyStateJSON` and the Studio `Bottle & Supply` workbook sheet retain
+  shelf checks, dose plans, losses, opening-date corrections, and refill workflow history.
