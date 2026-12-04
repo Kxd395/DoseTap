@@ -2,12 +2,36 @@ import SwiftUI
 
 // Extracted from SettingsView.swift — About screen
 
+enum AppBuildInfo {
+    static var version: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
+    }
+
+    static var build: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+    }
+
+    static var buildDate: String {
+        if let raw = Bundle.main.object(forInfoDictionaryKey: "DoseTapBuildDate") as? String {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        if let url = Bundle.main.executableURL,
+           let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           let modDate = attrs[.modificationDate] as? Date {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyy-MM-dd"
+            return formatter.string(from: modDate)
+        }
+        return "Unknown"
+    }
+}
+
 // MARK: - About View
 struct AboutView: View {
     private var versionString: String {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
-        return "\(version) (\(build))"
+        "\(AppBuildInfo.version) (\(AppBuildInfo.build))"
     }
 
     var body: some View {
@@ -28,6 +52,11 @@ struct AboutView: View {
                     Text("Version \(versionString)")
                         .font(.caption)
                         .foregroundColor(.secondary)
+
+                    Text("Build Date \(AppBuildInfo.buildDate)")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .accessibilityIdentifier("about-build-date")
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 20)
