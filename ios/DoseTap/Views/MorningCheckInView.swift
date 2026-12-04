@@ -126,13 +126,17 @@ public struct MorningCheckInView: View {
             ScrollView {
                 VStack(spacing: 24) {
                     headerSection
+                    if !viewModel.isHistory && viewModel.needsMorningDoseAudit {
+                        MorningDoseHistoryReviewSection(viewModel: viewModel)
+                    }
                     MorningCheckInQuickModeSection(viewModel: viewModel)
                         .id(SectionLink.sleep)
                     MorningSleepingSetupSection(viewModel: viewModel)
-                    if !viewModel.isHistory {
+                    if !viewModel.isHistory && !viewModel.needsMorningDoseAudit {
                         MorningDoseHistoryReviewSection(viewModel: viewModel)
+                    } else if viewModel.isHistory {
+                        Text("Treatment night: \(viewModel.sessionDate). These answers do not add doses or close tonight's session. Use Add / Correct Records for medication changes.").font(.footnote)
                     }
-                    else { Text("Treatment night: \(viewModel.sessionDate). These answers do not add doses or close tonight's session. Use Add / Correct Records for medication changes.").font(.footnote) }
                     MorningCheckInNightContextSection(viewModel: viewModel)
                         .id(SectionLink.night)
                     MorningCheckInMorningFunctioningSection(viewModel: viewModel)
@@ -163,12 +167,22 @@ public struct MorningCheckInView: View {
             }
             .accessibilityIdentifier("morning-check-in-scroll")
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                MorningCheckInSubmitSection(
-                    viewModel: viewModel,
-                    dismissAction: { dismiss() },
-                    onComplete: onComplete,
-                    statusMaximumHeight: geometry.size.height / 4
-                )
+                VStack(spacing: 4) {
+                    if viewModel.hasUntouchedMissingDose {
+                        Label("A dose wasn't logged — review above or save to review later in History.", systemImage: "exclamationmark.circle.fill")
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(.orange)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 6)
+                            .accessibilityIdentifier("morning-missing-dose-reminder")
+                    }
+                    MorningCheckInSubmitSection(
+                        viewModel: viewModel,
+                        dismissAction: { dismiss() },
+                        onComplete: onComplete,
+                        statusMaximumHeight: geometry.size.height / 4
+                    )
+                }
                 .padding(.horizontal)
                 .padding(.bottom, 8)
                 .background(.bar)

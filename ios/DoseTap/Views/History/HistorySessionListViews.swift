@@ -58,6 +58,10 @@ struct SessionRow: View {
                         Label("Skipped", systemImage: "forward.fill")
                             .font(.caption2)
                             .foregroundColor(.orange)
+                    } else if session.dose1Time != nil {
+                        Label("Needs review", systemImage: "exclamationmark.circle.fill")
+                            .font(.caption2)
+                            .foregroundColor(.orange)
                     }
                     if session.eventCount > 0 {
                         Label("\(session.eventCount)", systemImage: "list.bullet")
@@ -84,7 +88,7 @@ struct SessionSearchResultRow: View {
     private var statusTag: (String, Color) {
         if session.dose2Skipped { return ("Skipped", .orange) }
         guard let interval = session.intervalMinutes else {
-            if session.dose1Time != nil { return ("D1 Only", .yellow) }
+            if session.dose1Time != nil { return ("Needs review", .orange) }
             return ("No Doses", .gray)
         }
         if (150...165).contains(interval) { return ("On Time", .green) }

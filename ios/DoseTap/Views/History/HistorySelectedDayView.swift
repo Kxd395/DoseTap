@@ -116,6 +116,21 @@ struct SelectedDayView: View {
             if let dose = doseLog {
                 let estimatedFirst = doseEvents.contains { $0.eventType == "dose1" && $0.hasApproximateOccurrence }
                 let estimatedSecond = doseEvents.contains { $0.eventType == "dose2" && $0.hasApproximateOccurrence }
+                if dose.dose2Time == nil && !dose.skipped {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .foregroundColor(.orange)
+                        Text("Dose 2 not recorded — needs review")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.orange)
+                        Spacer()
+                        Button("Review") { editingDose2 = true }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.bordered)
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.orange.opacity(0.12)))
+                }
                 VStack(alignment: .leading, spacing: 8) {
                     Button {
                         editingDose1 = true
@@ -294,7 +309,7 @@ struct SelectedDayView: View {
                         if result.isCommitted { return .success(message: "Historical Dose 2 record saved") }
                         return .retryRequired(message: result.failure?.detail ?? "The record could not be saved. Reload and retry.")
                     },
-                    markMissed: { _, _ in .blocked(reason: "This history flow records an occurrence already taken. Use the reviewed morning check-in to change a missed outcome.") },
+                    markMissed: { _, _ in .blocked(reason: "This flow records an occurrence already taken. Use Add / Correct Records in History to mark Dose 2 skipped or edit outcomes.") },
                     onCommitted: { _ in loadData() },
                     allowsMarkMissed: false
                 )
