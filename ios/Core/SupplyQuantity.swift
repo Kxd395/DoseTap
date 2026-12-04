@@ -67,8 +67,9 @@ extension SupplyBackup {
     }
 
     var quantityIsValid: Bool {
-        guard version == 3 else { return quantityEntries == nil }
-        return quantityEntries != nil && quantityBalances() != nil
+        if version < 3 { return quantityEntries == nil }
+        if version == 3 { return quantityEntries != nil && quantityBalances() != nil }
+        return quantityEntries == nil || quantityBalances() != nil
     }
 
     /// Replays confirmed inventory actions; no use of dose counts or elapsed nights.
@@ -133,7 +134,7 @@ extension SupplyBackup {
     public mutating func recordQuantities(_ entries: [SupplyQuantityEntry], now: Date) throws {
         guard isValid, !entries.isEmpty, now.timeIntervalSince1970.isFinite else { throw SupplyQuantityError.invalid }
         var candidate = self
-        candidate.version = 3; candidate.receipts = receipts ?? []; candidate.quantityEntries = quantityEntries ?? []
+        candidate.version = max(version, 3); candidate.receipts = receipts ?? []; candidate.quantityEntries = quantityEntries ?? []
         for entry in entries {
             if let existing = candidate.quantityEntries?.first(where: { $0.id == entry.id }) {
                 guard existing == entry else { throw SupplyQuantityError.conflict }

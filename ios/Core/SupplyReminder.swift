@@ -13,7 +13,7 @@ public enum SupplyBackupFileError: LocalizedError, Equatable {
 }
 
 public enum SupplyReminderDateMode: String, Codable, CaseIterable {
-    case reminderDate, cycleEnd, receivedDate
+    case reminderDate, cycleEnd, receivedDate, beforeRunningOut
 }
 
 /// Entered planning values, independent of inventory and medication events.
@@ -47,7 +47,7 @@ public struct SupplyReminderEntry: Codable, Equatable {
               (0...59).contains(minute), (0...365).contains(leadDays),
               changedAt.timeIntervalSince1970.isFinite,
               handledAt?.timeIntervalSince1970.isFinite != false,
-              timeZonePolicy == "current-device-wall-clock-v1",
+              (timeZonePolicy == "current-device-wall-clock-v1" || timeZonePolicy == "entered-time-zone-v1"),
               TimeZone(identifier: enteredTimeZoneIdentifier) != nil,
               !source.isEmpty, source.count <= 100 else { return false }
         var calendar = Calendar(identifier: .gregorian)
@@ -61,8 +61,14 @@ public struct SupplyReminderEntry: Codable, Equatable {
     /// Reject missing civil times instead of silently moving the reminder later.
     public func fireDate(in timeZone: TimeZone) -> Date? {
         guard isValid else { return nil }
+        let effectiveZone: TimeZone
+        if timeZonePolicy == "entered-time-zone-v1", let pinned = TimeZone(identifier: enteredTimeZoneIdentifier) {
+            effectiveZone = pinned
+        } else {
+            effectiveZone = timeZone
+        }
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
+        calendar.timeZone = effectiveZone
         let offset = mode == .receivedDate ? 21 : (mode == .cycleEnd ? -leadDays : 0)
         guard let noon = calendar.date(from: DateComponents(year: year, month: month, day: day, hour: 12)),
               let targetDay = calendar.date(byAdding: .day, value: offset, to: noon)
@@ -82,6 +88,9 @@ public struct SupplyBottleStart: Codable, Equatable, Identifiable {
     public var recordedAt: Date
     public var receiptID: UUID?
     public var voidedAt: Date?
+    public var startingLevel: SupplyOpenBottleLevel?
+    public var previousBottleState: String?
+    public var openingDateUnknown: Bool?
     public init(id: UUID = UUID(), openedAt: Date, recordedAt: Date, receiptID: UUID? = nil) {
         self.id = id
         self.receiptID = receiptID
@@ -97,16 +106,26 @@ public struct SupplyBackup: Codable, Equatable {
     public var bottleStarts: [SupplyBottleStart] = []
     public var receipts: [SupplyBottleReceipt]?
     public var quantityEntries: [SupplyQuantityEntry]?
+    public var shelfChecks: [SupplyShelfCheck]?
+    public var dosePlans: [SupplyDosePlanEntry]?
+    public var losses: [SupplyLossEntry]?
+    public var openingCorrections: [SupplyOpeningDateCorrection]?
+    public var refillWorkflow: SupplyRefillWorkflow?
     public init(reminder: SupplyReminderDocument? = nil) { self.reminder = reminder }
     public var isValid: Bool {
-        (1...3).contains(version) && bottleStarts.count <= Self.maximumRecordCount && trackingIsValid && quantityIsValid
+        let latestCorrectionByBottle: [UUID: Date] = (openingCorrections ?? []).reduce(into: [:]) { acc, item in
+            if let existing = acc[item.bottleID] { acc[item.bottleID] = max(existing, item.recordedAt) }
+            else { acc[item.bottleID] = item.recordedAt }
+        }
+        return (1...4).contains(version) && bottleStarts.count <= Self.maximumRecordCount && trackingIsValid && quantityIsValid && v4IsValid
             && reminder?.isValid != false
             && Set(bottleStarts.map(\.id)).count == bottleStarts.count
-            && bottleStarts.allSatisfy {
-                $0.openedAt.timeIntervalSince1970.isFinite && $0.recordedAt.timeIntervalSince1970.isFinite
-                    && $0.openedAt <= $0.recordedAt
-                    && ($0.voidedAt.map { $0.timeIntervalSince1970.isFinite } ?? true)
-                    && ($0.voidedAt == nil || $0.voidedAt! >= $0.recordedAt)
+            && bottleStarts.allSatisfy { start in
+                let maxRecorded = max(start.recordedAt, latestCorrectionByBottle[start.id] ?? start.recordedAt)
+                return start.openedAt.timeIntervalSince1970.isFinite && start.recordedAt.timeIntervalSince1970.isFinite
+                    && start.openedAt <= maxRecorded
+                    && (start.voidedAt.map { $0.timeIntervalSince1970.isFinite } ?? true)
+                    && (start.voidedAt == nil || start.voidedAt! >= start.recordedAt)
             }
     }
 }
