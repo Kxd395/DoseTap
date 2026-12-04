@@ -23,6 +23,8 @@
 	</array>
 	<key>DOSETAP_CERT_PINS</key>
 	<string>$(DOSETAP_CERT_PINS)</string>
+	<key>DoseTapBuildDate</key>
+	<string>$(DOSETAP_BUILD_DATE)</string>
 	<key>NSAlarmKitUsageDescription</key>
 	<string>DoseTap schedules your Dose 2 wake alarm so it can sound while your iPhone is locked, including Silent mode and Focus.</string>
 	<key>NSHealthShareUsageDescription</key>
