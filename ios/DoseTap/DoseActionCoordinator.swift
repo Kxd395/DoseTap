@@ -123,6 +123,24 @@ final class DoseActionCoordinator: ObservableObject {
         return .success(message: "Dose 2 alarm scheduled. Dose 1 was not changed.")
     }
 
+    /// Directly undoes a just-recorded Dose 1 while the review sheet is still open,
+    /// even if the background snackbar countdown elapsed while reading the alarm status (N4).
+    func undoRecentDose1(sessionId: String, dose1: Date) -> ActionResult {
+        guard dose1AlarmStillApplies(sessionId: sessionId, dose1: dose1),
+              let repo = sessionRepo else {
+            return .blocked(reason: "The session changed. Use History to edit tonight's doses.")
+        }
+        let mutation = repo.clearDose1()
+        guard mutation.isCommitted else {
+            return retryResult(mutation, action: "Undo Dose 1")
+        }
+        alarmService.cancelAllAlarms()
+        alarmService.clearDose2AlarmState()
+        undoState?.dismiss()
+        playHaptic(.action)
+        return .success(message: "Dose 1 undone and reminders cancelled.")
+    }
+
     private func disableDose1Reminders(sessionId: String, dose1: Date) async -> ActionResult {
         let result = await alarmService.disableDose2Reminders(sessionId: sessionId, activeSessionId: { self.sessionRepo?.activeSessionId })
         guard dose1AlarmStillApplies(sessionId: sessionId, dose1: dose1),
@@ -176,7 +194,7 @@ final class DoseActionCoordinator: ObservableObject {
     struct Dose2Confirmation: Equatable, Identifiable {
         let id = UUID()
         fileprivate let sessionId: String
-        fileprivate let dose1Time: Date
+        let dose1Time: Date
         fileprivate let override: DoseOverride
         fileprivate let workWarning: WorkWakeWarning?
         fileprivate let reason: String?
@@ -430,7 +448,11 @@ final class DoseActionCoordinator: ObservableObject {
         }
     }
 
-    func confirmDose2(_ confirmation: Dose2Confirmation, wakeMethod: Dose2WakeKind? = nil) async -> ActionResult {
+    func confirmDose2(
+        _ confirmation: Dose2Confirmation,
+        occurrence: Date? = nil,
+        wakeMethod: Dose2WakeKind? = nil
+    ) async -> ActionResult {
         guard pendingDose2Confirmation == confirmation else {
             return .blocked(reason: "This confirmation expired. Reopen Record Dose 2 and review it again.")
         }
@@ -443,11 +465,83 @@ final class DoseActionCoordinator: ObservableObject {
               repository.dose2Time == nil, !repository.dose2Skipped else {
             return .blocked(reason: "The session changed. Review the current record before confirming Dose 2.")
         }
+        if let occurrence {
+            let now = dateProvider.now()
+            guard occurrence.timeIntervalSince1970.isFinite,
+                  occurrence <= now,
+                  occurrence > confirmation.dose1Time else {
+                return .blocked(reason: "Choose a Dose 2 time after Dose 1 and no later than now.")
+            }
+            let timing = MedicationTiming.classify(dose1: confirmation.dose1Time, dose2: occurrence)
+            guard timing == .inWindow else {
+                return .blocked(reason: "That time is outside the Dose 2 window. Use Resolve Dose 2 or History for outside-window times.")
+            }
+            return await performDose2(
+                at: occurrence,
+                eventName: "Dose 2",
+                isLate: false,
+                workWarning: confirmation.workWarning,
+                isEarly: false,
+                entryMode: .retrospective,
+                recordedAt: now,
+                reason: confirmation.reason,
+                reasonNotes: confirmation.reasonNotes,
+                surface: confirmation.surface,
+                wakeMethod: wakeMethod
+            )
+        }
         return await evaluateDose2(
             override: confirmation.override,
             acknowledgedWorkWarning: confirmation.workWarning,
             reason: confirmation.reason, reasonNotes: confirmation.reasonNotes,
             surface: confirmation.surface, explicitlyConfirmed: true, wakeMethod: wakeMethod
+        )
+    }
+
+    struct ExtraDoseConfirmation: Equatable, Identifiable {
+        let id = UUID()
+        let sessionId: String
+        let dose2Time: Date
+        let surface: RegistrationSurface
+    }
+
+    private var pendingExtraDoseConfirmation: ExtraDoseConfirmation?
+
+    func prepareExtraDoseConfirmation(surface: RegistrationSurface = .tonightButton) -> ExtraDoseConfirmation? {
+        guard let repo = sessionRepo else { return nil }
+        repo.refreshForTimeChange()
+        guard let sessionId = repo.activeSessionId, let dose2Time = repo.dose2Time else { return nil }
+        let token = ExtraDoseConfirmation(sessionId: sessionId, dose2Time: dose2Time, surface: surface)
+        pendingExtraDoseConfirmation = token
+        return token
+    }
+
+    func cancelExtraDoseConfirmation(_ confirmation: ExtraDoseConfirmation? = nil) {
+        if confirmation == nil || pendingExtraDoseConfirmation == confirmation {
+            pendingExtraDoseConfirmation = nil
+        }
+    }
+
+    func confirmExtraDose(
+        _ confirmation: ExtraDoseConfirmation,
+        reason: String? = nil,
+        reasonNotes: String? = nil
+    ) async -> ActionResult {
+        guard pendingExtraDoseConfirmation == confirmation else {
+            return .blocked(reason: "This extra-dose confirmation expired. Reopen it from Tonight if you need to record an extra dose.")
+        }
+        pendingExtraDoseConfirmation = nil
+        sessionRepo?.refreshForTimeChange()
+        guard let repo = sessionRepo,
+              repo.activeSessionId == confirmation.sessionId,
+              repo.dose2Time == confirmation.dose2Time else {
+            return .blocked(reason: "The session changed. Review Tonight before recording an extra dose.")
+        }
+        return await performExtraDose(
+            at: dateProvider.now(),
+            reason: reason,
+            reasonNotes: reasonNotes,
+            surface: confirmation.surface
         )
     }
 

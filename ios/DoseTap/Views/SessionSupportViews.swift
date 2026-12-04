@@ -380,15 +380,20 @@ struct ExpiredDose2ResolutionSheet: View {
     let dose1Time: Date
     let referenceTime: Date
     let isAlreadyMarkedMissed: Bool
+    let sessionId: String?
     let repository: SessionRepository
     let recordOccurrence: (Date, String?, String?, WorkWakeWarning?, Dose2WakeKind) async -> DoseActionCoordinator.ActionResult
     let markMissed: (String?, String?) async -> DoseActionCoordinator.ActionResult
     let onCommitted: (DoseActionCoordinator.ActionResult) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var choice: ExpiredDose2ResolutionChoice
-    @State private var occurrenceTime: Date
+    @State private var selectedOccurrenceTime: Date?
+    @State private var draftOccurrenceTime: Date
+    @State private var isPickingTime = false
     @State private var occurrenceConfirmed = false
+    @State private var outsideWindowConfirmed = false
     @State private var wakeMethod: Dose2WakeKind = .unknown
     @State private var takenReason: Dose2TakenReason = .unsure
     @State private var skippedReason: Dose2SkippedReason = .unsure
@@ -402,6 +407,7 @@ struct ExpiredDose2ResolutionSheet: View {
         referenceTime: Date,
         isAlreadyMarkedMissed: Bool,
         repository: SessionRepository,
+        sessionId: String? = nil,
         recordOccurrence: @escaping (Date, String?, String?, WorkWakeWarning?, Dose2WakeKind) async -> DoseActionCoordinator.ActionResult,
         markMissed: @escaping (String?, String?) async -> DoseActionCoordinator.ActionResult,
         onCommitted: @escaping (DoseActionCoordinator.ActionResult) -> Void,
@@ -412,11 +418,14 @@ struct ExpiredDose2ResolutionSheet: View {
         self.dose1Time = dose1Time
         self.referenceTime = referenceTime
         self.isAlreadyMarkedMissed = isAlreadyMarkedMissed
+        self.sessionId = sessionId ?? repository.activeSessionId
         self.recordOccurrence = recordOccurrence
         self.markMissed = markMissed
         self.onCommitted = onCommitted
         _choice = State(initialValue: .recorded)
-        _occurrenceTime = State(initialValue: max(dose1Time, referenceTime))
+        let plannedDefault = min(max(dose1Time, referenceTime), dose1Time.addingTimeInterval(Double(repository.activeDoseTargetMinutes) * 60))
+        _selectedOccurrenceTime = State(initialValue: nil)
+        _draftOccurrenceTime = State(initialValue: max(dose1Time, plannedDefault))
     }
 
     var body: some View {
@@ -454,20 +463,38 @@ struct ExpiredDose2ResolutionSheet: View {
                             .foregroundColor(.orange)
                         }
 
-                        DatePicker(
-                            "Actual Dose 2 time",
-                            selection: $occurrenceTime,
-                            in: dose1Time...latestSelectableTime,
-                            displayedComponents: [.date, .hourAndMinute]
-                        )
-                        .onChange(of: occurrenceTime) { _ in
-                            occurrenceConfirmed = false
-                            errorMessage = nil
+                        if isPickingTime || selectedOccurrenceTime != nil {
+                            DatePicker(
+                                "Actual Dose 2 time",
+                                selection: $draftOccurrenceTime,
+                                in: dose1Time...latestSelectableTime,
+                                displayedComponents: [.date, .hourAndMinute]
+                            )
+                            .onChange(of: draftOccurrenceTime) { newValue in
+                                selectedOccurrenceTime = newValue
+                                occurrenceConfirmed = false
+                                outsideWindowConfirmed = false
+                                errorMessage = nil
+                            }
+                        } else {
+                            Button("Select actual Dose 2 time") {
+                                isPickingTime = true
+                                selectedOccurrenceTime = draftOccurrenceTime
+                                occurrenceConfirmed = false
+                                outsideWindowConfirmed = false
+                                errorMessage = nil
+                            }
+                            .accessibilityIdentifier("expired-dose2-select-time")
+                            Text("Choose when you actually took Dose 2 rather than the current time.")
+                                .font(.footnote)
+                                .foregroundColor(.secondary)
                         }
 
-                        Label(timingWarningText, systemImage: timingWarningSymbol)
-                            .font(.subheadline)
-                            .foregroundColor(timingWarningColor)
+                        if selectedOccurrenceTime != nil {
+                            Label(timingWarningText, systemImage: timingWarningSymbol)
+                                .font(.subheadline)
+                                .foregroundColor(timingWarningColor)
+                        }
                         Dose2WakeSelection(selection: $wakeMethod)
                     } header: {
                         Text("Actual occurrence")
@@ -486,6 +513,14 @@ struct ExpiredDose2ResolutionSheet: View {
                             "I confirm Dose 2 was already taken at the time shown.",
                             isOn: $occurrenceConfirmed
                         )
+                        .disabled(selectedOccurrenceTime == nil)
+
+                        if selectedOccurrenceTime != nil && isOutsideWindow {
+                            Toggle(
+                                "I confirm this outside-window time reflects when I actually took Dose 2.",
+                                isOn: $outsideWindowConfirmed
+                            )
+                        }
                     }
                 } else {
                     Section {
@@ -549,9 +584,17 @@ struct ExpiredDose2ResolutionSheet: View {
             }
         }
         .interactiveDismissDisabled(isSaving)
+        .onChange(of: scenePhase) { phase in
+            if phase != .active && !isSaving {
+                dismiss()
+            }
+        }
         .sheet(item: $workWarning) { warning in
             WorkWakeWarningSheet(warning: warning, repository: repository, recordOccurrence: { acknowledged in
-                await recordOccurrence(occurrenceTime, takenReason == .unsure ? nil : takenReason.rawValue, normalizedNotes, acknowledged, wakeMethod)
+                guard let chosenTime = selectedOccurrenceTime else {
+                    return .blocked(reason: "Choose the actual Dose 2 time first.")
+                }
+                return await recordOccurrence(chosenTime, takenReason == .unsure ? nil : takenReason.rawValue, normalizedNotes, acknowledged, wakeMethod)
             }, onResult: { result in
                 onCommitted(result)
                 dismiss()
@@ -566,11 +609,13 @@ struct ExpiredDose2ResolutionSheet: View {
     }
 
     private var elapsedMinutes: Int {
-        max(0, Int(occurrenceTime.timeIntervalSince(dose1Time) / 60))
+        guard let selectedOccurrenceTime else { return 0 }
+        return max(0, Int(selectedOccurrenceTime.timeIntervalSince(dose1Time) / 60))
     }
 
     private var elapsedSeconds: TimeInterval {
-        max(0, occurrenceTime.timeIntervalSince(dose1Time))
+        guard let selectedOccurrenceTime else { return 0 }
+        return max(0, selectedOccurrenceTime.timeIntervalSince(dose1Time))
     }
 
     private var timingConfig: DoseCore.DoseWindowConfig {
@@ -608,21 +653,35 @@ struct ExpiredDose2ResolutionSheet: View {
         if isSaving { return true }
         switch choice {
         case .recorded:
-            return !occurrenceConfirmed
+            guard selectedOccurrenceTime != nil, occurrenceConfirmed else { return true }
+            if isOutsideWindow && !outsideWindowConfirmed { return true }
+            return false
         case .missed:
             return isAlreadyMarkedMissed
         }
     }
 
     private func saveResolution() {
+        guard scenePhase == .active else { dismiss(); return }
+        if let expectedSession = sessionId, repository.activeSessionId != expectedSession {
+            errorMessage = "The active session changed. Close and review tonight again."
+            return
+        }
         isSaving = true
         errorMessage = nil
         Task {
             let result: DoseActionCoordinator.ActionResult
             switch choice {
             case .recorded:
+                guard let chosenTime = selectedOccurrenceTime else {
+                    await MainActor.run {
+                        isSaving = false
+                        errorMessage = "Choose the actual Dose 2 time before saving."
+                    }
+                    return
+                }
                 result = await recordOccurrence(
-                    occurrenceTime,
+                    chosenTime,
                     takenReason == .unsure ? nil : takenReason.rawValue,
                     normalizedNotes,
                     nil, wakeMethod
@@ -665,6 +724,14 @@ struct Dose2RecordConfirmationSheet: View {
     @State private var isSaving = false
     @State private var errorMessage: String?
     @State private var wakeMethod: Dose2WakeKind = .unknown
+    @State private var takenNow = true
+    @State private var earlierTime = Date()
+
+    private var now: Date { coordinator.dateProvider.now() }
+
+    private var earliestSelectable: Date {
+        confirmation.dose1Time.addingTimeInterval(60)
+    }
 
     var body: some View {
         NavigationStack {
@@ -672,17 +739,65 @@ struct Dose2RecordConfirmationSheet: View {
                 Section {
                     Text("Have you taken Dose 2?")
                         .font(.title2.bold())
-                    Text("Confirm only if you have just taken it. This saves the time you confirm, not the alarm time.")
-                    Text("Opening or stopping an alarm does not record a dose.")
+                    Text("Confirm only if you have already taken it. Opening or stopping an alarm does not record a dose.")
                         .foregroundStyle(.secondary)
                 }
+                Section("Dose 2 taken at") {
+                    Picker("Recorded occurrence", selection: $takenNow) {
+                        Text("Now").tag(true)
+                        Text("Earlier tonight").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: takenNow) { isNow in
+                        if !isNow {
+                            let defaultEarlier = max(earliestSelectable, now.addingTimeInterval(-10 * 60))
+                            earlierTime = min(now, defaultEarlier)
+                        }
+                        errorMessage = nil
+                    }
+                    if !takenNow {
+                        HStack(spacing: 8) {
+                            ForEach([10, 15, 30], id: \.self) { minutes in
+                                let candidate = now.addingTimeInterval(Double(-minutes) * 60)
+                                let isValid = candidate > confirmation.dose1Time
+                                Button("\(minutes)m ago") {
+                                    earlierTime = candidate
+                                    errorMessage = nil
+                                }
+                                .buttonStyle(.bordered)
+                                .font(.caption.weight(.medium))
+                                .disabled(!isValid)
+                            }
+                        }
+                        DatePicker(
+                            "Taken at",
+                            selection: $earlierTime,
+                            in: min(earliestSelectable, now)...now,
+                            displayedComponents: [.date, .hourAndMinute]
+                        )
+                        .onChange(of: earlierTime) { _ in errorMessage = nil }
+                    }
+                }
                 Section { Dose2WakeSelection(selection: $wakeMethod) }
-                Section {
-                    Button("Yes — Record Dose 2 Now") {
+            }
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 8) {
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                    Button {
                         guard !isSaving, scenePhase == .active else { return }
                         isSaving = true
+                        errorMessage = nil
+                        let occurrence = takenNow ? nil : earlierTime
                         Task {
-                            let result = await coordinator.confirmDose2(confirmation, wakeMethod: wakeMethod)
+                            let result = await coordinator.confirmDose2(
+                                confirmation,
+                                occurrence: occurrence,
+                                wakeMethod: wakeMethod
+                            )
                             isSaving = false
                             switch result {
                             case .success, .attentionRequired:
@@ -694,13 +809,17 @@ struct Dose2RecordConfirmationSheet: View {
                                 errorMessage = "The timing or work warning changed. Cancel and review Record Dose 2 again."
                             }
                         }
+                    } label: {
+                        Text(takenNow ? "Yes — Record Dose 2 Now" : "Yes — Record Dose 2 Earlier")
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
+                    .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("dose2-confirm-record")
-                    .disabled(isSaving || errorMessage != nil)
-                    if let errorMessage {
-                        Text(errorMessage).foregroundStyle(.red)
-                    }
+                    .disabled(isSaving)
                 }
+                .padding()
+                .background(.bar)
             }
             .navigationTitle("Confirm Dose 2")
             .navigationBarTitleDisplayMode(.inline)
@@ -1080,6 +1199,7 @@ struct Dose2OutcomeReasonSheet: View {
 
 struct EarlyDoseOverrideSheet: View {
     let minutesRemaining: Int
+    var dose1Time: Date? = nil
     let onConfirm: (String?, String?, Dose2WakeKind) -> Void
     let onCancel: () -> Void
     @Environment(\.scenePhase) private var scenePhase
@@ -1093,33 +1213,51 @@ struct EarlyDoseOverrideSheet: View {
 
     private let requiredHoldDuration: CGFloat = 3.0
 
+    private func liveMinutesRemaining(at now: Date) -> Int {
+        guard let dose1Time else { return minutesRemaining }
+        let remaining = dose1Time.addingTimeInterval(150 * 60).timeIntervalSince(now)
+        return max(0, Int(ceil(remaining / 60)))
+    }
+
     var body: some View {
-        VStack(spacing: 24) {
+        ScrollView {
+        VStack(spacing: 20) {
             VStack(spacing: 8) {
                 Image(systemName: "exclamationmark.shield.fill")
-                    .font(.system(size: 60))
+                    .font(.system(size: 52))
                     .foregroundColor(.red)
 
-                Text("Override Dose Timing")
+                Text("Record Early Dose 2")
                     .font(.title2.bold())
 
-                Text("Hold to confirm early dose")
+                Text("Confirm only if you already took Dose 2 before the window opened. This records history; it does not advise taking medication early.")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal)
             }
             .padding(.top, 20)
 
-            VStack(alignment: .leading, spacing: 12) {
-                WarningRow(icon: "clock.badge.exclamationmark", text: "\(TimeIntervalMath.formatMinutes(minutesRemaining)) early", color: .orange)
-                WarningRow(icon: "pills.fill", text: "May reduce effectiveness", color: .red)
+            TimelineView(.periodic(from: .now, by: 15)) { context in
+                let remaining = liveMinutesRemaining(at: context.date)
+                VStack(alignment: .leading, spacing: 12) {
+                    WarningRow(
+                        icon: "clock.badge.exclamationmark",
+                        text: remaining > 0
+                            ? "\(TimeIntervalMath.formatMinutes(remaining)) before window opens"
+                            : "Dose 2 window has now opened",
+                        color: .orange
+                    )
+                    WarningRow(icon: "pills.fill", text: "Recorded as an early dose for your safety log", color: .red)
+                }
+                .padding()
+                .background(Color.red.opacity(0.1))
+                .cornerRadius(12)
+                .padding(.horizontal)
             }
-            .padding()
-            .background(Color.red.opacity(0.1))
-            .cornerRadius(12)
-            .padding(.horizontal)
 
             VStack(alignment: .leading, spacing: 12) {
-                Text("Why are you taking it early?")
+                Text("Why was Dose 2 taken early?")
                     .font(.headline)
                 Picker("Reason", selection: $takenReason) {
                     ForEach(Dose2TakenReason.allCases, id: \.self) { reason in
@@ -1135,10 +1273,9 @@ struct EarlyDoseOverrideSheet: View {
             .padding(.horizontal)
 
             Dose2WakeSelection(selection: $wakeMethod).padding(.horizontal)
-            Spacer()
 
             VStack(spacing: 12) {
-                Text("Hold for 3 seconds")
+                Text("Hold for 3 seconds to record")
                     .font(.caption)
                     .foregroundColor(.secondary)
 
@@ -1163,12 +1300,20 @@ struct EarlyDoseOverrideSheet: View {
                         .onChanged { _ in if !isHolding { startHolding() } }
                         .onEnded { _ in stopHolding() }
                 )
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Record early Dose 2 already taken")
+                .accessibilityHint("Hold for 3 seconds, or activate the custom action with VoiceOver or Switch Control")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction(named: "Record early Dose 2 already taken") {
+                    triggerConfirm()
+                }
             }
 
             Button("Cancel") { onCancel() }
                 .font(.headline)
                 .foregroundColor(.blue)
                 .padding(.bottom, 30)
+        }
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
@@ -1178,10 +1323,17 @@ struct EarlyDoseOverrideSheet: View {
         }
     }
 
+    private func triggerConfirm() {
+        guard scenePhase == .active else { return }
+        stopHolding()
+        Haptics.warning.play()
+        onConfirm(selectedReason, normalizedNotes, wakeMethod)
+    }
+
     private func startHolding() {
         isHolding = true
         holdProgress = 0
-            holdTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
+        holdTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
             guard isHolding, scenePhase == .active else { stopHolding(); return }
             holdProgress += 0.05 / requiredHoldDuration
             if holdProgress >= 1.0 {
