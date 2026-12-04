@@ -123,6 +123,22 @@ public extension SessionRepository {
         }
     }
 
+    /// Undoes a just-recorded Dose 1 on the still-active session before Dose 2 or Skip occurs (N4).
+    @discardableResult
+    func undoRecentDose1IfActive(sessionId: String, dose1: Date) -> MedicationMutationResult {
+        refreshForTimeChange()
+        guard activeSessionId == sessionId,
+              dose1Time.map({ abs($0.timeIntervalSince(dose1)) < 0.001 }) == true,
+              dose2Time == nil, !dose2Skipped, !checkInCompleted else {
+            return failedMedicationMutation(
+                operation: .clearDoseSequence,
+                detail: "The session changed. Use History to edit tonight's doses.",
+                sessionId: activeSessionId
+            )
+        }
+        return clearDose1()
+    }
+
     /// Valid treatment-night time bounds for morning dose estimates (M2):
     /// 16:00 on `sessionDate` (2h grace before the 18:00 rollover) through the earlier of `now` or 14:00 the next day.
     func treatmentNightEstimateBounds(for sessionDate: String, now: Date? = nil) -> ClosedRange<Date> {

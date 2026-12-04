@@ -130,7 +130,7 @@ final class DoseActionCoordinator: ObservableObject {
               let repo = sessionRepo else {
             return .blocked(reason: "The session changed. Use History to edit tonight's doses.")
         }
-        let mutation = repo.clearDose1()
+        let mutation = repo.undoRecentDose1IfActive(sessionId: sessionId, dose1: dose1)
         guard mutation.isCommitted else {
             return retryResult(mutation, action: "Undo Dose 1")
         }
