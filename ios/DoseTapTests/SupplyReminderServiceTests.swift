@@ -191,9 +191,9 @@ final class SupplyReminderServiceTests: XCTestCase {
         client.delivered = [SupplyReminderService.requestID]
         let repo = SessionRepository(storage: EventStorage.inMemory())
         let utc = TimeZone(secondsFromGMT: 0)!
-        let now = ISO8601DateFormatter().date(from: "2026-07-06T14:00:00Z")!
+        let now = ISO8601DateFormatter().date(from: "2035-07-06T14:00:00Z")!
         let service = SupplyReminderService(repository: repo, client: client, now: { now }, timeZone: { utc })
-        let due = SupplyReminderEntry(year: 2026, month: 7, day: 6, hour: 9, minute: 0)
+        let due = SupplyReminderEntry(year: 2035, month: 7, day: 6, hour: 9, minute: 0)
         let saved = await service.save(due)
         XCTAssertTrue(saved)
         XCTAssertTrue(service.isReminderDue)
@@ -218,38 +218,40 @@ final class SupplyReminderServiceTests: XCTestCase {
             content: UNMutableNotificationContent(), trigger: UNTimeIntervalNotificationTrigger(timeInterval: 60, repeats: false))
         let repo = SessionRepository(storage: EventStorage.inMemory())
         let utc = TimeZone(secondsFromGMT: 0)!
-        let jul1 = ISO8601DateFormatter().date(from: "2026-07-01T14:00:00Z")!
-        let service = SupplyReminderService(repository: repo, client: client, now: { jul1 }, timeZone: { utc })
+        var clock = ISO8601DateFormatter().date(from: "2035-07-01T14:00:00Z")!
+        let service = SupplyReminderService(repository: repo, client: client, now: { clock }, timeZone: { utc })
 
         // 1 full bottle (90 g) + 0 sealed at 9 g/night -> 10 nights -> out Jul 11 -> call by Jul 4.
         let checked = await service.change { value in
             try value.recordShelfCheck(
-                SupplyShelfCheck(checkedAt: jul1, checkedDay: "2026-07-01", recordedAt: jul1, sealedBottleCount: 0, openBottle: .full),
-                plan: SupplyDosePlanEntry(dose1Mg: 4_500, dose2Mg: 4_500, effectiveDay: "2026-07-01", recordedAt: jul1),
-                now: jul1
+                SupplyShelfCheck(checkedAt: clock, checkedDay: "2035-07-01", recordedAt: clock, sealedBottleCount: 0, openBottle: .full),
+                plan: SupplyDosePlanEntry(dose1Mg: 4_500, dose2Mg: 4_500, effectiveDay: "2035-07-01", recordedAt: clock),
+                now: clock
             )
         }
         XCTAssertTrue(checked)
-        var entry = SupplyReminderEntry(year: 2026, month: 7, day: 1, hour: 9, minute: 0)
+        var entry = SupplyReminderEntry(year: 2035, month: 7, day: 1, hour: 9, minute: 0)
         entry.mode = .beforeRunningOut
         entry.leadDays = 7
         entry.timeZonePolicy = "entered-time-zone-v1"
         entry.enteredTimeZoneIdentifier = "GMT"
         let saved = await service.save(entry)
         XCTAssertTrue(saved)
-        XCTAssertEqual(service.estimate?.callByDay, "2026-07-04")
+        XCTAssertEqual(service.estimate?.callByDay, "2035-07-04")
         XCTAssertNotNil(client.requests[SupplyReminderService.requestID])
         XCTAssertNotNil(client.requests[SupplyReminderService.followUpRequestID], "D3: 2-day uncalled follow-up must be scheduled")
         XCTAssertNotNil(client.requests["dosetap_dose2_alarm"])
 
         // Mark called with expected delivery Jul 9 -> switches follow-up to Jul 10 (late delivery).
-        let called = await service.markPharmacyCalled(expectedDeliveryDay: "2026-07-09")
+        clock = clock.addingTimeInterval(60)
+        let called = await service.markPharmacyCalled(expectedDeliveryDay: "2035-07-09")
         XCTAssertTrue(called)
         XCTAssertEqual(try repo.loadSupply().refillWorkflow?.phase, .deliveryExpected)
         XCTAssertEqual(client.requests[SupplyReminderService.followUpRequestID]?.content.userInfo["supplyFollowUpKind"] as? String, "late_delivery")
 
         // Delivery arrives (3 bottles) + update reminder -> resets workflow to idle and pushes call-by out.
-        let arrived = await service.recordDeliveryArrived(count: 3, receivedAt: jul1, updateReminderToSuggested: true)
+        clock = clock.addingTimeInterval(60)
+        let arrived = await service.recordDeliveryArrived(count: 3, receivedAt: clock, updateReminderToSuggested: true)
         XCTAssertTrue(arrived)
         XCTAssertEqual(try repo.loadSupply().refillWorkflow?.phase, .idle)
         XCTAssertEqual(service.estimate?.estimatedSealedBottles, 3)
