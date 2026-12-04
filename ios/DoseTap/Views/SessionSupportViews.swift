@@ -1512,3 +1512,158 @@ struct WorkWakeWarningSheet: View {
         }
     }
 }
+
+/// Session-bound retrospective recording flow for an extra dose already taken after Dose 2 (N5).
+struct ExtraDoseRecordSheet: View {
+    let confirmation: DoseActionCoordinator.ExtraDoseConfirmation
+    let coordinator: DoseActionCoordinator
+    let onResult: (DoseActionCoordinator.ActionResult) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var holdProgress: CGFloat = 0
+    @State private var isHolding = false
+    @State private var holdTimer: Timer?
+    @State private var isSaving = false
+    @State private var notes = ""
+    @State private var errorMessage: String?
+
+    private let requiredHoldDuration: CGFloat = 3.0
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 20) {
+                    VStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.octagon.fill")
+                            .font(.system(size: 52))
+                            .foregroundColor(.red)
+                        Text("Record Extra Dose Already Taken")
+                            .font(.title2.bold())
+                            .multilineTextAlignment(.center)
+                        Text("Dose 2 was already recorded at \(confirmation.dose2Time.formatted(date: .omitted, time: .shortened)). Confirm only if you already took an additional dose tonight. This records history; it does not advise taking medication.")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(.top, 16)
+                    .padding(.horizontal)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Notes (optional)")
+                            .font(.headline)
+                        TextField("What happened?", text: $notes, axis: .vertical)
+                            .lineLimit(2...4)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    .padding(.horizontal)
+
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundColor(.red)
+                            .padding(.horizontal)
+                    }
+
+                    VStack(spacing: 12) {
+                        Text("Hold for 3 seconds to record extra dose")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+
+                        ZStack {
+                            Circle()
+                                .stroke(Color.gray.opacity(0.3), lineWidth: 8)
+                                .frame(width: 100, height: 100)
+                            Circle()
+                                .trim(from: 0, to: holdProgress)
+                                .stroke(Color.red, style: StrokeStyle(lineWidth: 8, lineCap: .round))
+                                .frame(width: 100, height: 100)
+                                .rotationEffect(.degrees(-90))
+                                .animation(.linear(duration: 0.1), value: holdProgress)
+                            Image(systemName: isHolding ? "hand.tap.fill" : "hand.tap")
+                                .font(.title)
+                                .foregroundColor(isHolding ? .red : .gray)
+                        }
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onChanged { _ in if !isHolding && !isSaving { startHolding() } }
+                                .onEnded { _ in stopHolding() }
+                        )
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Record extra dose already taken")
+                        .accessibilityHint("Hold for 3 seconds, or activate the custom action with VoiceOver or Switch Control")
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction(named: "Record extra dose already taken") {
+                            submitExtraDose()
+                        }
+                    }
+                    .padding(.bottom, 24)
+                }
+            }
+            .navigationTitle("Extra Dose")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .disabled(isSaving)
+                }
+            }
+        }
+        .interactiveDismissDisabled(isSaving)
+        .onDisappear {
+            stopHolding()
+            coordinator.cancelExtraDoseConfirmation(confirmation)
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase != .active {
+                stopHolding()
+                coordinator.cancelExtraDoseConfirmation(confirmation)
+                if !isSaving { dismiss() }
+            }
+        }
+    }
+
+    private func startHolding() {
+        isHolding = true
+        holdProgress = 0
+        holdTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
+            guard isHolding, scenePhase == .active else { stopHolding(); return }
+            holdProgress += 0.05 / requiredHoldDuration
+            if holdProgress >= 1.0 {
+                stopHolding()
+                submitExtraDose()
+            }
+        }
+    }
+
+    private func stopHolding() {
+        isHolding = false
+        holdTimer?.invalidate()
+        withAnimation(.easeOut(duration: 0.2)) { holdProgress = 0 }
+    }
+
+    private func submitExtraDose() {
+        guard !isSaving, scenePhase == .active else { return }
+        isSaving = true
+        errorMessage = nil
+        Haptics.warning.play()
+        let trimmed = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            let result = await coordinator.confirmExtraDose(
+                confirmation,
+                reason: nil,
+                reasonNotes: trimmed.isEmpty ? nil : trimmed
+            )
+            isSaving = false
+            switch result {
+            case .success, .attentionRequired:
+                onResult(result)
+                dismiss()
+            case .blocked(let detail), .retryRequired(let detail):
+                errorMessage = detail
+            case .needsConfirm:
+                errorMessage = "The session changed. Cancel and review Tonight again."
+            }
+        }
+    }
+}

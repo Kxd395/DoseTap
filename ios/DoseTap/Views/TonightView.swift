@@ -166,6 +166,8 @@ struct LegacyTonightView: View {
     @State private var showPreSleepLog = false
     @State private var showMedications = false
     @State private var showExtraDoseWarning = false  // For second dose 2 attempt
+    @State private var extraDoseConfirmation: DoseActionCoordinator.ExtraDoseConfirmation?
+    @State private var showEditTonightDoses = false
     @State private var overrideFeedback: DoseActionFeedback?
     @State private var pendingWorkWakeWarning: WorkWakeWarning?
     @State private var clearOverrideFeedbackTask: Task<Void, Never>?
@@ -308,6 +310,20 @@ struct LegacyTonightView: View {
                 DoseActionFeedbackBanner(feedback: overrideFeedback)
                     .padding(.horizontal)
                     .padding(.top, 8)
+            }
+
+            if sessionRepo.dose1Time != nil || sessionRepo.dose2Time != nil || sessionRepo.dose2Skipped {
+                Button {
+                    showEditTonightDoses = true
+                } label: {
+                    Label("Edit tonight's doses", systemImage: "pencil.and.list.clipboard")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .padding(.horizontal)
+                .padding(.top, 8)
+                .accessibilityIdentifier("tonight-edit-doses")
             }
 
             BottleSupplyCard().padding(.top, 12)
@@ -515,6 +531,7 @@ struct LegacyTonightView: View {
         .sheet(isPresented: $showOverrideConfirmation) {
             EarlyDoseOverrideSheet(
                 minutesRemaining: earlyDoseMinutesRemaining,
+                dose1Time: core.dose1Time,
                 onConfirm: { reason, notes, wakeMethod in
                     showOverrideConfirmation = false
                     Task {
@@ -530,17 +547,26 @@ struct LegacyTonightView: View {
             )
             .nightModePresentation()
         }
-        // Extra dose warning (attempting second dose 2)
-        .alert("⚠️ STOP - Dose 2 Already Taken", isPresented: $showExtraDoseWarning) {
-            Button("Cancel", role: .cancel) { }
-            Button("I Accept Full Responsibility", role: .destructive) {
-                Task {
-                    let result = await coordinator.takeDose2(override: .extraDoseConfirmed)
-                    handleOverrideActionResult(result)
-                }
+        // Session-bound extra dose sheet (N5)
+        .onChange(of: showExtraDoseWarning) { requested in
+            if requested {
+                showExtraDoseWarning = false
+                extraDoseConfirmation = coordinator.prepareExtraDoseConfirmation(surface: .tonightButton)
             }
-        } message: {
-            Text("You have already taken Dose 2 tonight at \(core.dose2Time?.formatted(date: .omitted, time: .shortened) ?? "unknown").\n\n⛔️ TAKING ADDITIONAL DOSES CAN BE DANGEROUS.\n\nThis action will be logged but will NOT replace your original Dose 2 time.\n\nDo NOT proceed unless absolutely necessary.")
+        }
+        .sheet(item: $extraDoseConfirmation) { confirmation in
+            ExtraDoseRecordSheet(
+                confirmation: confirmation,
+                coordinator: coordinator,
+                onResult: handleOverrideActionResult
+            )
+            .nightModePresentation()
+        }
+        .sheet(isPresented: $showEditTonightDoses) {
+            HistoryRecordsEditor(
+                sessionDate: sessionRepo.activeSessionDate ?? sessionRepo.currentSessionKey
+            )
+            .nightModePresentation()
         }
         .sheet(item: $pendingWorkWakeWarning) { warning in
             WorkWakeWarningSheet(
@@ -649,6 +675,17 @@ struct LegacyTonightView: View {
             }
             .buttonStyle(.bordered)
             .accessibilityIdentifier("tonight-log-medication")
+
+            if sessionRepo.dose2Time != nil && !sessionRepo.checkInCompleted {
+                Button(role: .destructive) {
+                    extraDoseConfirmation = coordinator.prepareExtraDoseConfirmation(surface: .tonightButton)
+                } label: {
+                    Label("Record extra dose already taken", systemImage: "exclamationmark.octagon")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("tonight-record-extra-dose")
+            }
 
             TonightDaytimeCheckInCard()
         }

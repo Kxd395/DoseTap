@@ -224,9 +224,22 @@ struct CompactDoseButton: View {
 
         if core.currentStatus == .closed
             || (core.currentStatus == .completed && core.isSkipped && core.dose2Time == nil) {
-            expiredResolutionReferenceTime = Date()
+            expiredResolutionReferenceTime = coordinator.dateProvider.now()
             showExpiredDose2Resolution = true
             Haptics.light.play()
+            return
+        }
+
+        // N5: Tapping "Complete ✓" once Dose 2 is recorded must never open an extra-dose confirmation.
+        if core.currentStatus == .completed && core.dose2Time != nil {
+            showActionFeedback(
+                DoseActionFeedback(
+                    kind: .success,
+                    title: "Both doses recorded",
+                    message: "Use Edit tonight's doses to correct a time.",
+                    systemImageName: "checkmark.circle.fill"
+                )
+            )
             return
         }
 
@@ -270,7 +283,7 @@ struct CompactDoseButton: View {
             earlyDoseMinutes = minutes
             showEarlyDoseAlert = true
         case .outsideWindowOccurrence, .afterSkip:
-            expiredResolutionReferenceTime = Date()
+            expiredResolutionReferenceTime = coordinator.dateProvider.now()
             showExpiredDose2Resolution = true
         case .extraDose:
             showExtraDoseWarning = true
@@ -334,7 +347,7 @@ struct CompactDoseButton: View {
         guard core.currentStatus == .beforeWindow,
               let dose1Time = core.dose1Time else { return nil }
         let windowOpensAt = dose1Time.addingTimeInterval(windowOpenMinutes * 60)
-        let remaining = windowOpensAt.timeIntervalSince(Date())
+        let remaining = windowOpensAt.timeIntervalSince(coordinator.dateProvider.now())
         guard remaining > 0, remaining <= 5 * 60 else { return nil }
         return max(1, Int(ceil(remaining / 60)))
     }
