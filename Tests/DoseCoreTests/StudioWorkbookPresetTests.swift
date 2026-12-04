@@ -88,4 +88,73 @@ final class StudioWorkbookPresetTests: XCTestCase {
             XCTAssertThrowsError(try StudioWorkbookProjection.sheets(bundleData: Data(json.utf8), inventoryCSV: ""))
         }
     }
+
+    func testUnknownTimeDoseAndDose1SkippedExcludeFabricatedIntervalInWorkbook() throws {
+        let bundleJSON = """
+        {
+          "schemaVersion": 4,
+          "exportVersion": "3.0",
+          "dateGroups": [
+            {
+              "sessionDate": "2026-09-01",
+              "sessionId": "s-unknown",
+              "identityResolution": { "version": 1, "status": "resolved", "sessionIds": ["s-unknown"], "reasons": [] },
+              "rawEvents": [
+                {
+                  "id": "d1",
+                  "sourceTable": "dose_events",
+                  "eventType": "dose1",
+                  "timestampUTC": "2026-09-02T02:00:00Z",
+                  "sessionDate": "2026-09-01",
+                  "sessionId": "s-unknown"
+                },
+                {
+                  "id": "d2",
+                  "sourceTable": "dose_events",
+                  "eventType": "dose2",
+                  "timestampUTC": "2026-09-02T05:00:00Z",
+                  "sessionDate": "2026-09-01",
+                  "sessionId": "s-unknown",
+                  "details": "{\\"time_precision\\":\\"unknown\\"}"
+                }
+              ]
+            },
+            {
+              "sessionDate": "2026-09-02",
+              "sessionId": "s-nomed",
+              "identityResolution": { "version": 1, "status": "resolved", "sessionIds": ["s-nomed"], "reasons": [] },
+              "rawEvents": [
+                {
+                  "id": "d1skip",
+                  "sourceTable": "dose_events",
+                  "eventType": "dose1_skipped",
+                  "timestampUTC": "2026-09-03T12:00:00Z",
+                  "sessionDate": "2026-09-02",
+                  "sessionId": "s-nomed"
+                }
+              ]
+            }
+          ]
+        }
+        """
+        let sheets = try StudioWorkbookProjection.sheets(bundleData: Data(bundleJSON.utf8), inventoryCSV: "")
+        let summary = try XCTUnwrap(sheets.first { $0.name == "Dose Summary" })
+        let dose2OutcomeCol = try XCTUnwrap(summary.columns.firstIndex(of: "Dose 2 outcome"))
+        let intervalCol = try XCTUnwrap(summary.columns.firstIndex(of: "Dose interval (minutes)"))
+        let dose1OutcomeCol = try XCTUnwrap(summary.columns.firstIndex(of: "Dose 1 outcome"))
+
+        let unknownRow = try XCTUnwrap(summary.rows.first { $0[0] == .text("2026-09-01") })
+        XCTAssertEqual(unknownRow[dose2OutcomeCol], .text("Taken — time unknown"))
+        XCTAssertEqual(unknownRow[intervalCol], .blank, "Unknown-time dose must never fabricate an interval.")
+
+        let noMedRow = try XCTUnwrap(summary.rows.first { $0[0] == .text("2026-09-02") })
+        XCTAssertEqual(noMedRow[dose1OutcomeCol], .text("Explicitly skipped"))
+        XCTAssertEqual(noMedRow[intervalCol], .blank)
+
+        let medLog = try XCTUnwrap(sheets.first { $0.name == "Medication Log" })
+        let statusCol = try XCTUnwrap(medLog.columns.firstIndex(of: "Outcome / status"))
+        let occurredUTCCol = try XCTUnwrap(medLog.columns.firstIndex(of: "Occurred (UTC)"))
+        let unknownLogRow = try XCTUnwrap(medLog.rows.first { $0[statusCol] == .text("Taken — time unknown") })
+        XCTAssertEqual(unknownLogRow[occurredUTCCol], .blank, "Unknown-time anchor timestamp must not be exported as an exact occurred UTC time.")
+    }
 }

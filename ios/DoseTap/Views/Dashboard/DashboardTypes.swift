@@ -58,8 +58,15 @@ struct DashboardNightAggregate: Identifiable {
 
     var id: String { stableID ?? "legacy:\(sessionDate)" }
 
+    var hasNonExactDoseTiming: Bool {
+        doseEvents.contains { event in
+            let canonical = CanonicalDoseEventType(canonicalizing: event.eventType)
+            return (canonical == .dose1 || canonical == .dose2) && event.hasNonExactOccurrenceTime
+        }
+    }
+
     var exactIntervalMinutes: Double? {
-        guard !identityNeedsReview, let dose1Time, let dose2Time else { return nil }
+        guard !identityNeedsReview, !hasNonExactDoseTiming, let dose1Time, let dose2Time else { return nil }
         let seconds = dose2Time.timeIntervalSince(dose1Time)
         return seconds.isFinite && seconds > 0 ? seconds / 60 : nil
     }
