@@ -36,6 +36,22 @@ public enum SupplyCivilDay {
         return string(year: c.year ?? 2000, month: c.month ?? 1, day: c.day ?? 1)
     }
 
+    /// Maps an instant to the dosing treatment night (`YYYY-MM-DD`):
+    /// - 00:00–05:59 belongs to the night that started the previous evening (aligns with 18:00 rollover).
+    /// - 06:00–23:59 belongs to the current calendar day's upcoming/active night.
+    public static func dosingNightDay(for date: Date, in timeZone: TimeZone = .current, morningCutoffHour: Int = 6) -> String {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        let hour = cal.component(.hour, from: date)
+        let target: Date
+        if hour < morningCutoffHour {
+            target = cal.date(byAdding: .day, value: -1, to: date) ?? date
+        } else {
+            target = date
+        }
+        return dayString(for: target, in: timeZone)
+    }
+
     public static func addDays(_ offset: Int, to day: String) -> String? {
         guard let (y, m, d) = dateComponents(from: day) else { return nil }
         let cal = utcGregorian

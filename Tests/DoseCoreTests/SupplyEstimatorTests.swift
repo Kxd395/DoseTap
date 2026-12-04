@@ -177,4 +177,68 @@ final class SupplyEstimatorTests: XCTestCase {
         // 9:00 AM EDT (UTC-4) = 13:00 UTC, regardless of device currently being in LA.
         XCTAssertEqual(entry.fireDate(in: la), iso.date(from: "2026-07-06T13:00:00Z"))
     }
+
+    func testS1S2S3OvernightRolloverBetweenDoseOpeningAndUnresolvedPartialNight() throws {
+        // S1: At 00:30 AM on Jul 2, dosingNightDay is still "2026-07-01" so tonight is NOT deducted as past unlogged.
+        let halfPastMidnight = iso.date(from: "2026-07-02T00:30:00Z")!
+        XCTAssertEqual(SupplyCivilDay.dosingNightDay(for: halfPastMidnight, in: utc), "2026-07-01")
+        let morningJul2 = iso.date(from: "2026-07-02T07:00:00Z")!
+        XCTAssertEqual(SupplyCivilDay.dosingNightDay(for: morningJul2, in: utc), "2026-07-02")
+
+        // S2: Bottle opened at 02:30 AM on Jul 2 (between Dose 1 at 22:00 Jul 1 and Dose 2 at 02:35 Jul 2)
+        // must deduct Dose 2 (4.5 g) and NOT Dose 1 from the previous bottle.
+        let openedAt230 = iso.date(from: "2026-07-02T02:30:00Z")!
+        let dose1Time = iso.date(from: "2026-07-01T22:00:00Z")!
+        let dose2Time = iso.date(from: "2026-07-02T02:35:00Z")!
+        var supply = SupplyBackup()
+        try supply.startFullXYWAVBottle(id: UUID(), receiptID: nil, openedAt: openedAt230, recordedAt: openedAt230, now: dose2Time)
+        let records = [
+            SupplyNightDoseRecord(sessionDay: "2026-07-01", dose1Taken: true, dose1OccurredAt: dose1Time, dose2Taken: true, dose2OccurredAt: dose2Time)
+        ]
+        let s2Est = SupplyEstimateEngine.estimate(
+            supply: supply,
+            nightRecords: records,
+            todayDay: SupplyCivilDay.dosingNightDay(for: morningJul2, in: utc),
+            now: morningJul2,
+            leadDays: 7,
+            timeZone: utc
+        )
+        XCTAssertEqual(s2Est.estimatedOpenBottleMg, 85_500, "Only Dose 2 poured after 02:30 AM should be deducted from the new bottle")
+
+        // S3: Completed past night with Dose 1 logged and Dose 2 unresolved must conservatively assume Dose 2 used.
+        let jul1Afternoon = iso.date(from: "2026-07-01T14:00:00Z")!
+        var s3Supply = SupplyBackup()
+        try s3Supply.recordShelfCheck(
+            SupplyShelfCheck(checkedAt: jul1Afternoon, checkedDay: "2026-07-01", recordedAt: jul1Afternoon, sealedBottleCount: 0, openBottle: .full),
+            plan: SupplyDosePlanEntry(dose1Mg: 4_500, dose2Mg: 4_500, effectiveDay: "2026-07-01", recordedAt: jul1Afternoon),
+            now: jul1Afternoon
+        )
+        let partialRecord = [
+            SupplyNightDoseRecord(sessionDay: "2026-07-01", dose1Taken: true, dose2Taken: false, dose2Skipped: false)
+        ]
+        let s3Est = SupplyEstimateEngine.estimate(
+            supply: s3Supply,
+            nightRecords: partialRecord,
+            todayDay: "2026-07-02",
+            now: morningJul2,
+            leadDays: 7,
+            timeZone: utc
+        )
+        XCTAssertEqual(s3Est.estimatedTotalMg, 81_000, "Unresolved Dose 2 on a completed past night must assume 4.5 g used (errs early)")
+        XCTAssertTrue(s3Est.isAtLeast)
+
+        // Explicit Dose 1 skipped (off-medication night) deducts 0 g for both doses!
+        let skippedNight = [
+            SupplyNightDoseRecord(sessionDay: "2026-07-01", dose1Taken: false, dose1Skipped: true, dose2Taken: false, dose2Skipped: false)
+        ]
+        let skippedEst = SupplyEstimateEngine.estimate(
+            supply: s3Supply,
+            nightRecords: skippedNight,
+            todayDay: "2026-07-02",
+            now: morningJul2,
+            leadDays: 7,
+            timeZone: utc
+        )
+        XCTAssertEqual(skippedEst.estimatedTotalMg, 90_000, "Explicit off-medication night must deduct 0 g")
+    }
 }

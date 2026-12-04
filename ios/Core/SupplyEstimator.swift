@@ -4,32 +4,41 @@ import Foundation
 public struct SupplyNightDoseRecord: Equatable {
     public var sessionDay: String
     public var dose1Taken: Bool
+    public var dose1Skipped: Bool
     public var dose1AmountMg: Int?
+    public var dose1OccurredAt: Date?
     public var dose2Taken: Bool
     public var dose2AmountMg: Int?
+    public var dose2OccurredAt: Date?
     public var dose2Skipped: Bool
     public var extraDosesMg: [Int?]
 
     public init(
         sessionDay: String,
         dose1Taken: Bool = false,
+        dose1Skipped: Bool = false,
         dose1AmountMg: Int? = nil,
+        dose1OccurredAt: Date? = nil,
         dose2Taken: Bool = false,
         dose2AmountMg: Int? = nil,
+        dose2OccurredAt: Date? = nil,
         dose2Skipped: Bool = false,
         extraDosesMg: [Int?] = []
     ) {
         self.sessionDay = sessionDay
         self.dose1Taken = dose1Taken
+        self.dose1Skipped = dose1Skipped
         self.dose1AmountMg = dose1AmountMg
+        self.dose1OccurredAt = dose1OccurredAt
         self.dose2Taken = dose2Taken
         self.dose2AmountMg = dose2AmountMg
+        self.dose2OccurredAt = dose2OccurredAt
         self.dose2Skipped = dose2Skipped
         self.extraDosesMg = extraDosesMg
     }
 
     public var hasAnyRecord: Bool {
-        dose1Taken || dose2Taken || dose2Skipped || !extraDosesMg.isEmpty
+        dose1Taken || dose1Skipped || dose2Taken || dose2Skipped || !extraDosesMg.isEmpty
     }
 }
 
@@ -173,7 +182,7 @@ public enum SupplyEstimateEngine {
             openMg = check.openBottle.knownMg
             openIsNotSure = (check.openBottle == .notSure)
         case .opening(let opening, let startingMg):
-            anchorDay = SupplyCivilDay.dayString(for: opening.openedAt, in: timeZone)
+            anchorDay = SupplyCivilDay.dosingNightDay(for: opening.openedAt, in: timeZone)
             anchorDate = opening.openedAt
             anchorRecordedAt = opening.recordedAt
             anchorDescription = "Bottle opened on \(anchorDay)"
@@ -216,7 +225,7 @@ public enum SupplyEstimateEngine {
                     openMg = supply.remainingBottleMg(newerOpening.id) ?? SupplyQuantity.xywavBottleMg
                     openIsNotSure = false
                 }
-                anchorDay = SupplyCivilDay.dayString(for: newerOpening.openedAt, in: timeZone)
+                anchorDay = SupplyCivilDay.dosingNightDay(for: newerOpening.openedAt, in: timeZone)
                 anchorDate = newerOpening.openedAt
                 anchorRecordedAt = newerOpening.recordedAt
                 anchorDescription = "Bottle opened on \(anchorDay)"
@@ -267,6 +276,7 @@ public enum SupplyEstimateEngine {
         // Walk night-by-night from anchorDay through todayDay.
         var consumedMg = 0
         var unloggedNights = 0
+        var unresolvedPartialNights = 0
         var loggedNights = 0
         let elapsedDays = max(0, SupplyCivilDay.daysBetween(anchorDay, and: todayDay) ?? 0)
 
@@ -278,9 +288,22 @@ public enum SupplyEstimateEngine {
 
             if let record = recordsByDay[day], record.hasAnyRecord {
                 loggedNights += 1
-                if record.dose1Taken { consumedMg += record.dose1AmountMg ?? d1Plan }
-                if record.dose2Taken { consumedMg += record.dose2AmountMg ?? d2Plan }
-                // Explicit dose2Skipped subtracts 0 mg.
+                // On the anchor day itself, only deduct doses that occurred at or after the anchor instant
+                // (so a bottle opened at 02:30 AM does not subtract the 22:00 Dose 1 poured from the old bottle).
+                let isAnchorDay = (day == anchorDay)
+                if record.dose1Taken {
+                    let countsForAnchor = !isAnchorDay || record.dose1OccurredAt.map { $0 >= anchorDate } ?? true
+                    if countsForAnchor { consumedMg += record.dose1AmountMg ?? d1Plan }
+                }
+                if record.dose2Taken {
+                    let countsForAnchor = !isAnchorDay || record.dose2OccurredAt.map { $0 >= anchorDate } ?? true
+                    if countsForAnchor { consumedMg += record.dose2AmountMg ?? d2Plan }
+                } else if !record.dose2Skipped && !record.dose1Skipped && day < todayDay && d2Plan > 0 {
+                    // S3: completed past night with Dose 1 logged and Dose 2 unresolved -> assume Dose 2 used (errs early).
+                    consumedMg += d2Plan
+                    unresolvedPartialNights += 1
+                }
+                // Explicit dose1Skipped / dose2Skipped subtracts 0 mg.
                 for extra in record.extraDosesMg {
                     consumedMg += extra ?? d1Plan
                 }
@@ -289,6 +312,9 @@ public enum SupplyEstimateEngine {
                 consumedMg += (d1Plan + d2Plan)
                 unloggedNights += 1
             }
+        }
+        if unresolvedPartialNights > 0 {
+            missingNotes.append("\(unresolvedPartialNights) past night(s) had an unlogged Dose 2 (assumed used)")
         }
 
         let totalDeductionMg = consumedMg + spillLossesMg
@@ -306,7 +332,7 @@ public enum SupplyEstimateEngine {
         let isCallDueToday = callByDay <= todayDay
         let isStale = elapsedDays > staleThresholdDays
         if isStale { missingNotes.append("Last checked over \(staleThresholdDays) days ago") }
-        let isAtLeast = openIsNotSure || (sealedCount == nil) || isStale || unloggedNights > 0
+        let isAtLeast = openIsNotSure || (sealedCount == nil) || isStale || unloggedNights > 0 || unresolvedPartialNights > 0
 
         return SupplyEstimate(
             status: .available,

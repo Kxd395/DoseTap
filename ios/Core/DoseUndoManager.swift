@@ -48,7 +48,8 @@ public actor DoseUndoManager {
     /// Default undo window in seconds (per SSOT)
     public static let defaultWindowSeconds: TimeInterval = 5.0
     
-    private let windowSeconds: TimeInterval
+    private let defaultWindow: TimeInterval
+    private var activeWindowSeconds: TimeInterval
     private let now: () -> Date
     
     // MARK: - State
@@ -71,17 +72,20 @@ public actor DoseUndoManager {
         windowSeconds: TimeInterval = defaultWindowSeconds,
         now: @escaping () -> Date = { Date() }
     ) {
-        self.windowSeconds = windowSeconds
+        self.defaultWindow = windowSeconds
+        self.activeWindowSeconds = windowSeconds
         self.now = now
     }
     
     // MARK: - Public API
     
     /// Register an action that can be undone within the window
-    /// - Parameter action: The action to register
+    /// - Parameters:
+    ///   - action: The action to register
+    ///   - windowSeconds: Optional override for this registration's undo window
     /// - Returns: Time remaining in undo window
     @discardableResult
-    public func register(_ action: UndoableAction) -> TimeInterval {
+    public func register(_ action: UndoableAction, windowSeconds overrideWindow: TimeInterval? = nil) -> TimeInterval {
         // Cancel any existing undo timer
         undoTask?.cancel()
         
@@ -90,18 +94,20 @@ public actor DoseUndoManager {
             onCommit?(pending)
         }
         
+        let effectiveWindow = max(1.0, overrideWindow ?? defaultWindow)
         // Register new action
         pendingAction = action
         actionTimestamp = now()
+        activeWindowSeconds = effectiveWindow
         
         // Start countdown timer
-        undoTask = Task { [weak self, windowSeconds] in
-            try? await Task.sleep(nanoseconds: UInt64(windowSeconds * 1_000_000_000))
+        undoTask = Task { [weak self, effectiveWindow] in
+            try? await Task.sleep(nanoseconds: UInt64(effectiveWindow * 1_000_000_000))
             guard !Task.isCancelled else { return }
             await self?.commitPending()
         }
         
-        return windowSeconds
+        return effectiveWindow
     }
     
     /// Attempt to undo the pending action
@@ -119,7 +125,7 @@ public actor DoseUndoManager {
         }
         
         let elapsed = now().timeIntervalSince(timestamp)
-        guard elapsed <= windowSeconds else {
+        guard elapsed <= activeWindowSeconds else {
             // Window expired
             commitPending()
             return .expired
@@ -137,14 +143,14 @@ public actor DoseUndoManager {
     /// Check if there's a pending action that can be undone
     public var canUndo: Bool {
         guard let timestamp = actionTimestamp else { return false }
-        return now().timeIntervalSince(timestamp) <= windowSeconds
+        return now().timeIntervalSince(timestamp) <= activeWindowSeconds
     }
     
     /// Time remaining in undo window (0 if expired or no action)
     public var remainingTime: TimeInterval {
         guard let timestamp = actionTimestamp else { return 0 }
         let elapsed = now().timeIntervalSince(timestamp)
-        return max(0, windowSeconds - elapsed)
+        return max(0, activeWindowSeconds - elapsed)
     }
     
     /// The currently pending action, if any
