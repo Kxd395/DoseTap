@@ -303,4 +303,12 @@ extension SupplyBackup {
         guard candidate.isValid else { throw SupplyV4Error.invalid }
         self = candidate
     }
+
+    /// Clears bottle receipts, openings, prepared quantities, shelf checks, losses,
+    /// opening corrections, and refill workflow while optionally keeping the saved
+    /// order reminder. Never touches medication or sleep history.
+    public mutating func resetSupplyInventory(keepReminder: Bool = true) {
+        let preservedReminder = keepReminder ? reminder : nil
+        self = SupplyBackup(reminder: preservedReminder)
+    }
 }

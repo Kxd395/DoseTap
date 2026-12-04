@@ -187,4 +187,35 @@ final class SupplyV4Tests: XCTestCase {
         future.version = 5
         XCTAssertFalse(future.isValid)
     }
+
+    func testResetSupplyInventoryClearsBottlesAndQuantitiesWhilePreservingReminder() throws {
+        var backup = SupplyBackup(reminder: SupplyReminderDocument(
+            current: SupplyReminderEntry(year: 2035, month: 12, day: 24, hour: 9, minute: 0)
+        ))
+        let receipt = UUID(), bottle = UUID()
+        try backup.receiveBottles(id: receipt, count: 4, receivedAt: t0, recordedAt: t0, now: t0)
+        try backup.startFullXYWAVBottle(id: bottle, receiptID: receipt, openedAt: t0, recordedAt: t0, now: t0, calendar: utc)
+        try backup.recordShelfCheck(
+            SupplyShelfCheck(checkedAt: t0, checkedDay: "2026-07-01", recordedAt: t0, sealedBottleCount: 2, openBottle: .full),
+            plan: SupplyDosePlanEntry(dose1Mg: 4_500, dose2Mg: 4_500, effectiveDay: "2026-07-01", recordedAt: t0),
+            now: t0
+        )
+
+        let originalReminder = backup.reminder
+        backup.resetSupplyInventory(keepReminder: true)
+        XCTAssertTrue(backup.isValid)
+        XCTAssertEqual(backup.version, 1)
+        XCTAssertEqual(backup.reminder, originalReminder)
+        XCTAssertTrue(backup.bottleStarts.isEmpty)
+        XCTAssertNil(backup.receipts)
+        XCTAssertNil(backup.quantityEntries)
+        XCTAssertNil(backup.shelfChecks)
+        XCTAssertNil(backup.dosePlans)
+        XCTAssertNil(backup.losses)
+        XCTAssertNil(backup.effectiveSealedBottleCount)
+
+        backup.resetSupplyInventory(keepReminder: false)
+        XCTAssertNil(backup.reminder)
+        XCTAssertTrue(backup.isValid)
+    }
 }

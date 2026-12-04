@@ -198,6 +198,22 @@ struct SupplyCheckSheet: View {
                     openChoice = .exact
                     exactGramsText = String(Double(mg) / 1000.0)
                 }
+            } else if let active = loaded.activeBottleStart {
+                if let mg = loaded.remainingBottleMg(active.id) {
+                    switch mg {
+                    case SupplyQuantity.xywavBottleMg: openChoice = .full
+                    case 67_500: openChoice = .threeQuarters
+                    case 45_000: openChoice = .half
+                    case 22_500: openChoice = .quarter
+                    default:
+                        openChoice = .exact
+                        exactGramsText = String(Double(mg) / 1000.0)
+                    }
+                } else {
+                    openChoice = .notSure
+                }
+            } else {
+                openChoice = .none
             }
         } catch {
             self.error = "Supply could not be read. Close and retry; nothing was saved."

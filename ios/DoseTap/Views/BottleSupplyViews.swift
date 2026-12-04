@@ -10,8 +10,18 @@ final class BottleSupplyModel: ObservableObject {
     @Published var error: String?
     @Published var doseEvidence: [SupplyDoseEvidence]?
     var remainingMg: Int? {
-        guard let supply, let bottle = supply.activeBottleStart else { return nil }
-        return supply.remainingBottleMg(bottle.id)
+        guard let supply else { return nil }
+        let quantityBalance = supply.activeBottleStart.flatMap { supply.remainingBottleMg($0.id) }
+        if let latestCheck = supply.latestShelfCheck {
+            let latestQuantityRecorded = (supply.quantityEntries ?? [])
+                .filter { $0.voidedAt == nil }
+                .map(\.recordedAt)
+                .max() ?? .distantPast
+            if latestCheck.recordedAt >= latestQuantityRecorded {
+                return estimate?.estimatedOpenBottleMg ?? latestCheck.openBottle.knownMg
+            }
+        }
+        return quantityBalance
     }
     var refillNotice: String? {
         guard let value = supply, value.activeBottleStart?.receiptID != nil,
@@ -219,13 +229,16 @@ struct BottleSupplyCard: View {
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("bottle-card-reminder-status")
                 }
-                if supply.activeBottleStart != nil {
-                    Button(model.remainingMg == nil ? "Set bottle amount" : "Review amounts & prepared doses") { showingAmounts = true }
-                        .accessibilityIdentifier("bottle-card-amounts")
-                } else {
-                    Button("Check my supply") { showingCheck = true }
-                        .font(.caption.bold())
+                HStack(spacing: 12) {
+                    Button("Edit supply") { showingCheck = true }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                         .accessibilityIdentifier("bottle-card-check-supply")
+                    if supply.activeBottleStart != nil {
+                        Button(model.remainingMg == nil ? "Set bottle amount" : "Review amounts & prepared doses") { showingAmounts = true }
+                            .font(.caption)
+                            .accessibilityIdentifier("bottle-card-amounts")
+                    }
                 }
             }
             if model.supply?.activeBottleStart != nil {
@@ -403,6 +416,7 @@ struct BottleSupplyManagementView: View {
     @State private var undoReceipt: UUID?
     @State private var undoLoss: UUID?
     @State private var confirmingUndo = false
+    @State private var confirmingResetInventory = false
     @State private var message: String?
     var body: some View {
         Form {
@@ -496,6 +510,17 @@ struct BottleSupplyManagementView: View {
                         }
                     }
                 }
+                Section {
+                    Button("Clear bottle & supply inventory…", role: .destructive) {
+                        confirmingResetInventory = true
+                    }
+                    .accessibilityIdentifier("bottle-reset-inventory")
+                    Text("Starts bottle tracking fresh without deleting your medication doses, sleep logs, or check-ins.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } header: {
+                    Text("Start fresh")
+                }
             }
             if let message { Section { Text(message) } }
         }.navigationTitle("Bottles & supply")
@@ -533,6 +558,25 @@ struct BottleSupplyManagementView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: { Text("History is retained. Undoing an opening restores the preceding opening for display and returns that tracked bottle to the unopened count. This does not undo a medication dose.") }
+            .confirmationDialog("Clear bottle & supply inventory?", isPresented: $confirmingResetInventory, titleVisibility: .visible) {
+                Button("Clear bottles & amounts (keep reminder)", role: .destructive) {
+                    Task {
+                        let ok = await service.change { $0.resetSupplyInventory(keepReminder: true) }
+                        message = ok ? "Bottle & supply inventory cleared. Tap Check my supply to enter what you have now. Dose and sleep history were unchanged." : service.status
+                        model.refresh()
+                    }
+                }
+                Button("Clear everything including reminder", role: .destructive) {
+                    Task {
+                        let ok = await service.change { $0.resetSupplyInventory(keepReminder: false) }
+                        message = ok ? "All supply records and reminder cleared. Dose and sleep history were unchanged." : service.status
+                        model.refresh()
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Clears receipts, bottle openings, prepared doses, shelf checks, and losses so you can start fresh. Your dose logs, sleep events, and check-ins are never touched.")
+            }
             .disabled(service.isBusy)
     }
 
