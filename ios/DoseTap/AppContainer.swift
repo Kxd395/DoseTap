@@ -127,20 +127,33 @@ final class AppContainer: ObservableObject {
                         appContainerLog.info("Undid Dose 1 taken at \(time, privacy: .private)")
                     } else {
                         appContainerLog.error("Dose 1 undo was not committed")
+                        undoState.reportFailure("Dose 1 undo was not saved — edit tonight's doses in History.")
                     }
 
                 case .takeDose2(let time):
+                    let activeSessionId = sessionRepository.activeSessionId
                     if sessionRepository.clearDose2().isCommitted {
                         appContainerLog.info("Undid Dose 2 taken at \(time, privacy: .private)")
+                        let reconcile = await doseCoordinator.reconcileActiveSessionRemindersAfterUndo(sessionId: activeSessionId)
+                        if case .attentionRequired(let message) = reconcile {
+                            undoState.reportFailure(message)
+                        }
                     } else {
                         appContainerLog.error("Dose 2 undo was not committed")
+                        undoState.reportFailure("Dose 2 undo was not saved — edit tonight's doses in History.")
                     }
 
                 case .skipDose(let seq, _):
+                    let activeSessionId = sessionRepository.activeSessionId
                     if sessionRepository.clearSkip().isCommitted {
                         appContainerLog.info("Undid skip of dose \(seq)")
+                        let reconcile = await doseCoordinator.reconcileActiveSessionRemindersAfterUndo(sessionId: activeSessionId)
+                        if case .attentionRequired(let message) = reconcile {
+                            undoState.reportFailure(message)
+                        }
                     } else {
                         appContainerLog.error("Dose skip undo was not committed")
+                        undoState.reportFailure("Dose skip undo was not saved — edit tonight's doses in History.")
                     }
 
                 case .snooze(let mins):
@@ -150,9 +163,11 @@ final class AppContainer: ObservableObject {
                             appContainerLog.info("Undid snooze of \(mins) minutes")
                         } else {
                             appContainerLog.error("Alarm restored but snooze-state undo was not committed")
+                            undoState.reportFailure("Alarm restored, but snooze count could not be updated.")
                         }
                     } else {
                         appContainerLog.error("Failed to undo snooze of \(mins) minutes")
+                        undoState.reportFailure("Snooze undo could not restore the prior alarm.")
                     }
 
                 case .deleteEvent(let snapshot):
@@ -160,6 +175,7 @@ final class AppContainer: ObservableObject {
                         appContainerLog.info("Undid delete of event \(snapshot.displayName, privacy: .private)")
                     } else {
                         appContainerLog.error("Event restoration was not committed")
+                        undoState.reportFailure("Deleted event could not be restored.")
                     }
                 }
             }

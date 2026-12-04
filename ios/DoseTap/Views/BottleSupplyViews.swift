@@ -45,7 +45,7 @@ final class BottleSupplyModel: ObservableObject {
             estimate = SupplyEstimateEngine.estimate(
                 supply: value,
                 nightRecords: nights,
-                todayDay: SupplyCivilDay.dayString(for: now),
+                todayDay: SupplyCivilDay.dosingNightDay(for: now),
                 now: now,
                 leadDays: lead
             )

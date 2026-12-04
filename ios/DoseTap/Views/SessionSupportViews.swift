@@ -911,6 +911,8 @@ struct DoseButtonsSection: View {
                     systemImageName: "exclamationmark.triangle.fill"
                 )
             )
+        case .skipDose:
+            reasonCaptureMode = .skipDose
         }
     }
 

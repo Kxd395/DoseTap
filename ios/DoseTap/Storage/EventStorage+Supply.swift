@@ -18,7 +18,7 @@ struct SupplyUsageSummary: Equatable {
     let excludedRows: Int
 }
 
-private typealias SupplyDoseRow = (id: String, type: CanonicalDoseEventType?, time: Date, day: String,
+private typealias SupplyDoseRow = (id: String, rawType: String, type: CanonicalDoseEventType?, time: Date, day: String,
                                    session: String?, conflictingIdentity: Bool, amountMg: Int?)
 
 extension EventStorage {
@@ -64,16 +64,20 @@ extension EventStorage {
                 switch row.type {
                 case .dose1:
                     rec.dose1Taken = true
+                    rec.dose1OccurredAt = row.time
                     if let mg = row.amountMg { rec.dose1AmountMg = mg }
                 case .dose2:
                     rec.dose2Taken = true
+                    rec.dose2OccurredAt = row.time
                     if let mg = row.amountMg { rec.dose2AmountMg = mg }
                 case .dose2Skipped:
                     rec.dose2Skipped = true
                 case .extraDose:
                     rec.extraDosesMg.append(row.amountMg)
                 default:
-                    break
+                    if row.rawType == "dose1_skipped" || row.rawType == "no_medication" {
+                        rec.dose1Skipped = true
+                    }
                 }
             }
             if rec.hasAnyRecord { result.append(rec) }
@@ -126,7 +130,7 @@ extension EventStorage {
                 if let mg = obj["amount_mg"] as? Int, mg > 0 { parsedMg = mg }
                 else if let mg = obj["dose_mg"] as? Int, mg > 0 { parsedMg = mg }
             }
-            return (id: id, type: CanonicalDoseEventType(canonicalizing: type), time: time, day: day, session: session,
+            return (id: id, rawType: type, type: CanonicalDoseEventType(canonicalizing: type), time: time, day: day, session: session,
                     conflictingIdentity: sqlite3_column_int64(stmt, 5) != 1 || sqlite3_column_int64(stmt, 6) != 1,
                     amountMg: parsedMg)
         }

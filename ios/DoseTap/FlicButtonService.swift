@@ -268,7 +268,7 @@ final class FlicButtonService: ObservableObject {
             return commandUnavailableResult(action: .skip, gesture: gesture)
         }
 
-        let result = await coordinator.skipDose(surface: .flic)
+        let result = await coordinator.skipDose(surface: .flic, confirmed: false)
         return await flicResult(from: result, action: .skip, gesture: gesture, canUndoOnSuccess: true)
     }
 
@@ -382,6 +382,8 @@ final class FlicButtonService: ObservableObject {
             return "After skip - confirm in app"
         case .extraDose:
             return "Extra dose - confirm in app"
+        case .skipDose:
+            return "Skip Dose 2 is not recorded - confirm in the app"
         }
     }
 

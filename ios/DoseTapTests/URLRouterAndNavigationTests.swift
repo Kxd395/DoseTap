@@ -498,13 +498,26 @@ final class URLRouterTests: XCTestCase {
         flic.resetToDefaults()
     }
 
-    func test_skipDeepLink_persistsInitiatingSurface() async throws {
+    func test_skipDeepLink_requiresConfirmationAndPersistsInitiatingSurface() async throws {
         let repo = SessionRepository.shared
         repo.setDose1Time(Date().addingTimeInterval(-160 * 60))
         XCTAssertEqual(repo.currentContext.phase, .active)
 
         XCTAssertTrue(router.handle(URL(string: "dosetap://skip")!))
         await router.waitForPendingActions()
+        XCTAssertFalse(repo.dose2Skipped, "Deep-link skip must require explicit in-app confirmation before mutating state.")
+        XCTAssertEqual(router.selectedTab, .tonight)
+        let pendingSurface = try XCTUnwrap(router.takeSkipReviewRequest())
+        XCTAssertEqual(pendingSurface, .deepLink)
+
+        let confirmResult = await coordinator.skipDose(surface: pendingSurface, confirmed: true)
+        if case .success = confirmResult {
+            // Expected
+        } else if case .attentionRequired = confirmResult {
+            // Also acceptable if reminder verification reports attention
+        } else {
+            XCTFail("Expected confirmed skip to commit, got \(confirmResult)")
+        }
         XCTAssertTrue(repo.dose2Skipped)
 
         let sessionDate = try XCTUnwrap(repo.activeSessionDate)
@@ -517,6 +530,37 @@ final class URLRouterTests: XCTestCase {
             JSONSerialization.jsonObject(with: metadata) as? [String: String]
         )
         XCTAssertEqual(object["surface"], RegistrationSurface.deepLink.rawValue)
+    }
+
+    func test_skipFlic_requiresConfirmationInWindow() async {
+        let repo = SessionRepository.shared
+        repo.setDose1Time(Date().addingTimeInterval(-160 * 60))
+        XCTAssertEqual(repo.currentContext.phase, .active)
+
+        let flic = FlicButtonService.shared
+        flic.resetToDefaults()
+        flic.singlePressAction = .skip
+        flic.configure(coordinator: coordinator, undoState: nil)
+
+        let result = await flic.simulateGesture(.singlePress)
+        XCTAssertFalse(result.success)
+        XCTAssertFalse(repo.dose2Skipped, "Flic skip must require in-app confirmation before cancelling alarms.")
+        XCTAssertTrue(result.message?.contains("not recorded") == true)
+
+        flic.resetCommandHandlersForTests()
+        flic.resetToDefaults()
+    }
+
+    func test_undoReconcile_neverReplaysPastTargetAlarm() async {
+        let repo = SessionRepository.shared
+        // Dose 1 was 180 minutes ago; target (165 min default) is in the past.
+        repo.setDose1Time(Date().addingTimeInterval(-180 * 60))
+        let result = await coordinator.reconcileActiveSessionRemindersAfterUndo(sessionId: repo.activeSessionId)
+        if case .attentionRequired(let message) = result {
+            XCTAssertTrue(message.contains("already past"), "Expected past-target notice, got: \(message)")
+        } else {
+            XCTFail("Expected attentionRequired when original Dose 2 target is already past, got: \(result)")
+        }
     }
     
     // MARK: - OAuth Callback Test

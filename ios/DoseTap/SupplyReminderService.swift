@@ -277,7 +277,7 @@ final class SupplyReminderService: ObservableObject {
             let generation = repository.supplyGeneration
             let zone = timeZone()
             let currentNow = now()
-            let todayDay = SupplyCivilDay.dayString(for: currentNow, in: zone)
+            let todayDay = SupplyCivilDay.dosingNightDay(for: currentNow, in: zone)
             let lead = loaded.reminder?.current.leadDays ?? SupplyEstimateEngine.defaultLeadDays
             if let nightRecords = try? repository.supplyNightDoseRecords() {
                 estimate = SupplyEstimateEngine.estimate(

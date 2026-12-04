@@ -162,6 +162,8 @@ final class DoseActionCoordinator: ObservableObject {
         case afterSkip
         /// Dose 2 already recorded; this would be a 3rd+ dose
         case extraDose
+        /// External surface (deep link / Flic) asked to skip Dose 2; require explicit review
+        case skipDose(surface: RegistrationSurface)
     }
 
     enum DoseOverride: Equatable {
@@ -365,6 +367,43 @@ final class DoseActionCoordinator: ObservableObject {
             return .attentionRequired(message: "History saved. The original alarm time is past and was not replayed. Review Tonight's alarm status.")
         }
         return .success(message: "History saved and remaining reminders updated")
+    }
+
+    /// Re-arms remaining future Dose 2 alarm and window reminders after undoing Dose 2 or Skip on the active night.
+    /// Never replays past alarms and respects a session's explicit `No alarm` choice.
+    func reconcileActiveSessionRemindersAfterUndo(sessionId: String? = nil) async -> ActionResult {
+        guard let repo = sessionRepo else { return .blocked(reason: "Session store unavailable") }
+        repo.refreshForTimeChange()
+        let activeId = repo.activeSessionId
+        if let expected = sessionId, activeId != expected {
+            return .success(message: "Undo complete")
+        }
+        guard let first = repo.dose1Time, repo.dose2Time == nil, !repo.dose2Skipped, !repo.checkInCompleted else {
+            return .success(message: "Undo complete")
+        }
+        if let activeId, alarmService.dose2RemindersDisabled(sessionId: activeId) {
+            return .success(message: "Undo complete. No Dose 2 alarm is enabled for this session.")
+        }
+        alarmService.allowDose2Reminders()
+        let target = first.addingTimeInterval(Double(repo.activeDoseTargetMinutes) * 60)
+        var failures: [String] = []
+        if target > dateProvider.now() {
+            let wake = await alarmService.scheduleDose2Alarm(at: target, dose1Time: first)
+            if let failure = wake.failure { failures.append(failure.userMessage) }
+        }
+        guard repo.activeSessionId == activeId, repo.dose1Time == first,
+              repo.dose2Time == nil, !repo.dose2Skipped else {
+            return .attentionRequired(message: "Undo saved, but the active session changed during alarm reconciliation. Review Tonight.")
+        }
+        let reminders = await alarmService.scheduleDose2Reminders(dose1Time: first)
+        if let failure = reminders.failure { failures.append(failure.userMessage) }
+        if !failures.isEmpty {
+            return .attentionRequired(message: "Undo saved. \(failures.joined(separator: " "))")
+        }
+        if target <= dateProvider.now() {
+            return .attentionRequired(message: "Undo saved. The original Dose 2 alarm time is already past and was not replayed.")
+        }
+        return .success(message: "Undo saved and remaining Dose 2 reminders restored")
     }
 
     func takeDose2(
@@ -631,7 +670,8 @@ final class DoseActionCoordinator: ObservableObject {
     func skipDose(
         reason: String? = nil,
         reasonNotes: String? = nil,
-        surface: RegistrationSurface = .tonightButton
+        surface: RegistrationSurface = .tonightButton,
+        confirmed: Bool = true
     ) async -> ActionResult {
         let sig = DoseSignpost.begin(.skipDose)
         defer { DoseSignpost.end(.skipDose, sig) }
@@ -651,6 +691,10 @@ final class DoseActionCoordinator: ObservableObject {
             return .needsConfirm(mapConfirmation(type))
         case .blocked(let reason):
             return .blocked(reason: reason)
+        }
+
+        if !confirmed && (surface == .deepLink || surface == .flic) {
+            return .needsConfirm(.skipDose(surface: surface))
         }
 
         let diagnosticActionId = UUID().uuidString

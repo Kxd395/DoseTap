@@ -155,14 +155,48 @@ struct UndoOverlayView: View {
     @ObservedObject var stateManager: UndoStateManager
     
     var body: some View {
-        if stateManager.isVisible, let action = stateManager.currentAction {
-            VStack {
-                Spacer()
-                
+        VStack {
+            Spacer()
+
+            if let failureMessage = stateManager.failureBannerMessage {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundColor(.orange)
+                        .font(.headline)
+                    Text(failureMessage)
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button {
+                        stateManager.clearFailureBanner()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .padding(6)
+                    }
+                    .accessibilityLabel("Dismiss undo alert")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(Color(.secondarySystemBackground))
+                .cornerRadius(12)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(Color.orange.opacity(0.45), lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.15), radius: 8, x: 0, y: 4)
+                .padding(.horizontal, 16)
+                .padding(.bottom, stateManager.isVisible ? 8 : 100)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            if stateManager.isVisible, let action = stateManager.currentAction {
                 UndoSnackbarView(
                     action: action,
                     remainingTime: stateManager.remainingTime,
-                    totalTime: UserSettingsManager.shared.undoWindowSeconds,
+                    totalTime: stateManager.activeTotalTime,
                     onUndo: {
                         stateManager.performUndo()
                     },
@@ -174,8 +208,9 @@ struct UndoOverlayView: View {
                 .padding(.bottom, 100) // Above tab bar
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            .animation(.spring(response: 0.3, dampingFraction: 0.8), value: stateManager.isVisible)
         }
+        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: stateManager.isVisible)
+        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: stateManager.failureBannerMessage)
     }
 }
 

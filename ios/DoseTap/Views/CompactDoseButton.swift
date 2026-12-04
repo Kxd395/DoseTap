@@ -21,6 +21,7 @@ struct CompactDoseButton: View {
     @State private var showExpiredDose2Resolution = false
     @State private var expiredResolutionReferenceTime = Date()
     @State private var reasonCaptureMode: Dose2OutcomeReasonMode?
+    @State private var pendingSkipSurface: RegistrationSurface = .tonightButton
     @State private var actionFeedback: DoseActionFeedback?
     @State private var clearFeedbackTask: Task<Void, Never>?
     
@@ -137,15 +138,20 @@ struct CompactDoseButton: View {
                     Dose2OutcomeReasonSheet(
                         mode: mode,
                         onConfirm: { reason, notes in
+                            let skipSurface = pendingSkipSurface
+                            pendingSkipSurface = .tonightButton
                             switch mode {
                             case .skipDose:
-                                completeSkip(reason: reason, notes: notes)
+                                completeSkip(reason: reason, notes: notes, surface: skipSurface)
                             case .earlyDose:
                                 break
                             }
                             reasonCaptureMode = nil
                         },
-                        onCancel: { reasonCaptureMode = nil }
+                        onCancel: {
+                            pendingSkipSurface = .tonightButton
+                            reasonCaptureMode = nil
+                        }
                     )
                 }
                 .nightModePresentation()
@@ -171,6 +177,7 @@ struct CompactDoseButton: View {
                     .disabled(!snoozeEnabled)
                     
                     Button {
+                        pendingSkipSurface = .tonightButton
                         reasonCaptureMode = .skipDose
                     } label: {
                         Label("Skip", systemImage: "forward.fill")
@@ -191,6 +198,12 @@ struct CompactDoseButton: View {
             guard URLRouter.shared.takeDose2ReviewRequest(),
                   Self.respondsToDose2ReviewRequest(core.currentStatus) else { return }
             handlePrimaryButtonTap()
+        }
+        .onReceive(URLRouter.shared.$skipReviewRequest.compactMap { $0?.id }) { _ in
+            guard let surface = URLRouter.shared.takeSkipReviewRequest(),
+                  skipEnabled else { return }
+            pendingSkipSurface = surface
+            reasonCaptureMode = .skipDose
         }
     }
 
@@ -228,9 +241,9 @@ struct CompactDoseButton: View {
         }
     }
     
-    private func completeSkip(reason: String?, notes: String?) {
+    private func completeSkip(reason: String?, notes: String?, surface: RegistrationSurface = .tonightButton) {
         Task {
-            let result = await coordinator.skipDose(reason: reason, reasonNotes: notes)
+            let result = await coordinator.skipDose(reason: reason, reasonNotes: notes, surface: surface, confirmed: true)
             handleActionResult(result)
         }
     }
@@ -261,6 +274,9 @@ struct CompactDoseButton: View {
             showExpiredDose2Resolution = true
         case .extraDose:
             showExtraDoseWarning = true
+        case .skipDose(let surface):
+            pendingSkipSurface = surface
+            reasonCaptureMode = .skipDose
         }
     }
 
