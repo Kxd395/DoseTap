@@ -28,10 +28,10 @@ struct SleepScheduleConfig: Codable {
 
 struct WizardMedicationConfig: Codable {
     var medicationName: String = "XYWAV"
-    var doseMgDose1: Int = 450
-    var doseMgDose2: Int = 225
-    var dosesPerBottle: Int = 60
-    var bottleMgTotal: Int = 9000
+    var doseMgDose1: Int = 4500
+    var doseMgDose2: Int = 4500
+    var dosesPerBottle: Int = 20
+    var bottleMgTotal: Int = 90000
 }
 
 struct DoseWindowConfig: Codable {

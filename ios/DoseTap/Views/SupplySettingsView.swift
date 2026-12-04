@@ -186,20 +186,56 @@ struct SupplySettingsView: View {
 }
 
 struct PreSleepBottleSection: View {
+    var isHistoryMode: Bool = false
     @ObservedObject private var service = SupplyReminderService.shared
+    @State private var showingConfirm = false
 
     var body: some View {
         QuestionSection(title: "Started a new bottle?", icon: "drop.fill") {
-            SupplyBottleButton(accessibilityID: "preSleepStartedNewBottle")
-                .buttonStyle(.bordered)
-            if let latest = service.backup?.activeBottleStart {
-                Text("Last recorded opening: \(latest.openedAt.formatted(date: .abbreviated, time: .shortened))")
+            if isHistoryMode {
+                if let latest = service.backup?.activeBottleStart {
+                    Text("Last recorded opening: \(latest.openedAt.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.caption)
+                        .accessibilityIdentifier("preSleepLastBottleOpening")
+                } else {
+                    Text("No bottle opening recorded.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Text("Read-only when editing a past night. Bottle openings are not changed from History.")
                     .font(.caption)
-                    .accessibilityIdentifier("preSleepLastBottleOpening")
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("preSleepBottleReadOnly")
+            } else {
+                Button {
+                    showingConfirm = true
+                } label: {
+                    HStack {
+                        Label("Opened a bottle?", systemImage: "plus.circle")
+                        Spacer()
+                        Text("Yes")
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("preSleepStartedNewBottle")
+                .sheet(isPresented: $showingConfirm) {
+                    BottleTrackingEntrySheet(receiving: false)
+                        .nightModePresentation()
+                }
+                if let latest = service.backup?.activeBottleStart {
+                    Text("Last recorded opening: \(latest.openedAt.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.caption)
+                        .accessibilityIdentifier("preSleepLastBottleOpening")
+                }
+                Text("Optional. Saved when you confirm, even if you skip this check. Your reorder date stays the same.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            Text("Optional. Saved when you confirm, even if you skip this check. Your reorder date stays the same.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
     }
 }
@@ -213,6 +249,7 @@ struct SupplyBottleButton: View {
             .accessibilityIdentifier(accessibilityID)
             .sheet(isPresented: $showing) {
                 NavigationStack { BottleSupplyManagementView().toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showing = false } } } }
+                    .nightModePresentation()
             }
     }
 }

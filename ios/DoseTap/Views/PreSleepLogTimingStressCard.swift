@@ -55,6 +55,7 @@ struct PlanInlineHint: View {
 // MARK: - Card 1: Timing + Stress
 struct Card1TimingStress<Context: View>: View {
     @Binding var answers: PreSleepLogAnswers
+    var isHistoryMode: Bool = false
     @ViewBuilder var context: () -> Context
 
     private var hasStressDetails: Bool {
@@ -85,7 +86,7 @@ struct Card1TimingStress<Context: View>: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 24) {
-                PreSleepBottleSection()
+                PreSleepBottleSection(isHistoryMode: isHistoryMode)
                 context()
 
                 QuestionSection(title: "When do you plan to sleep?", icon: "bed.double.fill") {

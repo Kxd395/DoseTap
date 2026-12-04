@@ -92,7 +92,7 @@ struct MedicationStepView: View {
                             .font(.subheadline)
                             .fontWeight(.medium)
 
-                        TextField("450", value: $config.doseMgDose1, format: .number)
+                        TextField("4500", value: $config.doseMgDose1, format: .number)
                             .textFieldStyle(RoundedBorderTextFieldStyle())
                             .keyboardType(.numberPad)
                     }
@@ -102,7 +102,7 @@ struct MedicationStepView: View {
                             .font(.subheadline)
                             .fontWeight(.medium)
 
-                        TextField("225", value: $config.doseMgDose2, format: .number)
+                        TextField("4500", value: $config.doseMgDose2, format: .number)
                             .textFieldStyle(RoundedBorderTextFieldStyle())
                             .keyboardType(.numberPad)
                     }
@@ -119,7 +119,7 @@ struct MedicationStepView: View {
                                 .font(.caption)
                                 .foregroundColor(.secondary)
 
-                            TextField("60", value: $config.dosesPerBottle, format: .number)
+                            TextField("20", value: $config.dosesPerBottle, format: .number)
                                 .textFieldStyle(RoundedBorderTextFieldStyle())
                                 .keyboardType(.numberPad)
                         }
@@ -129,7 +129,7 @@ struct MedicationStepView: View {
                                 .font(.caption)
                                 .foregroundColor(.secondary)
 
-                            TextField("9000", value: $config.bottleMgTotal, format: .number)
+                            TextField("90000", value: $config.bottleMgTotal, format: .number)
                                 .textFieldStyle(RoundedBorderTextFieldStyle())
                                 .keyboardType(.numberPad)
                         }

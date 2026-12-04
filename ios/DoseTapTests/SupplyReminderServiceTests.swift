@@ -186,4 +186,30 @@ final class SupplyReminderServiceTests: XCTestCase {
         XCTAssertNil(repo.dose2Time)
     }
 
+    func testDueReminderPreservesDeliveredNotificationUntilHandledOrSnoozed() async throws {
+        let client = Client()
+        client.delivered = [SupplyReminderService.requestID]
+        let repo = SessionRepository(storage: EventStorage.inMemory())
+        let utc = TimeZone(secondsFromGMT: 0)!
+        let now = ISO8601DateFormatter().date(from: "2026-07-06T14:00:00Z")!
+        let service = SupplyReminderService(repository: repo, client: client, now: { now }, timeZone: { utc })
+        let due = SupplyReminderEntry(year: 2026, month: 7, day: 6, hour: 9, minute: 0)
+        let saved = await service.save(due)
+        XCTAssertTrue(saved)
+        XCTAssertTrue(service.isReminderDue)
+        XCTAssertNotNil(service.scheduledFireDate)
+        XCTAssertTrue(service.status.hasPrefix("Needs attention:"))
+        XCTAssertEqual(client.delivered, [SupplyReminderService.requestID], "Reconciling a due reminder must not erase the delivered Notification Center alert")
+
+        // Snoozing one day replaces and schedules for tomorrow and clears delivered.
+        let snoozed = await service.snoozeReminderOneDay()
+        XCTAssertTrue(snoozed)
+        XCTAssertFalse(service.isReminderDue)
+        XCTAssertTrue(service.status.hasPrefix("Scheduled:"))
+        XCTAssertEqual(client.delivered, [])
+        let current = try XCTUnwrap(repo.loadSupply().reminder?.current)
+        XCTAssertEqual(current.day, 7)
+        XCTAssertEqual(current.source, "snoozed_tomorrow")
+    }
+
 }

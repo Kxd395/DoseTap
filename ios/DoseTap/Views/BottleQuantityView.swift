@@ -96,6 +96,7 @@ struct BottleQuantityView: View {
             .onChange(of: service.backup) { _ in model.refresh() }
             .sheet(item: $route, onDismiss: { model.refresh() }) { route in
                 BottleQuantityEntrySheet(kind: route.kind, preparation: route.preparation)
+                    .nightModePresentation()
             }
             .confirmationDialog("Correct an erroneous quantity entry?", isPresented: $confirmUndo, titleVisibility: .visible) {
                 Button("Undo quantity entry", role: .destructive) {

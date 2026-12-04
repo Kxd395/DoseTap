@@ -38,9 +38,67 @@ final class BottleSupplyModel: ObservableObject {
 struct BottleSupplyCard: View {
     @StateObject private var model = BottleSupplyModel()
     @ObservedObject private var repo = SessionRepository.shared
+    @ObservedObject private var service = SupplyReminderService.shared
     @State private var showing = false
     @State private var showingAmounts = false
+
+    private var isActiveNightMode: Bool {
+        repo.dose1Time != nil && repo.dose2Time == nil
+    }
+
     var body: some View {
+        Group {
+            if isActiveNightMode {
+                Button { showing = true } label: {
+                    HStack {
+                        Text(compactNightSummary)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.horizontal)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal)
+                .accessibilityIdentifier("manage-bottle-supply")
+            } else {
+                fullCardBody
+            }
+        }
+        .onAppear { model.refresh() }
+        .onReceive(repo.sessionDidChange) { _ in model.refresh() }
+        .sheet(isPresented: $showing, onDismiss: { model.refresh() }) {
+            NavigationStack { BottleSupplyManagementView().toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { showing = false } }
+            } }
+            .nightModePresentation()
+        }
+        .sheet(isPresented: $showingAmounts, onDismiss: { model.refresh() }) {
+            NavigationStack { BottleQuantityView().toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { showingAmounts = false } }
+            } }
+            .nightModePresentation()
+        }
+    }
+
+    private var compactNightSummary: String {
+        if let remaining = model.remainingMg {
+            return "Supply · \(supplyGrams(remaining)) in bottle"
+        }
+        if let unopened = model.supply?.trackedUnopenedBottleCount {
+            return "Supply · \(unopened) unopened"
+        }
+        return "Supply"
+    }
+
+    private var fullCardBody: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button { showing = true } label: {
                 HStack {
@@ -50,6 +108,35 @@ struct BottleSupplyCard: View {
                 }
             }.accessibilityIdentifier("manage-bottle-supply")
                 .accessibilityHint("Review bottle amounts, unopened stock and bottle openings.")
+            if service.isReminderDue {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Call pharmacy today")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.orange)
+                        .accessibilityIdentifier("bottle-card-call-due")
+                    Text("Your order reminder date has arrived.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        Button("I called") {
+                            Task { await service.setHandledOrDisabled(handled: true) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("bottle-card-mark-called")
+                        Button("Tomorrow") {
+                            Task { _ = await service.snoozeReminderOneDay() }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("bottle-card-snooze-tomorrow")
+                    }
+                    .disabled(service.isBusy)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+            }
             if let supply = model.supply {
                 if let remaining = model.remainingMg {
                     BottleQuantityEstimate(remaining: remaining, accessibilityPrefix: "bottle-card")
@@ -61,6 +148,17 @@ struct BottleSupplyCard: View {
                 }
                 Text(supply.trackedUnopenedBottleCount.map { "Unopened bottles: \($0)" } ?? "Unopened bottles: not recorded")
                     .font(.subheadline).accessibilityIdentifier("bottle-card-unopened")
+                if let fire = service.scheduledFireDate, !service.isReminderDue {
+                    HStack {
+                        Text("Reminder \(fire.formatted(date: .abbreviated, time: .shortened))")
+                        Spacer()
+                        Text(service.status.hasPrefix("Scheduled:") ? "Scheduled" : "Needs attention")
+                            .foregroundStyle(service.status.hasPrefix("Scheduled:") ? .green : .orange)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("bottle-card-reminder-status")
+                }
                 if supply.activeBottleStart != nil {
                     Button(model.remainingMg == nil ? "Set bottle amount" : "Review amounts & prepared doses") { showingAmounts = true }
                         .accessibilityIdentifier("bottle-card-amounts")
@@ -83,18 +181,6 @@ struct BottleSupplyCard: View {
         }.padding().frame(maxWidth: .infinity, alignment: .leading)
             .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
             .padding(.horizontal)
-            .onAppear { model.refresh() }
-            .onReceive(repo.sessionDidChange) { _ in model.refresh() }
-            .sheet(isPresented: $showing, onDismiss: { model.refresh() }) {
-                NavigationStack { BottleSupplyManagementView().toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Done") { showing = false } }
-                } }
-            }
-            .sheet(isPresented: $showingAmounts, onDismiss: { model.refresh() }) {
-                NavigationStack { BottleQuantityView().toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Done") { showingAmounts = false } }
-                } }
-            }
     }
 }
 
@@ -151,7 +237,6 @@ struct BottleSupplyManagementView: View {
             Section {
                 Button("Add unopened bottles") { receive = true }.accessibilityIdentifier("bottle-receive")
                 Button("Start a full bottle") { start = true }.accessibilityIdentifier("bottle-start")
-                    .disabled(model.supply?.trackedUnopenedBottleCount == 0)
                 Text("Add only bottles still unopened. This may be the unopened portion of a delivery. Tracking begins when you next open one; an already-open bottle keeps its original unlinked history.").font(.footnote)
                 Text("Starting another bottle replaces the current opening for display; it does not claim the previous bottle was empty.").font(.footnote)
                 Text("Night counts describe dose records since opening, not verified consumption from this bottle. The third-night notice appears in the app. Set a separate calendar reminder in Settings for an iOS alert.").font(.footnote)
@@ -186,8 +271,12 @@ struct BottleSupplyManagementView: View {
         }.navigationTitle("Bottles & supply")
             .onAppear { model.refresh() }
             .onChange(of: service.backup) { _ in model.refresh() }
-            .sheet(isPresented: $receive, onDismiss: { model.refresh() }) { BottleTrackingEntrySheet(receiving: true) }
-            .sheet(isPresented: $start, onDismiss: { model.refresh() }) { BottleTrackingEntrySheet(receiving: false) }
+            .sheet(isPresented: $receive, onDismiss: { model.refresh() }) {
+                BottleTrackingEntrySheet(receiving: true).nightModePresentation()
+            }
+            .sheet(isPresented: $start, onDismiss: { model.refresh() }) {
+                BottleTrackingEntrySheet(receiving: false).nightModePresentation()
+            }
             .confirmationDialog("Undo the selected supply record?", isPresented: $confirmingUndo, titleVisibility: .visible) {
                 Button("Undo supply record", role: .destructive) {
                     let opening = undoOpening, receipt = undoReceipt, time = Date()
@@ -214,6 +303,9 @@ struct BottleTrackingEntrySheet: View {
     @State private var count = 3
     @State private var occurredAt = Date()
     @State private var receiptID: UUID?
+    @State private var includeDelivery = false
+    @State private var deliveryCount = 3
+    @State private var deliveryID = UUID()
     @State private var actionID = UUID()
     @State private var recordedAt: Date?
     @State private var error: String?
@@ -234,6 +326,22 @@ struct BottleTrackingEntrySheet: View {
                                 Text("\(item.receivedAt.formatted(date: .abbreviated, time: .omitted)) · \(item.count) received").tag(Optional(item.id))
                             }
                         }
+                    } else if source?.trackedUnopenedBottleCount == 0 {
+                        Section {
+                            Text("No sealed bottles recorded. Did a delivery arrive?")
+                                .font(.subheadline.bold())
+                                .accessibilityIdentifier("bottle-zero-sealed-prompt")
+                            Toggle("Log a delivery with this opening", isOn: $includeDelivery)
+                                .accessibilityIdentifier("bottle-inline-delivery-toggle")
+                            if includeDelivery {
+                                Stepper("Bottles delivered: \(deliveryCount)", value: $deliveryCount, in: 1...100)
+                                    .accessibilityIdentifier("bottle-inline-delivery-count")
+                            } else {
+                                Text("You can still record opening this bottle without logging a delivery.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     } else {
                         Text("Unopened stock has not been recorded. This opening tracks this bottle's amount only; it does not assume a delivery or a number of spare bottles.")
                     }
@@ -241,10 +349,14 @@ struct BottleTrackingEntrySheet: View {
                     Text("Automatically starts at 90 g: 20 dose equivalents at 4.5 g, or 10 two-dose-night equivalents. Confirm the bottle was full when opened. Record preparations to update the remaining amount; opening a bottle does not record a dose.")
                         .accessibilityIdentifier("bottle-full-start-explanation")
                 }
-                DatePicker(receiving ? "Received on" : "Opened on", selection: $occurredAt, in: ...Date())
+                if receiving {
+                    DatePicker("Received on", selection: $occurredAt, in: ...Date(), displayedComponents: .date)
+                } else {
+                    DatePicker("Opened on", selection: $occurredAt, in: ...Date())
+                }
                 Button(receiving ? "Save received bottles" : "Confirm full bottle start") { save() }
                     .accessibilityIdentifier("bottle-entry-save")
-                    .disabled(service.isBusy || source == nil || (!receiving && receiptID == nil && source?.trackedUnopenedBottleCount != nil))
+                    .disabled(service.isBusy || source == nil || (!receiving && !available.isEmpty && receiptID == nil))
                 if let error { Text(error).foregroundStyle(.secondary) }
             }.disabled(service.isBusy)
                 .navigationTitle(receiving ? "Received bottles" : "Start a bottle")
@@ -257,16 +369,27 @@ struct BottleTrackingEntrySheet: View {
             .onChange(of: occurredAt) { _ in newAttempt() }
             .onChange(of: count) { _ in newAttempt() }
             .onChange(of: receiptID) { _ in newAttempt() }
+            .onChange(of: includeDelivery) { _ in newAttempt() }
+            .onChange(of: deliveryCount) { _ in newAttempt() }
     }
-    private func newAttempt() { actionID = UUID(); recordedAt = nil }
+    private func newAttempt() { actionID = UUID(); deliveryID = UUID(); recordedAt = nil }
     private func save() {
         let id = actionID, captured = recordedAt ?? Date(), occurred = occurredAt, quantity = count
         let receipt = receiptID, expected = source?.activeBottleStart?.id
+        let addDelivery = !receiving && available.isEmpty && source?.trackedUnopenedBottleCount == 0 && includeDelivery
+        let newDeliveryID = deliveryID, newDeliveryCount = deliveryCount
         recordedAt = captured
         Task {
             let success = await service.change { value in
-                if receiving { try value.receiveBottles(id: id, count: quantity, receivedAt: occurred, recordedAt: captured) }
-                else {
+                if receiving {
+                    let receivedDay = min(Calendar.current.startOfDay(for: occurred), captured)
+                    try value.receiveBottles(id: id, count: quantity, receivedAt: receivedDay, recordedAt: captured, now: Date())
+                } else if addDelivery {
+                    guard value.activeBottleStart?.id == expected || value.activeBottleStart?.id == id else { throw SupplyTrackingError.conflictingIdentity }
+                    let receivedDay = min(Calendar.current.startOfDay(for: occurred), captured)
+                    try value.receiveBottles(id: newDeliveryID, count: newDeliveryCount, receivedAt: receivedDay, recordedAt: captured, now: Date())
+                    try value.startFullXYWAVBottle(id: id, receiptID: newDeliveryID, openedAt: occurred, recordedAt: captured, now: Date())
+                } else {
                     guard value.activeBottleStart?.id == expected || value.activeBottleStart?.id == id else { throw SupplyTrackingError.conflictingIdentity }
                     try value.startFullXYWAVBottle(id: id, receiptID: receipt, openedAt: occurred, recordedAt: captured, now: Date())
                 }

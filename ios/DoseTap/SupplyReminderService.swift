@@ -12,6 +12,8 @@ final class SupplyReminderService: ObservableObject {
     @Published private(set) var status = "Not checked"
     @Published private(set) var isBusy = false
     @Published private(set) var needsSettings = false
+    @Published private(set) var isReminderDue = false
+    @Published private(set) var scheduledFireDate: Date?
     private let repository: SessionRepository
     private let client: AlarmNotificationCenterClient
     private let now: () -> Date
@@ -76,6 +78,28 @@ final class SupplyReminderService: ObservableObject {
         }
     }
 
+    func snoozeReminderOneDay() async -> Bool {
+        let zone = timeZone()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let currentNow = now()
+        guard let tomorrow = calendar.date(byAdding: .day, value: 1, to: currentNow) else { return false }
+        let parts = calendar.dateComponents([.year, .month, .day], from: tomorrow)
+        guard let year = parts.year, let month = parts.month, let day = parts.day else { return false }
+        return await change(requestPermission: true) { value in
+            guard var document = value.reminder else { return }
+            var entry = document.current
+            entry.mode = .reminderDate
+            entry.year = year
+            entry.month = month
+            entry.day = day
+            entry.enabled = true
+            entry.handledAt = nil
+            document.replace(with: entry, at: currentNow, source: "snoozed_tomorrow")
+            value.reminder = document
+        }
+    }
+
     func recordBottleStart(at date: Date) async -> Bool {
         await change { value in
             guard date <= now(), value.receipts == nil else { throw SupplyStorageError.invalid }
@@ -89,6 +113,10 @@ final class SupplyReminderService: ObservableObject {
             reconcileAgain = false
             Task { await reconcile() }
         }
+    }
+
+    private func cancelPending() {
+        client.removePendingRequests(withIdentifiers: [Self.requestID])
     }
 
     private func cancel() {
@@ -108,6 +136,8 @@ final class SupplyReminderService: ObservableObject {
 
     private func reconcileLocked(requestPermission: Bool) async {
         needsSettings = false
+        isReminderDue = false
+        scheduledFireDate = nil
         status = "Checking reminder…"
         backup = nil
         do {
@@ -123,10 +153,16 @@ final class SupplyReminderService: ObservableObject {
             }
             let zone = timeZone()
             guard let fireDate = entry.fireDate(in: zone) else {
-                cancel(); status = "Needs attention: this local time does not exist. Choose another time."; return
+                cancelPending(); status = "Needs attention: this local time does not exist. Choose another time."; return
             }
+            scheduledFireDate = fireDate
             guard fireDate > now() else {
-                cancel(); status = "Needs attention: reminder date has arrived. Mark handled or choose a new date."; return
+                // Keep any delivered notification in Notification Center until the user
+                // explicitly marks it handled, disables, deletes, or reschedules it.
+                cancelPending()
+                isReminderDue = true
+                status = "Needs attention: reminder date has arrived. Mark handled or choose a new date."
+                return
             }
             var authorization = await client.authorizationStatus()
             guard stillCurrent(generation) else { return }
