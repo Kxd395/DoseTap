@@ -6,6 +6,7 @@ import DoseCore
 final class BottleSupplyModel: ObservableObject {
     @Published var supply: SupplyBackup?
     @Published var usage: SupplyUsageSummary?
+    @Published var estimate: SupplyEstimate?
     @Published var error: String?
     @Published var doseEvidence: [SupplyDoseEvidence]?
     var remainingMg: Int? {
@@ -22,13 +23,22 @@ final class BottleSupplyModel: ObservableObject {
     private let repository: SessionRepository
     init(repository: SessionRepository? = nil) { self.repository = repository ?? .shared }
     func refresh(now: Date = Date()) {
-        supply = nil; usage = nil; error = nil; doseEvidence = nil
+        supply = nil; usage = nil; estimate = nil; error = nil; doseEvidence = nil
         do {
             let value = try repository.loadSupply()
             supply = value
             if let active = value.activeBottleStart {
                 usage = try repository.supplyUsage(since: active.openedAt, through: now)
             }
+            let nights = try repository.supplyNightDoseRecords()
+            let lead = value.reminder?.current.leadDays ?? SupplyEstimateEngine.defaultLeadDays
+            estimate = SupplyEstimateEngine.estimate(
+                supply: value,
+                nightRecords: nights,
+                todayDay: SupplyCivilDay.dayString(for: now),
+                now: now,
+                leadDays: lead
+            )
         } catch { self.error = "Bottle usage is unavailable. Your records have not been changed. Retry or review supply history." }
         do { doseEvidence = try repository.supplyDoseEvidence() }
         catch { self.error = "Linked-dose verification is unavailable. Your supply records were not changed. Retry before relying on allocations." }
@@ -41,6 +51,11 @@ struct BottleSupplyCard: View {
     @ObservedObject private var service = SupplyReminderService.shared
     @State private var showing = false
     @State private var showingAmounts = false
+    @State private var showingCheck = false
+    @State private var showingExpectedDelivery = false
+    @State private var showingDeliveryArrived = false
+    @State private var showingStartBottle = false
+    @State private var showHowEstimated = false
 
     private var isActiveNightMode: Bool {
         repo.dose1Time != nil && repo.dose2Time == nil
@@ -86,13 +101,28 @@ struct BottleSupplyCard: View {
             } }
             .nightModePresentation()
         }
+        .sheet(isPresented: $showingCheck, onDismiss: { model.refresh() }) {
+            SupplyCheckSheet().nightModePresentation()
+        }
+        .sheet(isPresented: $showingExpectedDelivery, onDismiss: { model.refresh() }) {
+            SupplyExpectedDeliverySheet().nightModePresentation()
+        }
+        .sheet(isPresented: $showingDeliveryArrived, onDismiss: { model.refresh() }) {
+            SupplyDeliveryArrivedSheet().nightModePresentation()
+        }
+        .sheet(isPresented: $showingStartBottle, onDismiss: { model.refresh() }) {
+            BottleTrackingEntrySheet(receiving: false).nightModePresentation()
+        }
     }
 
     private var compactNightSummary: String {
+        if let est = model.estimate, est.status == .available {
+            return "Supply · \(est.isAtLeast ? "at least " : "about ")\(est.nightsLeft) nights"
+        }
         if let remaining = model.remainingMg {
             return "Supply · \(supplyGrams(remaining)) in bottle"
         }
-        if let unopened = model.supply?.trackedUnopenedBottleCount {
+        if let unopened = model.supply?.effectiveSealedBottleCount {
             return "Supply · \(unopened) unopened"
         }
         return "Supply"
@@ -108,35 +138,65 @@ struct BottleSupplyCard: View {
                 }
             }.accessibilityIdentifier("manage-bottle-supply")
                 .accessibilityHint("Review bottle amounts, unopened stock and bottle openings.")
-            if service.isReminderDue {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Call pharmacy today")
-                        .font(.subheadline.bold())
-                        .foregroundStyle(.orange)
-                        .accessibilityIdentifier("bottle-card-call-due")
-                    Text("Your order reminder date has arrived.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: 8) {
-                        Button("I called") {
-                            Task { await service.setHandledOrDisabled(handled: true) }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .accessibilityIdentifier("bottle-card-mark-called")
-                        Button("Tomorrow") {
-                            Task { _ = await service.snoozeReminderOneDay() }
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .accessibilityIdentifier("bottle-card-snooze-tomorrow")
+
+            if let est = model.estimate, est.status == .available {
+                Text("\(est.isAtLeast ? "At least" : "About") \(est.nightsLeft) nights")
+                    .font(.title2.bold())
+                    .accessibilityIdentifier("bottle-card-nights-left")
+                Text(est.isCallDueToday ? "Call pharmacy today" : "Call pharmacy by \(formatSupplyCivilDay(est.callByDay))")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(est.isCallDueToday ? .orange : .accentColor)
+                    .accessibilityIdentifier("bottle-card-call-by")
+                let d2Part = est.planDose2Mg > 0 ? " + \(supplyGrams(est.planDose2Mg))" : ""
+                Text("\(supplyGrams(est.nightlyPlanMg)) a night (\(supplyGrams(est.planDose1Mg))\(d2Part))\(est.usesDefaultPlan ? " · default plan" : "")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if est.isStale {
+                    Button { showingCheck = true } label: {
+                        Text("Last checked \(est.anchorDay.map(formatSupplyCivilDay) ?? "a while ago") · Check what you have")
+                            .font(.caption.bold())
                     }
+                    .accessibilityIdentifier("bottle-card-stale-check")
+                }
+                DisclosureGroup("How estimated", isExpanded: $showHowEstimated) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(est.anchorDescription)
+                        Text("Logged nights: \(est.loggedNightsCounted) · Unlogged assumed used: \(est.unloggedNightsAssumedUsed)")
+                        if est.lossesSubtractedMg > 0 {
+                            Text("Reported losses deducted: \(supplyGrams(est.lossesSubtractedMg))")
+                        }
+                        ForEach(est.missingNotes, id: \.self) { note in
+                            Text("• \(note)")
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                .font(.caption)
+                .accessibilityIdentifier("bottle-card-how-estimated")
+            }
+
+            refillWorkflowBanner
+
+            if let est = model.estimate, est.status == .available, est.openBottleShouldBeEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("This bottle should be empty by now. Did you open another?")
+                        .font(.caption.bold())
+                        .accessibilityIdentifier("bottle-card-should-be-empty")
+                    HStack(spacing: 6) {
+                        Button("Last night") { quickRecordBottleOpened(daysAgo: 1) }
+                        Button("2 nights ago") { quickRecordBottleOpened(daysAgo: 2) }
+                        Button("Pick date") { showingStartBottle = true }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
                     .disabled(service.isBusy)
                 }
-                .padding(10)
+                .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+                .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
             }
+
             if let supply = model.supply {
                 if let remaining = model.remainingMg {
                     BottleQuantityEstimate(remaining: remaining, accessibilityPrefix: "bottle-card")
@@ -146,7 +206,7 @@ struct BottleSupplyCard: View {
                     Text("Set a confirmed bottle amount to see grams and 4.5 g dose equivalents. Nights since opening cannot establish the amount left.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Text(supply.trackedUnopenedBottleCount.map { "Unopened bottles: \($0)" } ?? "Unopened bottles: not recorded")
+                Text(supply.effectiveSealedBottleCount.map { "Unopened bottles: \($0)" } ?? "Unopened bottles: not recorded")
                     .font(.subheadline).accessibilityIdentifier("bottle-card-unopened")
                 if let fire = service.scheduledFireDate, !service.isReminderDue {
                     HStack {
@@ -163,7 +223,9 @@ struct BottleSupplyCard: View {
                     Button(model.remainingMg == nil ? "Set bottle amount" : "Review amounts & prepared doses") { showingAmounts = true }
                         .accessibilityIdentifier("bottle-card-amounts")
                 } else {
-                    Text("Record a bottle opening in Bottle & supply to start quantity tracking.").font(.caption)
+                    Button("Check my supply") { showingCheck = true }
+                        .font(.caption.bold())
+                        .accessibilityIdentifier("bottle-card-check-supply")
                 }
             }
             if model.supply?.activeBottleStart != nil {
@@ -181,6 +243,100 @@ struct BottleSupplyCard: View {
         }.padding().frame(maxWidth: .infinity, alignment: .leading)
             .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
             .padding(.horizontal)
+    }
+
+    @ViewBuilder
+    private var refillWorkflowBanner: some View {
+        let wf = model.supply?.refillWorkflow
+        let today = SupplyCivilDay.dayString(for: Date())
+        let isSnoozed = wf?.snoozedUntilDay.map { $0 > today } ?? false
+        if wf?.phase == .deliveryExpected, let expected = wf?.expectedDeliveryDay {
+            let isLate = expected < today
+            VStack(alignment: .leading, spacing: 6) {
+                Text(isLate ? "Delivery late · check with pharmacy" : "Delivery expected \(formatSupplyCivilDay(expected))")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(isLate ? .orange : .accentColor)
+                    .accessibilityIdentifier("bottle-card-delivery-status")
+                Button("Delivery arrived") { showingDeliveryArrived = true }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("bottle-card-delivery-arrived")
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background((isLate ? Color.orange : Color.accentColor).opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+        } else if wf?.phase == .called {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Pharmacy called")
+                    .font(.subheadline.bold())
+                    .accessibilityIdentifier("bottle-card-called-status")
+                HStack(spacing: 8) {
+                    Button("Delivery expected…") { showingExpectedDelivery = true }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    Button("Delivery arrived") { showingDeliveryArrived = true }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+        } else if !isSnoozed && (service.isReminderDue || (model.estimate?.status == .available && model.estimate?.isCallDueToday == true)) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Call pharmacy today")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(.orange)
+                    .accessibilityIdentifier("bottle-card-call-due")
+                if let est = model.estimate, est.status == .available {
+                    Text("About \(est.nightsLeft) nights left")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                HStack(spacing: 8) {
+                    Button("I called") {
+                        Task { _ = await service.markPharmacyCalled() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("bottle-card-mark-called")
+                    Button("Tomorrow") {
+                        Task { _ = await service.snoozeReminderOneDay() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("bottle-card-snooze-tomorrow")
+                }
+                .disabled(service.isBusy)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    private func quickRecordBottleOpened(daysAgo: Int) {
+        let now = Date()
+        let opened = Calendar.current.date(byAdding: .day, value: -daysAgo, to: now) ?? now
+        let id = UUID()
+        Task {
+            let ok = await service.change { value in
+                let availableReceipt = (value.receipts ?? []).first { item in
+                    item.voidedAt == nil &&
+                    value.bottleStarts.filter { $0.receiptID == item.id && $0.voidedAt == nil }.count < item.count
+                }
+                try value.startBottleV4(
+                    id: id,
+                    receiptID: availableReceipt?.id,
+                    openedAt: opened,
+                    recordedAt: now,
+                    startingLevel: .full,
+                    previousBottleState: "empty",
+                    now: now
+                )
+            }
+            if ok { model.refresh() }
+        }
     }
 }
 

@@ -16,7 +16,7 @@ private struct SupplyFile: FileDocument {
 struct SupplySettingsView: View {
     var showsBottleManagement = true
     @ObservedObject private var service = SupplyReminderService.shared
-    @State private var mode: SupplyReminderDateMode = .receivedDate
+    @State private var mode: SupplyReminderDateMode = .beforeRunningOut
     @State private var sourceDate = Date()
     @State private var reminderTime = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: Date()) ?? Date()
     @State private var leadDays = 7
@@ -37,7 +37,25 @@ struct SupplySettingsView: View {
         var entry = SupplyReminderEntry(year: day.year!, month: day.month!, day: day.day!, hour: time.hour!, minute: time.minute!)
         entry.mode = mode
         entry.leadDays = leadDays
+        if mode == .beforeRunningOut {
+            entry.timeZonePolicy = "entered-time-zone-v1"
+            entry.enteredTimeZoneIdentifier = TimeZone.current.identifier
+        }
         return entry
+    }
+
+    private var previewFireDate: Date? {
+        if mode == .beforeRunningOut,
+           let est = service.estimate, est.status == .available,
+           let parts = SupplyCivilDay.dateComponents(from: est.callByDay) {
+            var dynamic = draft
+            dynamic.mode = .reminderDate
+            dynamic.year = parts.year
+            dynamic.month = parts.month
+            dynamic.day = parts.day
+            return dynamic.fireDate(in: .current)
+        }
+        return draft.fireDate(in: .current)
     }
 
     var body: some View {
@@ -47,18 +65,30 @@ struct SupplySettingsView: View {
             }
             Section {
                 Picker("Calculate from", selection: $mode) {
+                    Text("Before running out (est.)").tag(SupplyReminderDateMode.beforeRunningOut)
                     Text("Last received + 21 days").tag(SupplyReminderDateMode.receivedDate)
                     Text("Reminder date I choose").tag(SupplyReminderDateMode.reminderDate)
                     Text("Cycle end minus lead days").tag(SupplyReminderDateMode.cycleEnd)
                 }
-                if mode == .receivedDate {
+                if mode == .beforeRunningOut {
+                    Stepper("Lead time: \(leadDays) days", value: $leadDays, in: 0...365)
+                    if let est = service.estimate, est.status == .available {
+                        Text("Estimated call-by date: \(formatSupplyCivilDay(est.callByDay))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Run Check my supply first to calculate a call-by date.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if mode == .receivedDate {
                     DatePicker("Last received", selection: $sourceDate, in: ...Date(), displayedComponents: .date)
                 } else {
                     DatePicker(mode == .cycleEnd ? "Cycle ends" : "Remind me on", selection: $sourceDate, displayedComponents: .date)
                 }
                 if mode == .cycleEnd { Stepper("Lead time: \(leadDays) days", value: $leadDays, in: 0...365) }
                 DatePicker("Reminder time", selection: $reminderTime, displayedComponents: .hourAndMinute)
-                if let fire = draft.fireDate(in: .current) {
+                if let fire = previewFireDate {
                     Text("Remind me: \(fire.formatted(date: .complete, time: .shortened))")
                         .accessibilityIdentifier("supplyReminderPreview")
                     if fire <= Date() { Text("This date has arrived. Choose a later reminder date to schedule an alert.") }
@@ -67,13 +97,30 @@ struct SupplySettingsView: View {
                 }
                 Button("Save order reminder") { Task { _ = await service.save(draft) } }
                     .accessibilityIdentifier("saveSupplyReminder")
-                    .disabled(service.isBusy || (draft.fireDate(in: .current).map { $0 <= Date() } ?? true))
+                    .disabled(service.isBusy || (mode == .beforeRunningOut && service.estimate?.status != .available) || (previewFireDate.map { $0 <= Date() } ?? true))
             } header: { Text("Order reminder") } footer: {
-                Text("Entered by you. Last received adds 21 calendar days. The time follows your device timezone. Uses a standard iOS notification, subject to your sound and Focus settings. DoseTap does not place an order.")
+                Text("Default lead time is 7 days at 9:00 AM, keeping the time zone you set it in. Uses standard iOS notifications, subject to sound and Focus settings. DoseTap does not place an order.")
+            }
+
+            if let earlier = service.suggestedEarlierCallByDay {
+                Section("Earlier call-by suggested") {
+                    Text("Your current estimate runs low earlier than your saved reminder. Suggested call-by: \(formatSupplyCivilDay(earlier)).")
+                        .font(.caption)
+                    Button("Use earlier date") {
+                        Task { _ = await service.adoptEarlierCallByDate(earlier) }
+                    }
+                    .accessibilityIdentifier("supplyUseEarlierDate")
+                }
             }
 
             Section("Saved reminder status") {
                 Text(service.status).accessibilityIdentifier("supplyReminderStatus")
+                if let followUp = service.followUpStatus {
+                    Text(followUp)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("supplyFollowUpStatus")
+                }
                 if service.isBusy { ProgressView("Checking…") }
                 if service.backup?.reminder != nil {
                     Button("Retry scheduling") { Task { await service.reconcile(requestPermission: true) } }
@@ -119,7 +166,7 @@ struct SupplySettingsView: View {
                     ForEach(history.reversed(), id: \.revision) { entry in
                         VStack(alignment: .leading) {
                             Text("\(entry.year.description)-\(entry.month)-\(entry.day), \(entry.hour):\(String(format: "%02d", entry.minute))")
-                            Text("\(entry.mode == .receivedDate ? "Last received + 21 days" : entry.mode == .cycleEnd ? "Cycle end − \(entry.leadDays) days" : "Direct reminder date") · \(entry.source)")
+                            Text("\(entry.mode == .beforeRunningOut ? "Before running out − \(entry.leadDays) days" : entry.mode == .receivedDate ? "Last received + 21 days" : entry.mode == .cycleEnd ? "Cycle end − \(entry.leadDays) days" : "Direct reminder date") · \(entry.source)")
                             Text(entry.changedAt.formatted(date: .abbreviated, time: .shortened))
                         }.font(.footnote)
                     }
@@ -207,11 +254,14 @@ struct PreSleepBottleSection: View {
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("preSleepBottleReadOnly")
             } else {
+                let isLowOpenBottle = (service.estimate?.openBottleNightsLeft.map { $0 <= 2 } ?? false)
+                    || (service.estimate?.status == .available && (service.estimate?.nightsLeft ?? 99) <= 2)
                 Button {
                     showingConfirm = true
                 } label: {
                     HStack {
-                        Label("Opened a bottle?", systemImage: "plus.circle")
+                        Label(isLowOpenBottle ? "Open bottle running low · Opened a bottle?" : "Opened a bottle?", systemImage: "plus.circle")
+                            .foregroundStyle(isLowOpenBottle ? .orange : .primary)
                         Spacer()
                         Text("Yes")
                             .foregroundStyle(.secondary)
@@ -222,6 +272,7 @@ struct PreSleepBottleSection: View {
                     }
                 }
                 .buttonStyle(.bordered)
+                .tint(isLowOpenBottle ? .orange : nil)
                 .accessibilityIdentifier("preSleepStartedNewBottle")
                 .sheet(isPresented: $showingConfirm) {
                     BottleTrackingEntrySheet(receiving: false)

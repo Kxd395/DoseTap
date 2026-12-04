@@ -414,3 +414,88 @@ func parseGramsToMg(_ raw: String) -> Int? {
     guard mg == NSDecimalNumber(value: mg.intValue) else { return nil }
     return mg.intValue
 }
+
+func formatSupplyCivilDay(_ day: String) -> String {
+    guard let parts = SupplyCivilDay.dateComponents(from: day) else { return day }
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = .current
+    guard let date = cal.date(from: DateComponents(year: parts.year, month: parts.month, day: parts.day, hour: 12)) else {
+        return day
+    }
+    return date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+}
+
+struct SupplyExpectedDeliverySheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var service = SupplyReminderService.shared
+    @State private var expectedDate = Calendar.current.date(byAdding: .day, value: 3, to: Date()) ?? Date()
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("When is delivery expected?") {
+                    DatePicker("Expected delivery", selection: $expectedDate, in: Date()..., displayedComponents: .date)
+                        .accessibilityIdentifier("supply-expected-delivery-picker")
+                    Text("A follow-up alert will fire the day after this date if delivery has not arrived.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Section {
+                    Button("Save expected delivery") {
+                        let day = SupplyCivilDay.dayString(for: expectedDate)
+                        Task {
+                            let ok = await service.setExpectedDelivery(day: day)
+                            if ok { dismiss() } else { error = service.status }
+                        }
+                    }
+                    .accessibilityIdentifier("supply-expected-delivery-save")
+                    .disabled(service.isBusy)
+                    if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
+                }
+            }
+            .navigationTitle("Delivery expected")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+        }
+    }
+}
+
+struct SupplyDeliveryArrivedSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var service = SupplyReminderService.shared
+    @State private var count = 3
+    @State private var receivedAt = Date()
+    @State private var updateReminder = true
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Delivery arrived") {
+                    Stepper("Bottles received: \(count)", value: $count, in: 1...100)
+                        .accessibilityIdentifier("supply-arrived-count")
+                    DatePicker("Received on", selection: $receivedAt, in: ...Date(), displayedComponents: .date)
+                    Toggle("Move call-by reminder to match new stock", isOn: $updateReminder)
+                        .accessibilityIdentifier("supply-arrived-move-reminder")
+                }
+                Section {
+                    Button("Confirm delivery arrived") {
+                        Task {
+                            let ok = await service.recordDeliveryArrived(
+                                count: count,
+                                receivedAt: receivedAt,
+                                updateReminderToSuggested: updateReminder
+                            )
+                            if ok { dismiss() } else { error = service.status }
+                        }
+                    }
+                    .accessibilityIdentifier("supply-arrived-save")
+                    .disabled(service.isBusy)
+                    if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
+                }
+            }
+            .navigationTitle("Delivery arrived")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+        }
+    }
+}
