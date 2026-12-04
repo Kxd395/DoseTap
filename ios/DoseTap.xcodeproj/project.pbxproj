@@ -73,6 +73,7 @@
 		DPSN101 /* DashboardProviderSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = DPSN001 /* DashboardProviderSnapshot.swift */; };
 		BOTQ01B /* BottleQuantityView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BOTQ01F /* BottleQuantityView.swift */; };
 		BOTS01B /* BottleSupplyViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BOTS01F /* BottleSupplyViews.swift */; };
+		SUPC01B /* SupplyCheckSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = SUPC01F /* SupplyCheckSheet.swift */; };
 		DB770003 /* DashboardTransferView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB770004 /* DashboardTransferView.swift */; };
 		DB770005 /* DoseTapNearby in Frameworks */ = {isa = PBXBuildFile; productRef = DB770006 /* DoseTapNearby */; };
 		DB770001 /* DashboardPublisherIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB770002 /* DashboardPublisherIdentity.swift */; };
@@ -349,6 +350,7 @@
 		DPSN001 /* DashboardProviderSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardProviderSnapshot.swift; sourceTree = "<group>"; };
 		BOTQ01F /* BottleQuantityView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BottleQuantityView.swift; sourceTree = "<group>"; };
 		BOTS01F /* BottleSupplyViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BottleSupplyViews.swift; sourceTree = "<group>"; };
+		SUPC01F /* SupplyCheckSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupplyCheckSheet.swift; sourceTree = "<group>"; };
 		DB770004 /* DashboardTransferView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Views/DashboardTransferView.swift; sourceTree = "<group>"; };
 		DB770002 /* DashboardPublisherIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardPublisherIdentity.swift; sourceTree = "<group>"; };
 		72CFAA5DE2681CBC5A3CDB0C /* SessionRepositoryDashboardSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SessionRepositoryDashboardSnapshot.swift"; sourceTree = "<group>"; };
@@ -939,6 +941,7 @@
 				D074F305 /* MedicationAdministrationCaptureView.swift */,
 				SUPUIF01 /* SupplySettingsView.swift */,
 				BOTS01F /* BottleSupplyViews.swift */,
+				SUPC01F /* SupplyCheckSheet.swift */,
 				BOTQ01F /* BottleQuantityView.swift */,
 				SYSUIF01 /* SystemAlarmSettingsView.swift */,
 				D1UIF01 /* Dose1ReviewSheet.swift */,
@@ -1247,6 +1250,7 @@
 				D074B305 /* MedicationAdministrationCaptureView.swift in Sources */,
 				SUPUIB01 /* SupplySettingsView.swift in Sources */,
 				BOTS01B /* BottleSupplyViews.swift in Sources */,
+				SUPC01B /* SupplyCheckSheet.swift in Sources */,
 				BOTQ01B /* BottleQuantityView.swift in Sources */,
 				SYSUIB01 /* SystemAlarmSettingsView.swift in Sources */,
 				D1UIB01 /* Dose1ReviewSheet.swift in Sources */,
