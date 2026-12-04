@@ -88,27 +88,42 @@ extension MorningCheckInViewModel {
         loggedDose2Time = doseLog?.dose2Time
         loggedDose1Approximate = doseEvents.contains { $0.eventType == "dose1" && $0.hasApproximateOccurrence }
         loggedDose2Approximate = doseEvents.contains { $0.eventType == "dose2" && $0.hasApproximateOccurrence }
+        loggedDose1UnknownTime = doseEvents.contains { $0.eventType == "dose1" && $0.hasUnknownOccurrenceTime }
+        loggedDose2UnknownTime = doseEvents.contains { $0.eventType == "dose2" && $0.hasUnknownOccurrenceTime }
+        loggedDose1Skipped = doseEvents.contains { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1Skipped }
         loggedDose2Skipped = doseLog?.dose2Skipped ?? doseEvents.contains(where: { $0.eventType == "dose2_skipped" })
 
         // Missing evidence is not consent to create an administration.
+        dose1Reconciliation = .leaveAsIs
         reconcileDose1Taken = false
         reconcileDose1Time = nil
         reconcileDose2Time = nil
         reconcileDose1AmountMg = plannedDose1
         reconcileDose2AmountMg = plannedDose2
+        didConfirmDose1Amount = false
+        didConfirmDose2Amount = false
         dose2Reconciliation = .leaveAsIs
     }
 
     /// Nil means no medication action was selected, not a fabricated commit receipt.
     func applyDoseReconciliation(using sessionRepo: SessionRepository? = nil) -> MedicationMutationResult? {
         let sessionRepo = sessionRepo ?? .shared
-        let first = loggedDose1Time == nil && reconcileDose1Taken ? reconcileDose1Time : nil
-        let second = loggedDose2Time == nil && !loggedDose2Skipped && dose2Reconciliation == .taken ? reconcileDose2Time : nil
         let now = sessionRepo.clock()
+        let bounds = sessionRepo.treatmentNightEstimateBounds(for: sessionDate, now: now)
+        let first = loggedDose1Time == nil && !loggedDose1Skipped && dose1Reconciliation == .taken ? reconcileDose1Time : nil
+        let firstUnknown = loggedDose1Time == nil && !loggedDose1Skipped && dose1Reconciliation == .takenUnknownTime
+        let firstSkipped = loggedDose1Time == nil && !loggedDose1Skipped && dose1Reconciliation == .skipped
+        let second = !firstSkipped && !loggedDose1Skipped && loggedDose2Time == nil && !loggedDose2Skipped && dose2Reconciliation == .taken ? reconcileDose2Time : nil
+        let secondUnknown = !firstSkipped && !loggedDose1Skipped && loggedDose2Time == nil && !loggedDose2Skipped && dose2Reconciliation == .takenUnknownTime
         let availableFirst = loggedDose1Time ?? first
         if [first, second].compactMap({ $0 }).contains(where: { !$0.timeIntervalSince1970.isFinite || $0 > now }) {
             return .failed(.init(operation: .reconcileDoseState, code: .precondition, stage: .preflight,
                                  detail: "Choose an estimated time that has already passed."))
+        }
+        // M2: Bound morning estimates to the target treatment night.
+        if [first, second].compactMap({ $0 }).contains(where: { !bounds.contains($0) }) {
+            return .failed(.init(operation: .reconcileDoseState, code: .precondition, stage: .preflight,
+                                 detail: "Choose an estimated time within treatment night \(sessionDate). Use History for another night."))
         }
         if let second, availableFirst.map({ $0 < second }) != true {
             return .failed(.init(operation: .reconcileDoseState, code: .precondition, stage: .preflight,
@@ -123,25 +138,50 @@ extension MorningCheckInViewModel {
                                  detail: "Confirm the estimate outside the Dose 2 window or clear it to save only your morning answers."))
         }
 
+        // M4: Only persist amount_mg if the user explicitly confirmed/edited the amount.
+        let confirmedDose1Amount = didConfirmDose1Amount ? Self.normalizedDoseAmount(reconcileDose1AmountMg) : nil
+        let confirmedDose2Amount = didConfirmDose2Amount ? Self.normalizedDoseAmount(reconcileDose2AmountMg) : nil
+
         var lastMutation: MedicationMutationResult?
+        if firstSkipped {
+            let result = sessionRepo.reconcileDose1Skipped(
+                sessionDate: sessionDate,
+                missingForSessionId: sessionId
+            )
+            guard result.isCommitted else { return result }
+            loggedDose1Skipped = true
+            return result
+        }
+
         if let first {
             let result = sessionRepo.reconcileDose1(
                 sessionDate: sessionDate,
                 takenAt: first,
-                amountMg: Self.normalizedDoseAmount(reconcileDose1AmountMg),
+                amountMg: confirmedDose1Amount,
                 estimatedForSessionId: sessionId
             )
             guard result.isCommitted else { return result }
             loggedDose1Time = first
             loggedDose1Approximate = true
             lastMutation = result
+        } else if firstUnknown {
+            let result = sessionRepo.reconcileDose1UnknownTime(
+                sessionDate: sessionDate,
+                amountMg: confirmedDose1Amount,
+                missingForSessionId: sessionId
+            )
+            guard result.isCommitted else { return result }
+            loggedDose1Time = result.receipt?.timestamp
+            loggedDose1UnknownTime = true
+            lastMutation = result
         }
 
+        let hasFirstForDose2 = loggedDose1Time != nil
         if let second {
             let result = sessionRepo.reconcileDose2(
                 sessionDate: sessionDate,
                 takenAt: second,
-                amountMg: Self.normalizedDoseAmount(reconcileDose2AmountMg),
+                amountMg: confirmedDose2Amount,
                 reason: selectedDose2TakenReasonRawValue,
                 reasonNotes: selectedDose2ReasonNotes,
                 estimatedForSessionId: sessionId,
@@ -149,7 +189,20 @@ extension MorningCheckInViewModel {
             )
             guard result.isCommitted else { return result }
             lastMutation = result
-        } else if loggedDose2Time == nil, !loggedDose2Skipped, dose2Reconciliation == .skipped {
+        } else if secondUnknown, hasFirstForDose2 {
+            let result = sessionRepo.reconcileDose2UnknownTime(
+                sessionDate: sessionDate,
+                amountMg: confirmedDose2Amount,
+                reason: selectedDose2TakenReasonRawValue,
+                reasonNotes: selectedDose2ReasonNotes,
+                missingForSessionId: sessionId,
+                expectedDose1Time: loggedDose1Time
+            )
+            guard result.isCommitted else { return result }
+            loggedDose2Time = result.receipt?.timestamp
+            loggedDose2UnknownTime = true
+            lastMutation = result
+        } else if !loggedDose1Skipped, loggedDose2Time == nil, !loggedDose2Skipped, dose2Reconciliation == .skipped {
             let result = sessionRepo.reconcileDose2Skipped(
                 sessionDate: sessionDate,
                 reason: selectedDose2SkippedReasonRawValue,

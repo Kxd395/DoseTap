@@ -7,6 +7,7 @@ import os.log
 
 enum CanonicalDoseEventType: String, CaseIterable {
     case dose1 = "dose1"
+    case dose1Skipped = "dose1_skipped"
     case dose2 = "dose2"
     case extraDose = "extra_dose"
     case dose2Skipped = "dose2_skipped"
@@ -24,6 +25,8 @@ enum CanonicalDoseEventType: String, CaseIterable {
         case "history_correction": self = .historyCorrection
         case "dose1", "dose_1", "dose1_taken", "dose_1_taken":
             self = .dose1
+        case "dose1_skipped", "dose_1_skipped", "no_medication", "no_medication_tonight":
+            self = .dose1Skipped
         case "dose2", "dose_2", "dose2_taken", "dose_2_taken",
              "dose2_early", "dose_2_early", "dose2_late", "dose_2_late",
              "dose_2_(early)", "dose_2_(late)":
@@ -43,7 +46,7 @@ enum CanonicalDoseEventType: String, CaseIterable {
         switch self {
         case .dose1, .dose2, .extraDose:
             return true
-        case .dose2Skipped, .snooze, .historyCorrection:
+        case .dose1Skipped, .dose2Skipped, .snooze, .historyCorrection:
             return false
         }
     }
@@ -1181,12 +1184,12 @@ extension EventStorage {
         wakeMethod: Dose2WakeKind? = nil,
         recordedAt: Date? = nil
     ) -> MedicationMutationResult {
-        guard eventType == .dose1 || eventType == .dose2 || eventType == .dose2Skipped else {
+        guard eventType == .dose1 || eventType == .dose1Skipped || eventType == .dose2 || eventType == .dose2Skipped else {
             return .failed(MedicationMutationFailure(
                 operation: .reconcileDoseState,
                 code: .precondition,
                 stage: .preflight,
-                detail: "Morning reconciliation supports Dose 1, Dose 2, or a Dose 2 skip."
+                detail: "Morning reconciliation supports Dose 1, Dose 1 skip, Dose 2, or a Dose 2 skip."
             ))
         }
 
@@ -1232,7 +1235,9 @@ extension EventStorage {
             let eventTypesToReplace: String
             switch eventType {
             case .dose1:
-                eventTypesToReplace = "'dose1'"
+                eventTypesToReplace = "'dose1','dose1_skipped'"
+            case .dose1Skipped:
+                eventTypesToReplace = "'dose1','dose1_skipped','dose2','dose2_skipped'"
             case .dose2, .dose2Skipped:
                 eventTypesToReplace = "'dose2','dose2_skipped'"
             case .extraDose, .snooze, .historyCorrection:
@@ -1271,6 +1276,13 @@ extension EventStorage {
                 ) { statement in
                     sqlite3_bind_text(statement, 1, timestampString, -1, SQLITE_TRANSIENT)
                     sqlite3_bind_text(statement, 2, resolvedSessionId, -1, SQLITE_TRANSIENT)
+                }
+            case .dose1Skipped:
+                try executeMedicationStatement(
+                    "UPDATE current_session SET pending_alarm_event_id = NULL, dose1_time = NULL, dose2_time = NULL, dose2_skipped = 0, updated_at = CURRENT_TIMESTAMP WHERE session_id = ?",
+                    at: .update
+                ) { statement in
+                    sqlite3_bind_text(statement, 1, resolvedSessionId, -1, SQLITE_TRANSIENT)
                 }
             case .dose2:
                 try recordDose2WakeInCurrentTransaction(wakeMethod, sessionId: resolvedSessionId,

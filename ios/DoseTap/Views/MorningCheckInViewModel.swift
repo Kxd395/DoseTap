@@ -109,20 +109,44 @@ class MorningCheckInViewModel: ObservableObject {
     @Published var showSleepEnvironmentSection: Bool = false
     @Published var loggedDose1Time: Date?
     @Published var loggedDose2Time: Date?
+    @Published var loggedDose1Skipped = false
     @Published var loggedDose2Skipped = false
     @Published var loggedDose1Approximate = false
     @Published var loggedDose2Approximate = false
-    @Published var reconcileDose1Taken = false
+    @Published var loggedDose1UnknownTime = false
+    @Published var loggedDose2UnknownTime = false
+    @Published var dose1Reconciliation: Dose1ReconciliationChoice = .leaveAsIs {
+        didSet {
+            let taken = dose1Reconciliation == .taken
+            if reconcileDose1Taken != taken { reconcileDose1Taken = taken }
+            if dose1Reconciliation != .taken { reconcileDose1Time = nil }
+            if dose1Reconciliation == .skipped {
+                dose2Reconciliation = .leaveAsIs
+                reconcileDose2Time = nil
+            }
+        }
+    }
+    @Published var reconcileDose1Taken = false {
+        didSet {
+            if reconcileDose1Taken && dose1Reconciliation != .taken {
+                dose1Reconciliation = .taken
+            } else if !reconcileDose1Taken && dose1Reconciliation == .taken {
+                dose1Reconciliation = .leaveAsIs
+            }
+        }
+    }
     @Published var reconcileDose1Time: Date? {
         didSet { if reconcileDose1Time != oldValue { outsideWindowEstimateConfirmed = false } }
     }
     @Published var reconcileDose1AmountMg: Int = 4500
+    @Published var didConfirmDose1Amount = false
     @Published var dose2Reconciliation: Dose2ReconciliationChoice = .leaveAsIs
     @Published var reconcileDose2Time: Date? {
         didSet { if reconcileDose2Time != oldValue { outsideWindowEstimateConfirmed = false } }
     }
     @Published var outsideWindowEstimateConfirmed = false
     @Published var reconcileDose2AmountMg: Int = 4500
+    @Published var didConfirmDose2Amount = false
 
     private static let rememberSettingsKey = "morningCheckIn.rememberSettings"
     private static let savedSettingsKey = "morningCheckIn.savedSettings"
@@ -254,13 +278,38 @@ class MorningCheckInViewModel: ObservableObject {
 
     var effectiveDose2Status: Dose2ReconciliationChoice? {
         if loggedDose2Time != nil {
-            return .taken
+            return loggedDose2UnknownTime ? .takenUnknownTime : .taken
         }
         if loggedDose2Skipped {
             return .skipped
         }
         if dose2Reconciliation == .taken && reconcileDose2Time == nil { return nil }
         return dose2Reconciliation == .leaveAsIs ? nil : dose2Reconciliation
+    }
+
+    var needsMorningDoseAudit: Bool {
+        if isHistory { return false }
+        let dose1Missing = loggedDose1Time == nil && !loggedDose1Skipped
+        let dose2Missing = !loggedDose1Skipped && loggedDose2Time == nil && !loggedDose2Skipped
+        let flaggedTiming = dose2Timing == .early || dose2Timing == .late
+        let flaggedPrecision = loggedDose1Approximate || loggedDose2Approximate || loggedDose1UnknownTime || loggedDose2UnknownTime
+        return dose1Missing || dose2Missing || flaggedTiming || flaggedPrecision
+    }
+
+    var hasUntouchedMissingDose: Bool {
+        guard !isHistory, !hasCommittedDoseReconciliation else { return false }
+        if loggedDose1Time == nil && !loggedDose1Skipped && dose1Reconciliation == .leaveAsIs {
+            return true
+        }
+        let hasDose1 = loggedDose1Time != nil || dose1Reconciliation == .taken || dose1Reconciliation == .takenUnknownTime
+        if hasDose1 && loggedDose2Time == nil && !loggedDose2Skipped && dose2Reconciliation == .leaveAsIs {
+            return true
+        }
+        return false
+    }
+
+    var treatmentNightEstimateRange: ClosedRange<Date> {
+        SessionRepository.shared.treatmentNightEstimateBounds(for: sessionDate)
     }
 
     var showsDose2TakenReason: Bool {
@@ -273,13 +322,15 @@ class MorningCheckInViewModel: ObservableObject {
 
     var dose2Timing: MedicationTiming? {
         guard effectiveDose2Status == .taken,
+              !loggedDose1UnknownTime, !loggedDose2UnknownTime,
               let first = loggedDose1Time ?? (reconcileDose1Taken ? reconcileDose1Time : nil),
               let second = loggedDose2Time ?? reconcileDose2Time else { return nil }
         return MedicationTiming.classify(dose1: first, dose2: second)
     }
 
     var recordedDoseIntervalText: String? {
-        guard let first = loggedDose1Time, let second = loggedDose2Time, dose2Timing == .inWindow else { return nil }
+        guard !loggedDose1UnknownTime, !loggedDose2UnknownTime,
+              let first = loggedDose1Time, let second = loggedDose2Time, dose2Timing == .inWindow else { return nil }
         let minutes = Int(second.timeIntervalSince(first) / 60)
         let label = loggedDose1Approximate || loggedDose2Approximate ? "Approximate interval" : "Interval"
         return "\(label): \(minutes / 60)h \(minutes % 60)m · Within the app's dosing window"

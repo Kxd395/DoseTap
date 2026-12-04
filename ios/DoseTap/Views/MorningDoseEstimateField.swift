@@ -3,16 +3,31 @@ import SwiftUI
 struct MorningDoseEstimateField: View {
     let dose: Int
     @Binding var estimate: Date?
+    var allowedRange: ClosedRange<Date>? = nil
     @State private var draft: Date?
     @State private var isEditing = false
+
+    private var pickerRange: ClosedRange<Date> {
+        if let allowedRange { return allowedRange }
+        let now = Date()
+        return now.addingTimeInterval(-24 * 3600)...now
+    }
+
+    private var defaultDraft: Date {
+        let now = Date()
+        if let allowedRange {
+            return min(allowedRange.upperBound, max(allowedRange.lowerBound, now))
+        }
+        return now
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if isEditing {
                 DatePicker("Approximate Dose \(dose) time", selection: Binding(
-                    get: { draft ?? Date() },
+                    get: { draft ?? defaultDraft },
                     set: { draft = $0 }
-                ), in: ...Date(), displayedComponents: [.date, .hourAndMinute])
+                ), in: pickerRange, displayedComponents: [.date, .hourAndMinute])
                     .accessibilityIdentifier("morning-dose-\(dose)-estimate-picker")
                 Button("Use this estimate") {
                     guard let draft else { return }

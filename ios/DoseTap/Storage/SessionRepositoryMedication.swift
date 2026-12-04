@@ -123,6 +123,139 @@ public extension SessionRepository {
         }
     }
 
+    /// Valid treatment-night time bounds for morning dose estimates (M2):
+    /// 16:00 on `sessionDate` (2h grace before the 18:00 rollover) through the earlier of `now` or 14:00 the next day.
+    func treatmentNightEstimateBounds(for sessionDate: String, now: Date? = nil) -> ClosedRange<Date> {
+        let referenceNow = now ?? clock()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZoneProvider()
+        let parts = sessionDate.split(separator: "-").compactMap { Int($0) }
+        if parts.count == 3,
+           let start = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2], hour: 16, minute: 0)),
+           let nextDay = calendar.date(byAdding: .day, value: 1, to: start),
+           let upperCap = calendar.date(bySettingHour: 14, minute: 0, second: 0, of: nextDay) {
+            let upper = min(referenceNow, upperCap)
+            if upper >= start {
+                return start...upper
+            }
+            return upper...upper
+        }
+        let fallbackStart = referenceNow.addingTimeInterval(-20 * 3600)
+        return fallbackStart...referenceNow
+    }
+
+    /// Explicitly record that no Dose 1 (no medication) was taken on a treatment night (M3).
+    @discardableResult
+    func reconcileDose1Skipped(
+        sessionDate: String,
+        reason: String? = nil,
+        reasonNotes: String? = nil,
+        missingForSessionId: String? = nil
+    ) -> MedicationMutationResult {
+        guard let identity = storage.medicationSessionIdentity(nil, sessionDate: sessionDate) else {
+            return failedMedicationMutation(operation: .reconcileDoseState, detail: "Select a specific medication session before reconciliation.", sessionId: nil)
+        }
+        guard missingForSessionId == nil || missingForSessionId == identity else {
+            return failedMedicationMutation(operation: .reconcileDoseState, detail: "The treatment night changed. Reload before reviewing.", sessionId: identity)
+        }
+        let metadata = morningDoseEventMetadata(
+            eventType: .dose1Skipped, sessionDate: sessionDate,
+            reason: reason, reasonNotes: reasonNotes
+        )
+        let result = recordMedicationMutation(storage.reconcileDoseEvent(
+            eventType: .dose1Skipped,
+            timestamp: clock(),
+            sessionDate: sessionDate,
+            sessionId: identity,
+            metadata: metadata,
+            onlyIfMorningOutcomeMissing: missingForSessionId != nil
+        ))
+        guard result.isCommitted else { return result }
+        if result.receipt?.sessionId == activeSessionId {
+            refreshForTimeChange()
+        }
+        sessionDidChange.send()
+        return result
+    }
+
+    /// Record Dose 1 taken when the user does not remember the time (`time_precision = "unknown"`, M3).
+    @discardableResult
+    func reconcileDose1UnknownTime(
+        sessionDate: String,
+        amountMg: Int?,
+        missingForSessionId: String? = nil
+    ) -> MedicationMutationResult {
+        guard let identity = storage.medicationSessionIdentity(nil, sessionDate: sessionDate) else {
+            return failedMedicationMutation(operation: .reconcileDoseState, detail: "Select a specific medication session before reconciliation.", sessionId: nil)
+        }
+        guard missingForSessionId == nil || missingForSessionId == identity else {
+            return failedMedicationMutation(operation: .reconcileDoseState, detail: "The treatment night changed. Reload before reviewing.", sessionId: identity)
+        }
+        let bounds = treatmentNightEstimateBounds(for: sessionDate)
+        let anchorTime = min(bounds.upperBound, bounds.lowerBound.addingTimeInterval(6 * 3600))
+        let metadata = morningDoseEventMetadata(
+            eventType: .dose1, sessionDate: sessionDate,
+            amountMg: amountMg, amountSource: amountMg != nil ? "user_entered" : nil,
+            timePrecision: "unknown"
+        )
+        let result = recordMedicationMutation(storage.reconcileDoseEvent(
+            eventType: .dose1,
+            timestamp: anchorTime,
+            sessionDate: sessionDate,
+            sessionId: identity,
+            metadata: metadata,
+            onlyIfMorningOutcomeMissing: missingForSessionId != nil
+        ))
+        guard result.isCommitted else { return result }
+        if result.receipt?.sessionId == activeSessionId {
+            refreshForTimeChange()
+        }
+        sessionDidChange.send()
+        return result
+    }
+
+    /// Record Dose 2 taken when the user does not remember the time (`time_precision = "unknown"`, M3).
+    @discardableResult
+    func reconcileDose2UnknownTime(
+        sessionDate: String,
+        amountMg: Int?,
+        reason: String? = nil,
+        reasonNotes: String? = nil,
+        missingForSessionId: String? = nil,
+        expectedDose1Time: Date? = nil
+    ) -> MedicationMutationResult {
+        guard let identity = storage.medicationSessionIdentity(nil, sessionDate: sessionDate) else {
+            return failedMedicationMutation(operation: .reconcileDoseState, detail: "Select a specific medication session before reconciliation.", sessionId: nil)
+        }
+        guard missingForSessionId == nil || missingForSessionId == identity else {
+            return failedMedicationMutation(operation: .reconcileDoseState, detail: "The treatment night changed. Reload before reviewing.", sessionId: identity)
+        }
+        let bounds = treatmentNightEstimateBounds(for: sessionDate)
+        let baseFirst = expectedDose1Time ?? fetchDoseLog(forSession: sessionDate)?.dose1Time ?? bounds.lowerBound
+        let anchorTime = min(bounds.upperBound, max(baseFirst.addingTimeInterval(60), baseFirst.addingTimeInterval(Double(activeDoseTargetMinutes) * 60)))
+        let metadata = morningDoseEventMetadata(
+            eventType: .dose2, sessionDate: sessionDate,
+            amountMg: amountMg, amountSource: amountMg != nil ? "user_entered" : nil,
+            reason: reason, reasonNotes: reasonNotes,
+            timePrecision: "unknown"
+        )
+        let result = recordMedicationMutation(storage.reconcileDoseEvent(
+            eventType: .dose2,
+            timestamp: anchorTime,
+            sessionDate: sessionDate,
+            sessionId: identity,
+            metadata: metadata,
+            expectedDose1Time: expectedDose1Time,
+            onlyIfMorningOutcomeMissing: missingForSessionId != nil
+        ))
+        guard result.isCommitted else { return result }
+        if result.receipt?.sessionId == activeSessionId {
+            refreshForTimeChange()
+        }
+        sessionDidChange.send()
+        return result
+    }
+
     /// Resolve one explicitly selected historical session without reopening it.
     /// Does not schedule/cancel alarms; live-session actions use the coordinator.
     @discardableResult

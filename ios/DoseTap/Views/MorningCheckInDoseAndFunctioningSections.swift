@@ -199,11 +199,10 @@ struct MorningCheckInDoseReconciliationSection: View {
                                     .font(.caption)
                                     .foregroundColor(.orange)
                             }
+                        case .takenUnknownTime:
+                            MorningCheckInDoseStatusRow(title: "Took Dose 2 · time unknown", detail: "Counted toward dose log and bottle supply, excluded from interval statistics.")
                         case .skipped:
-                            MorningCheckInDoseStatusRow(
-                                title: "Mark Dose 2 skipped",
-                                detail: "Morning check-in will keep this session complete and record that Dose 2 was skipped."
-                            )
+                            MorningCheckInDoseStatusRow(title: "Mark Dose 2 skipped", detail: "Morning check-in will keep this session complete and record that Dose 2 was skipped.")
                         }
                     }
 

@@ -70,6 +70,8 @@ extension EventStorage {
                     rec.dose2Taken = true
                     rec.dose2OccurredAt = row.time
                     if let mg = row.amountMg { rec.dose2AmountMg = mg }
+                case .dose1Skipped:
+                    rec.dose1Skipped = true
                 case .dose2Skipped:
                     rec.dose2Skipped = true
                 case .extraDose:

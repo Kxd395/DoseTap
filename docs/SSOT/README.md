@@ -152,7 +152,7 @@ edit check-ins, medication records, provider associations or stored/export value
 - Cancellation success requires system-alarm absence and pending/delivered notification readback. An unverified cancellation preserves the medication record and gives separate alarm-status guidance. Alarm open/stop never records a dose. Verification is local API evidence, not signed-phone acceptance.
 - The morning exception question is shown only for early/late actual dose intervals, using shared unrounded timing classification; an alarm target is not a dosing-window boundary. In-window records show their interval without reconfirmation. Unanswered taken-reason values remain absent; explicitly selected Unsure remains an answer. Existing records are not rewritten.
 - New live submissions omit timing reasons and notes that became inapplicable after a time/status correction; History edits preserve existing annotations. Cancellation warnings name the committed outcome: an explicit skip says skipped (not taken), never implying administration.
-- Closing the morning form does not save a partial questionnaire. The control says Cancel (DOSETAP-92). After the first change, Cancel asks before discarding answers and swipe-down cannot close the form; an unchanged form closes directly. Pre-Sleep Check applies the same rule to Cancel, Skip for tonight and swipe-down; remembered settings filled on open are the starting point, not changes. A durable partial-draft/skip workflow remains separate work. General legacy context defaults, unknown-time dose outcomes, per-session window snapshots and dashboard/schedule cleanup remain open.
+- Closing the morning form does not save a partial questionnaire. The control says Cancel (DOSETAP-92). After the first change, Cancel asks before discarding answers and swipe-down cannot close the form; an unchanged form closes directly. Pre-Sleep Check applies the same rule to Cancel, Skip for tonight and swipe-down; remembered settings filled on open are the starting point, not changes. A durable partial-draft/skip workflow remains separate work. General legacy context defaults, per-session window snapshots and dashboard/schedule cleanup remain open.
 
 ### Planned and actual sleeping setup (DOSETAP-70)
 
@@ -647,18 +647,17 @@ payloads are retained on fresh and upgraded databases. A database with a missing
 or extra diary collection is unreadable for full manual export, and reset refuses
 collections it does not own. History → Diary records opens each original record.
 
-## Missing overnight dose timing (DOSETAP-34)
+## Missing overnight dose timing and morning dose audit (DOSETAP-34, DOSETAP-103)
 
-Morning reconciliation requires an explicit approximate occurrence before it
-can backfill a taken dose. Selecting Taken alone leaves it unresolved and still
-allows saving the morning answers. The date picker is a draft until Use this
-estimate is confirmed. Clearing it leaves the dose unrecorded. The committed
-retrospective event distinguishes approximate occurrence from the recording
-time. A Dose 2 estimate outside the window requires a separate accuracy
-confirmation. Changing either estimate clears that confirmation. An existing
-taken or skipped outcome requires explicit History correction.
-A remembered Dose 2 cannot create or infer Dose 1. The morning check-in does
-not schedule medication reminders from an estimate.
+Morning Check-In pins a top **Last Night's Doses** audit card whenever Dose 1 or Dose 2 is missing or flagged (early, late, estimated, or unknown-time); complete in-window nights collapse to a one-line summary.
+
+Morning reconciliation supports four explicit choices for a missing dose:
+1. **Took · approximate time** — requires an explicit approximate occurrence bounded to the target treatment night (`time_precision = "approximate"`). Selecting this choice alone without confirming an estimate leaves the dose unrecorded.
+2. **Took · time unknown** — records that the dose was taken without fabricating a clock time (`time_precision = "unknown"`). Counted for dose counts and bottle supply, and excluded from exact measured interval and adherence analytics.
+3. **Skipped / No medication tonight** — records an explicit omission (`dose1_skipped` for no medication tonight, or `dose2_skipped` for Dose 2 skipped), deducting 0 g from bottle supply.
+4. **Leave unrecorded** — leaves the dose unrecorded (never implying skipped) and flags the night as **Needs review** in History.
+
+The date picker is a draft until Use this estimate is confirmed, and is bounded to the target treatment night. Clearing it leaves the dose unrecorded. Prefilled dose amounts are not persisted as confirmed `amount_mg` facts unless explicitly edited or confirmed by the user. A Dose 2 estimate outside the window requires a separate accuracy confirmation; changing either estimate clears that confirmation. Existing taken or skipped outcomes require explicit History correction. A remembered Dose 2 cannot create or infer Dose 1. The morning check-in does not schedule medication reminders from an estimate.
 
 ## Storage and Persistence Truth
 

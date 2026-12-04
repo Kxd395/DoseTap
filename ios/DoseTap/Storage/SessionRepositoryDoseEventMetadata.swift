@@ -7,16 +7,22 @@ extension SessionRepository {
         eventType: CanonicalDoseEventType,
         sessionDate: String,
         amountMg: Int? = nil,
+        amountSource: String? = nil,
         reason: String? = nil,
         reasonNotes: String? = nil,
         isEstimate: Bool = false,
+        timePrecision: String? = nil,
         estimatedTiming: MedicationTiming? = nil
     ) -> String? {
         let existingMetadata = fetchDoseEvents(forSessionDate: sessionDate)
             .first { CanonicalDoseEventType(canonicalizing: $0.eventType) == eventType }?.metadata
+        let resolvedPrecision = timePrecision ?? (isEstimate ? "approximate" : nil)
         return doseEventMetadata(
-            existingMetadata: existingMetadata, amountMg: amountMg, source: "morning_reconciliation",
-            reason: reason, reasonNotes: reasonNotes, estimatedAt: isEstimate ? clock() : nil,
+            existingMetadata: existingMetadata, amountMg: amountMg, amountSource: amountSource,
+            source: "morning_reconciliation",
+            reason: reason, reasonNotes: reasonNotes,
+            estimatedAt: resolvedPrecision != nil ? clock() : nil,
+            timePrecision: resolvedPrecision,
             estimatedTiming: estimatedTiming
         )
     }
@@ -24,10 +30,12 @@ extension SessionRepository {
     func doseEventMetadata(
         existingMetadata: String? = nil,
         amountMg: Int?,
+        amountSource: String? = nil,
         source: String?,
         reason: String? = nil,
         reasonNotes: String? = nil,
         estimatedAt: Date? = nil,
+        timePrecision: String? = nil,
         estimatedTiming: MedicationTiming? = nil
     ) -> String? {
         var metadata = jsonDictionary(from: existingMetadata)
@@ -36,9 +44,12 @@ extension SessionRepository {
         }
         if let amountMg {
             metadata["amount_mg"] = amountMg
+            if let amountSource {
+                metadata["amount_source"] = amountSource
+            }
         }
         if let estimatedAt {
-            metadata["time_precision"] = "approximate"
+            metadata["time_precision"] = timePrecision ?? "approximate"
             metadata["entry_mode"] = "retrospective"
             metadata["surface"] = "morning_check_in"
             let formatter = ISO8601DateFormatter()
@@ -86,9 +97,21 @@ extension SessionRepository {
 }
 
 extension StoredDoseEvent {
-    var hasApproximateOccurrence: Bool {
+    var timePrecision: String? {
         guard let metadata,
-              let value = (try? JSONSerialization.jsonObject(with: Data(metadata.utf8))) as? [String: Any] else { return false }
-        return value["time_precision"] as? String == "approximate"
+              let value = (try? JSONSerialization.jsonObject(with: Data(metadata.utf8))) as? [String: Any] else { return nil }
+        return value["time_precision"] as? String
+    }
+
+    var hasApproximateOccurrence: Bool {
+        timePrecision == "approximate"
+    }
+
+    var hasUnknownOccurrenceTime: Bool {
+        timePrecision == "unknown"
+    }
+
+    var hasNonExactOccurrenceTime: Bool {
+        hasApproximateOccurrence || hasUnknownOccurrenceTime
     }
 }
