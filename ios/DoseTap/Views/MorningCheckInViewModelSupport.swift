@@ -67,8 +67,7 @@ extension MorningCheckInViewModel {
         }
     }
 
-    func configureDoseReconciliationState() {
-        let sessionRepo = SessionRepository.shared
+    func configureDoseReconciliationState(using sessionRepo: SessionRepository = .shared) {
         let doseLog = sessionRepo.fetchDoseLog(forSession: sessionDate)
         let doseEvents = sessionRepo.fetchDoseEvents(forSessionDate: sessionDate)
         let preSleepAnswers = sessionRepo.fetchMostRecentPreSleepLog(sessionId: sessionId)?.answers
@@ -92,6 +91,9 @@ extension MorningCheckInViewModel {
         loggedDose2UnknownTime = doseEvents.contains { $0.eventType == "dose2" && $0.hasUnknownOccurrenceTime }
         loggedDose1Skipped = doseEvents.contains { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1Skipped }
         loggedDose2Skipped = doseLog?.dose2Skipped ?? doseEvents.contains(where: { $0.eventType == "dose2_skipped" })
+
+        let review = try? sessionRepo.historySnapshot(sessionDate: sessionDate)
+        doseOrderReview = review?.sessionId == sessionId || sessionId == sessionDate ? review : nil
 
         // Missing evidence is not consent to create an administration.
         dose1Reconciliation = .leaveAsIs
@@ -127,7 +129,7 @@ extension MorningCheckInViewModel {
         }
         if let second, availableFirst.map({ $0 < second }) != true {
             return .failed(.init(operation: .reconcileDoseState, code: .precondition, stage: .preflight,
-                                 detail: "Dose 2 needs a recorded or estimated Dose 1 time before it. You can clear the estimate to save only your morning answers."))
+                                 detail: doseOrderReview?.firstDoseToMove != nil ? "Dose 2 must follow Dose 1. If the saved entry was your second dose, choose “This was Dose 2” at the top of this form." : "Dose 2 needs a recorded or estimated Dose 1 time before it. You can clear the estimate to save only your morning answers."))
         }
         if let first, let loggedDose2Time, first >= loggedDose2Time {
             return .failed(.init(operation: .reconcileDoseState, code: .precondition, stage: .preflight,

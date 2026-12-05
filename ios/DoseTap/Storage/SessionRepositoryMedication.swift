@@ -13,6 +13,19 @@ public extension SessionRepository {
         try storage.historySnapshot(sessionDate: sessionDate)
     }
 
+    internal func correctMorningDoseOrder(review: HistoryRecordSnapshot, firstTime: Date?,
+                                          outsideWindowConfirmed: Bool) -> MedicationMutationResult {
+        let now = clock()
+        let result = recordMedicationMutation(storage.correctMorningDoseOrder(review: review, firstTime: firstTime,
+            bounds: treatmentNightEstimateBounds(for: review.sessionDate, now: now), recordedAt: now,
+            outsideWindowConfirmed: outsideWindowConfirmed))
+        if result.isCommitted {
+            if activeSessionId == review.sessionId { refreshForTimeChange() }
+            sessionDidChange.send()
+        }
+        return result
+    }
+
     internal func applyHistorySleepEvent(id: String, eventType: String, timestamp: Date, notes: String,
                                          review: HistoryRecordSnapshot, original: StoredSleepEvent?,
                                          remove: Bool, confirmed: Bool) -> MedicationMutationResult {
@@ -68,7 +81,11 @@ public extension SessionRepository {
             let result = sqlite3_exec(storage.db, "CREATE TEMP TRIGGER reject_morning_ui BEFORE INSERT ON checkin_submissions BEGIN SELECT RAISE(ABORT, 'synthetic UI failure'); END", nil, nil, nil)
             precondition(result == SQLITE_OK, "Could not prepare isolated morning save failure fixture")
         }
-        let start = Date().addingTimeInterval(-48 * 60 * 60)
+        var start = Date().addingTimeInterval(-48 * 60 * 60)
+        if ProcessInfo.processInfo.arguments.contains("--uitesting-mislabeled-second-dose"),
+           let recorded = Calendar.current.date(bySettingHour: 4, minute: 15, second: 0, of: start) {
+            start = recorded
+        }
         let id = UUID().uuidString
         let date = storage.sessionDateString(for: start)
         _ = storage.saveDose1(timestamp: start, sessionId: id, sessionDateOverride: date, sessionStart: start)

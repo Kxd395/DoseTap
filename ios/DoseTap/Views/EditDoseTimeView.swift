@@ -67,11 +67,17 @@ struct HistoryRecordsEditor: View {
                     Section("Existing medication records — tap to correct") {
                         let rows = review.events.filter { HistoryDoseChange.doseTypes.contains($0.eventType) }.sorted { $0.timestamp < $1.timestamp }
                         if rows.isEmpty { Text("No medication records for this night").accessibilityIdentifier("history-no-doses") }
+                        DoseOrderCorrectionButton(review: review) { message in
+                            feedback = message
+                            load()
+                            resetDraft()
+                            onCommitted()
+                        }
                         ForEach(rows) { row in
                             Button { selectDose(row) } label: {
                                 VStack(alignment: .leading) {
                                     Text(label(row.eventType))
-                                    Text(row.timestamp.formatted(date: .abbreviated, time: .shortened)).font(.caption)
+                                    Text(row.hasUnknownOccurrenceTime ? "Time unknown" : (row.hasApproximateOccurrence ? "Approx. " : "") + row.timestamp.formatted(date: .abbreviated, time: .shortened)).font(.caption)
                                 }
                             }.accessibilityIdentifier("history-record-\(row.eventType)")
                         }

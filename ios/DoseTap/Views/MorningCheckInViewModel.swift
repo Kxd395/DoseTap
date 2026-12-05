@@ -107,6 +107,8 @@ class MorningCheckInViewModel: ObservableObject {
     @Published var showNarcolepsySection: Bool = false
     @Published var showSleepTherapySection: Bool = false
     @Published var showSleepEnvironmentSection: Bool = false
+    @Published var doseOrderReview: HistoryRecordSnapshot?
+    @Published var doseOrderFeedback: String?
     @Published var loggedDose1Time: Date?
     @Published var loggedDose2Time: Date?
     @Published var loggedDose1Skipped = false

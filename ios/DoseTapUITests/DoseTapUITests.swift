@@ -88,8 +88,12 @@ final class DoseTapUITests: XCTestCase {
         if name.contains("testReviewedDoseSleepMetricsLargeText") {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         }
+        if name.contains("testMorningCorrectDoseOrder") {
+            app.launchArguments.append("--uitesting-mislabeled-second-dose")
+            app.launchEnvironment["DOSETAP_DAYTIME_TEST_ID"] = UUID().uuidString
+        }
         if name.contains("testExpiredSessionLaunch") { app.launchArguments.append("--uitesting-expired-session") }
-        if name.contains("testMorningDefaultDoseIntent") || name.contains("testMorningPhysicalSymptomsWithoutPain") || name.contains("testMorningSleepingLargeText") {
+        if name.contains("testMorningCorrectDoseOrder") || name.contains("testMorningDefaultDoseIntent") || name.contains("testMorningPhysicalSymptomsWithoutPain") || name.contains("testMorningSleepingLargeText") {
             app.launchArguments += ["--uitesting-expired-session", "-morningCheckIn.rememberSettings", "NO"]
         }
         if name.contains("testHistoryManual") { app.launchArguments += ["--uitesting-history", "--uitesting-history-reset", "-setup_completed_v2", "YES"] }
@@ -3101,6 +3105,56 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(primary.waitForExistence(timeout: 10))
         XCTAssertTrue(primary.isHittable)
         XCTAssertFalse(app.navigationBars["Morning Check-In"].exists)
+    }
+
+    func testMorningCorrectDoseOrderCancelsAndSavesBothDoses() throws {
+        let finish = app.buttons["Finish"].firstMatch
+        XCTAssertTrue(finish.waitForExistence(timeout: 15))
+        finish.tap()
+        let correct = app.buttons["correct-dose-order"]
+        XCTAssertTrue(correct.waitForExistence(timeout: 12))
+        correct.tap()
+        let save = app.buttons["save-dose-order"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertFalse(save.isEnabled)
+        app.buttons["cancel-dose-order"].tap()
+        XCTAssertTrue(correct.waitForExistence(timeout: 5))
+        correct.tap()
+        let unknown = app.switches["dose-order-unknown"]
+        XCTAssertTrue(unknown.waitForExistence(timeout: 5))
+        unknown.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        XCTAssertTrue(app.staticTexts["Dose correction saved."].waitForExistence(timeout: 10))
+        XCTAssertFalse(correct.exists)
+        let complete = app.buttons["morning-check-in-submit"]
+        XCTAssertTrue(complete.isHittable)
+        complete.tap()
+        XCTAssertTrue(app.buttons["dose-primary-action"].waitForExistence(timeout: 10))
+    }
+
+    func testMorningCorrectDoseOrderWithEarlierTime() throws {
+        let finish = app.buttons["Finish"].firstMatch
+        XCTAssertTrue(finish.waitForExistence(timeout: 15))
+        finish.tap()
+        let correct = app.buttons["correct-dose-order"]
+        XCTAssertTrue(correct.waitForExistence(timeout: 12))
+        correct.tap()
+        let hour = app.datePickers["dose-order-time"].pickerWheels.element(boundBy: 1)
+        XCTAssertTrue(hour.waitForExistence(timeout: 5))
+        // Tap the preceding hour on the wheel three times (04:15 to 01:15).
+        for _ in 0..<3 {
+            hour.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .withOffset(CGVector(dx: 0, dy: -35)).tap()
+        }
+        XCTAssertTrue((hour.value as? String)?.hasPrefix("1 ") == true, hour.debugDescription)
+        let save = app.buttons["save-dose-order"]
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        XCTAssertTrue(app.staticTexts["Dose correction saved."].waitForExistence(timeout: 10))
+        XCTAssertFalse(correct.exists)
+        app.buttons["morning-check-in-submit"].tap()
+        XCTAssertTrue(app.buttons["dose-primary-action"].waitForExistence(timeout: 10))
     }
 
     func testMorningDefaultDoseIntent() throws {

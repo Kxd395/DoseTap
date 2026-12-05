@@ -126,6 +126,18 @@ public struct MorningCheckInView: View {
             ScrollView {
                 VStack(spacing: 24) {
                     headerSection
+                    if !viewModel.isHistory, !viewModel.hasCommittedDoseReconciliation,
+                       let review = viewModel.doseOrderReview, let original = review.firstDoseToMove {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Saved as Dose 1: \(original.timestamp.formatted())")
+                            DoseOrderCorrectionButton(review: review) { message in
+                                viewModel.configureDoseReconciliationState()
+                                viewModel.doseOrderFeedback = message
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if let message = viewModel.doseOrderFeedback { Text(message).font(.footnote) }
                     if !viewModel.isHistory && viewModel.needsMorningDoseAudit {
                         MorningDoseHistoryReviewSection(viewModel: viewModel)
                     }

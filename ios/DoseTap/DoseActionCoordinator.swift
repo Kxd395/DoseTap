@@ -348,6 +348,19 @@ final class DoseActionCoordinator: ObservableObject {
 
     /// Historical writes are not live-dose commands. Only a matching active
     /// night's existing alarm state is reconciled after the record commits.
+    func correctMorningDoseOrder(review: HistoryRecordSnapshot, firstTime: Date?, outsideWindowConfirmed: Bool) async -> ActionResult {
+        guard let repo = sessionRepo else { return .blocked(reason: "Session store unavailable.") }
+        let result = repo.correctMorningDoseOrder(review: review, firstTime: firstTime, outsideWindowConfirmed: outsideWindowConfirmed)
+        guard result.isCommitted else { return .retryRequired(message: result.failure?.userMessage ?? "The correction could not be saved.") }
+        if repo.activeSessionId == review.sessionId {
+            cancelDose2Confirmation()
+            await undoState?.invalidateForHistoryReview()
+            let cleanup = await alarmService.completeDose2Reminders(sessionId: review.sessionId, activeSessionId: { repo.activeSessionId })
+            if let warning = cleanup.warning { return .attentionRequired(message: "Dose correction saved. " + warning) }
+        }
+        return .success(message: "Dose correction saved.")
+    }
+
     func saveHistoryDoseChange(_ change: HistoryDoseChange, review: HistoryRecordSnapshot,
                                confirmed: Bool, warningConfirmed: Bool) async -> ActionResult {
         guard let repo = sessionRepo else { return .blocked(reason: "Session store unavailable") }
