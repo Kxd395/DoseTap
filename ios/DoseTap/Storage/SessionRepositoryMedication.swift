@@ -14,11 +14,34 @@ public extension SessionRepository {
     }
 
     internal func correctMorningDoseOrder(review: HistoryRecordSnapshot, firstTime: Date?,
-                                          outsideWindowConfirmed: Bool) -> MedicationMutationResult {
+                                          outsideWindowConfirmed: Bool,
+                                          secondTime: Date? = nil,
+                                          surface: String = "morning_check_in",
+                                          source: String = "morning_reconciliation") -> MedicationMutationResult {
         let now = clock()
         let result = recordMedicationMutation(storage.correctMorningDoseOrder(review: review, firstTime: firstTime,
             bounds: treatmentNightEstimateBounds(for: review.sessionDate, now: now), recordedAt: now,
-            outsideWindowConfirmed: outsideWindowConfirmed))
+            outsideWindowConfirmed: outsideWindowConfirmed, secondTime: secondTime,
+            surface: surface, source: source))
+        if result.isCommitted {
+            if activeSessionId == review.sessionId { refreshForTimeChange() }
+            sessionDidChange.send()
+        }
+        return result
+    }
+
+    internal func saveNightDoseEditPlan(_ plan: NightDoseEditPlan, review: HistoryRecordSnapshot,
+                                        surface: String, source: String) -> MedicationMutationResult {
+        let now = clock()
+        let result = recordMedicationMutation(storage.saveNightDoseEditPlan(
+            plan,
+            review: review,
+            bounds: treatmentNightEstimateBounds(for: review.sessionDate, now: now),
+            recordedAt: now,
+            surface: surface,
+            source: source,
+            targetMinutes: activeDoseTargetMinutes
+        ))
         if result.isCommitted {
             if activeSessionId == review.sessionId { refreshForTimeChange() }
             sessionDidChange.send()
@@ -37,8 +60,10 @@ public extension SessionRepository {
 
     internal func applyHistoryDoseChange(_ change: HistoryDoseChange, review: HistoryRecordSnapshot,
                                          confirmed: Bool, warningConfirmed: Bool) -> MedicationMutationResult {
+        let now = clock()
         let result = recordMedicationMutation(storage.saveHistoryDoseChange(change, review: review,
-            confirmed: confirmed, warningConfirmed: warningConfirmed, recordedAt: clock()))
+            confirmed: confirmed, warningConfirmed: warningConfirmed, recordedAt: now,
+            bounds: treatmentNightEstimateBounds(for: review.sessionDate, now: now)))
         if result.isCommitted {
             if review.sessionId == activeSessionId { refreshForTimeChange() }
             sessionDidChange.send()
