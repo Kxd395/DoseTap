@@ -2,6 +2,7 @@ import SwiftUI
 import DoseCore
 
 struct RecentSessionsList: View {
+    var refreshTrigger: Bool = false
     @State private var sessions: [SessionSummary] = []
 
     private let sessionRepo = SessionRepository.shared
@@ -14,7 +15,7 @@ struct RecentSessionsList: View {
             if sessions.isEmpty {
                 Text("No recent sessions found")
                     .font(.subheadline)
-                    .foregroundColor(.secondary)
+                    .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
                     .padding()
             } else {
@@ -29,6 +30,8 @@ struct RecentSessionsList: View {
                 .fill(Color(.systemGray6))
         )
         .onAppear { loadSessions() }
+        .onChange(of: refreshTrigger) { _ in loadSessions() }
+        .onReceive(sessionRepo.sessionDidChange) { _ in loadSessions() }
     }
 
     private func loadSessions() {
@@ -45,37 +48,46 @@ struct SessionRow: View {
                 Text(session.sessionDate)
                     .font(.subheadline.bold())
                 HStack(spacing: 8) {
-                    if session.dose1Time != nil {
-                        Label("D1", systemImage: "checkmark.circle.fill")
+                    if session.dose1Skipped {
+                        Label("No med", systemImage: "moon.zzz.fill")
                             .font(.caption2)
-                            .foregroundColor(.green)
-                    }
-                    if session.dose2Time != nil {
-                        Label("D2", systemImage: "checkmark.circle.fill")
-                            .font(.caption2)
-                            .foregroundColor(.green)
-                    } else if session.skipped {
-                        Label("Skipped", systemImage: "forward.fill")
-                            .font(.caption2)
-                            .foregroundColor(.orange)
-                    } else if session.dose1Time != nil {
-                        Label("Needs review", systemImage: "exclamationmark.circle.fill")
-                            .font(.caption2)
-                            .foregroundColor(.orange)
+                            .foregroundStyle(.orange)
+                    } else {
+                        if session.dose1Time != nil {
+                            Label("D1", systemImage: "checkmark.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.green)
+                        }
+                        if session.dose2Time != nil {
+                            Label("D2", systemImage: "checkmark.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.green)
+                        } else if session.dose2Skipped {
+                            Label("Skipped", systemImage: "forward.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                        } else if session.dose1Time != nil {
+                            Label("Needs review", systemImage: "exclamationmark.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                        }
                     }
                     if session.eventCount > 0 {
                         Label("\(session.eventCount)", systemImage: "list.bullet")
                             .font(.caption2)
-                            .foregroundColor(.blue)
+                            .foregroundStyle(.blue)
                     }
                 }
             }
             Spacer()
-            if let dose1Time = session.dose1Time, let dose2Time = session.dose2Time {
-                let interval = TimeIntervalMath.minutesBetween(start: dose1Time, end: dose2Time)
+            if let interval = session.intervalMinutes {
                 Text(TimeIntervalMath.formatMinutes(interval))
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundStyle(.secondary)
+            } else if session.dose1Time != nil && session.dose2Time != nil && (session.dose1UnknownTime || session.dose2UnknownTime) {
+                Text("Time unknown")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(.vertical, 6)
@@ -86,8 +98,12 @@ struct SessionSearchResultRow: View {
     let session: SessionSummary
 
     private var statusTag: (String, Color) {
+        if session.dose1Skipped { return ("No Med", .orange) }
         if session.dose2Skipped { return ("Skipped", .orange) }
         guard let interval = session.intervalMinutes else {
+            if session.dose1Time != nil && session.dose2Time != nil {
+                return ("Time Unknown", .secondary)
+            }
             if session.dose1Time != nil { return ("Needs review", .orange) }
             return ("No Doses", .gray)
         }
@@ -107,24 +123,24 @@ struct SessionSearchResultRow: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(Capsule().fill(statusTag.1.opacity(0.2)))
-                    .foregroundColor(statusTag.1)
+                    .foregroundStyle(statusTag.1)
             }
 
             HStack(spacing: 12) {
                 if let dose1Time = session.dose1Time {
-                    Label(dose1Time.formatted(date: .omitted, time: .shortened), systemImage: "1.circle.fill")
+                    Label(session.dose1UnknownTime ? "Time unknown" : dose1Time.formatted(date: .omitted, time: .shortened), systemImage: "1.circle.fill")
                         .font(.caption)
-                        .foregroundColor(.blue)
+                        .foregroundStyle(.blue)
                 }
                 if let dose2Time = session.dose2Time {
-                    Label(dose2Time.formatted(date: .omitted, time: .shortened), systemImage: "2.circle.fill")
+                    Label(session.dose2UnknownTime ? "Time unknown" : dose2Time.formatted(date: .omitted, time: .shortened), systemImage: "2.circle.fill")
                         .font(.caption)
-                        .foregroundColor(.green)
+                        .foregroundStyle(.green)
                 }
                 if let interval = session.intervalMinutes {
                     Label(TimeIntervalMath.formatMinutes(interval), systemImage: "timer")
                         .font(.caption)
-                        .foregroundColor(.purple)
+                        .foregroundStyle(.purple)
                 }
             }
 
@@ -141,7 +157,7 @@ struct SessionSearchResultRow: View {
                     if session.sleepEvents.count > 5 {
                         Text("+\(session.sleepEvents.count - 5)")
                             .font(.caption2)
-                            .foregroundColor(.secondary)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }

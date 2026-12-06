@@ -563,8 +563,10 @@ struct LegacyTonightView: View {
             .nightModePresentation()
         }
         .sheet(isPresented: $showEditTonightDoses) {
-            HistoryRecordsEditor(
-                sessionDate: sessionRepo.activeSessionDate ?? sessionRepo.currentSessionKey
+            NightDosesEditorSheet(
+                sessionDate: sessionRepo.activeSessionDate ?? sessionRepo.currentSessionKey,
+                surface: "tonight_editor",
+                source: "tonight_user_review"
             )
             .nightModePresentation()
         }

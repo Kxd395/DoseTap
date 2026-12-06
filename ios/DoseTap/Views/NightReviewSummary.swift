@@ -10,8 +10,25 @@ struct DoseTimingCard: View {
         sessionRepo.fetchDoseLog(forSession: sessionKey)
     }
 
+    private var doseEvents: [DoseCore.StoredDoseEvent] {
+        sessionRepo.fetchDoseEvents(forSessionDate: sessionKey)
+    }
+
+    private var hasDose1Skipped: Bool {
+        doseEvents.contains { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1Skipped }
+    }
+
+    private var dose1UnknownTime: Bool {
+        doseEvents.contains { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 && $0.hasUnknownOccurrenceTime }
+    }
+
+    private var dose2UnknownTime: Bool {
+        doseEvents.contains { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2 && $0.hasUnknownOccurrenceTime }
+    }
+
     private var exactInterval: TimeInterval? {
-        guard let first = doseLog?.dose1Time, let second = doseLog?.dose2Time else { return nil }
+        guard !dose1UnknownTime, !dose2UnknownTime,
+              let first = doseLog?.dose1Time, let second = doseLog?.dose2Time else { return nil }
         return second.timeIntervalSince(first)
     }
 
@@ -25,18 +42,33 @@ struct DoseTimingCard: View {
             }
 
             VStack(spacing: 8) {
-                DoseTimeRow(label: "Dose 1", time: doseLog?.dose1Time, icon: "1.circle.fill")
-                DoseTimeRow(label: "Dose 2", time: doseLog?.dose2Time, icon: "2.circle.fill", skipped: doseLog?.dose2Skipped ?? false)
+                if hasDose1Skipped {
+                    DoseTimeRow(label: "Dose 1", time: nil, icon: "1.circle.fill", skipped: true)
+                    DoseTimeRow(label: "Dose 2", time: nil, icon: "2.circle.fill", skipped: true)
+                } else {
+                    DoseTimeRow(label: "Dose 1", time: doseLog?.dose1Time, icon: "1.circle.fill", unknownTime: dose1UnknownTime)
+                    DoseTimeRow(label: "Dose 2", time: doseLog?.dose2Time, icon: "2.circle.fill", skipped: doseLog?.dose2Skipped ?? false, unknownTime: dose2UnknownTime)
+                }
 
                 if let interval = exactInterval, interval.isFinite {
                     Divider()
                     HStack {
                         Text("Interval")
-                            .foregroundColor(.secondary)
+                            .foregroundStyle(.secondary)
                         Spacer()
                         Text(formatInterval(interval))
                             .font(.headline)
-                            .foregroundColor(intervalColor(interval))
+                            .foregroundStyle(intervalColor(interval))
+                    }
+                } else if doseLog?.dose1Time != nil && doseLog?.dose2Time != nil && (dose1UnknownTime || dose2UnknownTime) {
+                    Divider()
+                    HStack {
+                        Text("Interval")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("Time unknown")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -49,9 +81,14 @@ struct DoseTimingCard: View {
 
     private var statusBadge: some View {
         let (text, color): (String, Color) = {
-            if doseLog?.dose2Skipped == true {
+            if hasDose1Skipped {
+                return ("No Medication", .orange)
+            } else if doseLog?.dose2Skipped == true {
                 return ("Skipped", .orange)
             } else if doseLog?.dose2Time != nil {
+                if dose1UnknownTime || dose2UnknownTime {
+                    return ("Time Unknown", .secondary)
+                }
                 if let interval = exactInterval {
                     switch MedicationTiming.classify(elapsedSeconds: interval) {
                     case .inWindow: return ("Within window", .green)
@@ -62,7 +99,7 @@ struct DoseTimingCard: View {
                 }
                 return ("Complete", .green)
             } else if doseLog?.dose1Time != nil {
-                return ("In Progress", .blue)
+                return ("Needs Review", .orange)
             } else {
                 return ("Not Started", .gray)
             }
@@ -96,23 +133,28 @@ struct DoseTimeRow: View {
     let time: Date?
     let icon: String
     var skipped: Bool = false
+    var unknownTime: Bool = false
 
     var body: some View {
         HStack {
             Image(systemName: icon)
-                .foregroundColor(skipped ? .orange : .blue)
+                .foregroundStyle(skipped ? .orange : .blue)
             Text(label)
-                .foregroundColor(.secondary)
+                .foregroundStyle(.secondary)
             Spacer()
             if skipped {
                 Text("Skipped")
-                    .foregroundColor(.orange)
+                    .foregroundStyle(.orange)
+            } else if unknownTime && time != nil {
+                Text("Time unknown")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             } else if let time = time {
                 Text(time, style: .time)
                     .font(.headline)
             } else {
                 Text("—")
-                    .foregroundColor(.gray)
+                    .foregroundStyle(.gray)
             }
         }
     }
@@ -186,11 +228,17 @@ struct NightScoreCard: View {
 
     private var result: NightScoreResult? {
         let doseLog = sessionRepo.fetchDoseLog(forSession: sessionKey)
+        let doseEvents = sessionRepo.fetchDoseEvents(forSessionDate: sessionKey)
         let events = sessionRepo.fetchSleepEventsLocal(for: sessionKey)
         let checkIn = sessionRepo.fetchMorningCheckIn(for: sessionKey)
         let hasLightsOut = events.contains { $0.eventType == "lights_out" }
         let hasWakeFinal = events.contains { $0.eventType == "wake_final" }
-        let interval: Double? = doseLog?.intervalMinutes.map(Double.init)
+        let hasUnknownTime = doseEvents.contains {
+            (CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1
+             || CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2)
+            && $0.hasUnknownOccurrenceTime
+        }
+        let interval: Double? = hasUnknownTime ? nil : doseLog?.intervalMinutes.map(Double.init)
 
         let input = NightScoreInput(
             intervalMinutes: interval,

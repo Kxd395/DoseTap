@@ -14,18 +14,26 @@ struct SelectedDayView: View {
     @State private var healthSleepRangeText: String?
     @State private var healthSleepStatusText: String?
     @State private var healthSleepSourceText: String?
-    @State private var resolvingDose2 = false
-    @State private var resolutionReferenceTime = Date()
-    @State private var editingDose1 = false
-    @State private var editingDose2 = false
+    @State private var editingNightDoses = false
     @State private var editingEvent: StoredSleepEvent?
     @State private var eventToDelete: StoredSleepEvent?
-    @State private var medicationSaveError: String?
 
     private let sessionRepo = SessionRepository.shared
 
+    private var dose1Event: DoseCore.StoredDoseEvent? {
+        doseEvents.first { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 }
+    }
+
+    private var dose2Event: DoseCore.StoredDoseEvent? {
+        doseEvents.first { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2 }
+    }
+
+    private var hasDose1Skipped: Bool {
+        doseEvents.contains { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1Skipped }
+    }
+
     private var hasData: Bool {
-        doseLog != nil || !events.isEmpty
+        doseLog != nil || hasDose1Skipped || !events.isEmpty
     }
 
     private struct NapIntervalDisplay: Identifiable {
@@ -71,7 +79,7 @@ struct SelectedDayView: View {
                 if hasData {
                     Text("Tap to edit")
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundStyle(.secondary)
                 }
                 if hasData, let onDelete = onDeleteRequested {
                     Button(role: .destructive) {
@@ -80,6 +88,7 @@ struct SelectedDayView: View {
                         Image(systemName: "trash")
                             .font(.subheadline)
                     }
+                    .accessibilityLabel("Delete this night's data")
                 }
             }
 
@@ -88,21 +97,21 @@ struct SelectedDayView: View {
                     .font(.subheadline.bold())
                 Text("Session key: \(sessionDateString)")
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundStyle(.secondary)
                 if let healthSleepRangeText {
                     Text("Sleep range: \(healthSleepRangeText)")
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundStyle(.secondary)
                 }
                 if let healthSleepSourceText {
                     Text(healthSleepSourceText)
                         .font(.caption2)
-                        .foregroundColor(.secondary)
+                        .foregroundStyle(.secondary)
                 }
                 if let healthSleepStatusText {
                     Text(healthSleepStatusText)
                         .font(.caption)
-                        .foregroundColor(healthSleepStatusText.hasPrefix("Matches") ? .green : .orange)
+                        .foregroundStyle(healthSleepStatusText.hasPrefix("Matches") ? .green : .orange)
                 }
             }
             .padding(10)
@@ -113,80 +122,127 @@ struct SelectedDayView: View {
 
             if hasData { NightOutcomeButton(sessionDate: sessionDateString) }
 
-            if let dose = doseLog {
-                let estimatedFirst = doseEvents.contains { $0.eventType == "dose1" && $0.hasApproximateOccurrence }
-                let estimatedSecond = doseEvents.contains { $0.eventType == "dose2" && $0.hasApproximateOccurrence }
+            if hasDose1Skipped {
+                Button {
+                    editingNightDoses = true
+                } label: {
+                    HStack {
+                        Image(systemName: "moon.zzz.fill")
+                            .foregroundStyle(.orange)
+                        Text("No medication tonight")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text("0 g")
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "pencil")
+                            .font(.caption)
+                            .foregroundStyle(.blue)
+                    }
+                    .padding()
+                    .background(
+                        RoundedRectangle(cornerRadius: 12)
+                            .fill(Color(.systemGray6))
+                    )
+                }
+                .buttonStyle(.plain)
+            } else if let dose = doseLog {
+                let unknownFirst = dose1Event?.hasUnknownOccurrenceTime ?? false
+                let unknownSecond = dose2Event?.hasUnknownOccurrenceTime ?? false
+                let estimatedFirst = !unknownFirst && (dose1Event?.hasApproximateOccurrence ?? false)
+                let estimatedSecond = !unknownSecond && (dose2Event?.hasApproximateOccurrence ?? false)
+
                 if dose.dose2Time == nil && !dose.skipped {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.circle.fill")
-                            .foregroundColor(.orange)
+                            .foregroundStyle(.orange)
                         Text("Dose 2 not recorded — needs review")
                             .font(.caption.weight(.semibold))
-                            .foregroundColor(.orange)
+                            .foregroundStyle(.orange)
                         Spacer()
-                        Button("Review") { editingDose2 = true }
+                        Button("Review") { editingNightDoses = true }
                             .font(.caption.weight(.semibold))
                             .buttonStyle(.bordered)
                     }
                     .padding(10)
                     .background(RoundedRectangle(cornerRadius: 10).fill(Color.orange.opacity(0.12)))
                 }
+
                 VStack(alignment: .leading, spacing: 8) {
                     Button {
-                        editingDose1 = true
+                        editingNightDoses = true
                     } label: {
                         HStack {
                             Image(systemName: "1.circle.fill")
-                                .foregroundColor(.green)
-                            Text(estimatedFirst ? "Dose 1 (estimated time)" : "Dose 1")
-                                .foregroundColor(.primary)
+                                .foregroundStyle(.green)
+                            Text(unknownFirst ? "Dose 1" : (estimatedFirst ? "Dose 1 (estimated)" : "Dose 1"))
+                                .foregroundStyle(.primary)
                             Spacer()
-                            Text(dose.dose1Time.formatted(date: .omitted, time: .shortened))
-                                .foregroundColor(.secondary)
+                            Text(unknownFirst ? "Time unknown" : dose.dose1Time.formatted(date: .omitted, time: .shortened))
+                                .foregroundStyle(.secondary)
                             Image(systemName: "pencil")
                                 .font(.caption)
-                                .foregroundColor(.blue)
+                                .foregroundStyle(.blue)
                         }
                     }
                     .buttonStyle(.plain)
 
                     if let dose2Time = dose.dose2Time {
                         Button {
-                            editingDose2 = true
+                            editingNightDoses = true
                         } label: {
                             HStack {
                                 Image(systemName: "2.circle.fill")
-                                    .foregroundColor(.green)
-                                Text(estimatedSecond ? "Dose 2 (estimated time)" : "Dose 2")
-                                    .foregroundColor(.primary)
+                                    .foregroundStyle(.green)
+                                Text(unknownSecond ? "Dose 2" : (estimatedSecond ? "Dose 2 (estimated)" : "Dose 2"))
+                                    .foregroundStyle(.primary)
                                 Spacer()
-                                Text(dose2Time.formatted(date: .omitted, time: .shortened))
-                                    .foregroundColor(.secondary)
+                                Text(unknownSecond ? "Time unknown" : dose2Time.formatted(date: .omitted, time: .shortened))
+                                    .foregroundStyle(.secondary)
                                 Image(systemName: "pencil")
                                     .font(.caption)
-                                    .foregroundColor(.blue)
+                                    .foregroundStyle(.blue)
                             }
                         }
                         .buttonStyle(.plain)
 
-                        let interval = TimeIntervalMath.minutesBetween(start: dose.dose1Time, end: dose2Time)
-                        HStack {
-                            Image(systemName: "timer")
-                                .foregroundColor(.purple)
-                            Text(estimatedFirst || estimatedSecond ? "Approximate interval" : "Interval")
-                            Spacer()
-                            Text(TimeIntervalMath.formatMinutes(interval))
-                                .foregroundColor(.secondary)
+                        if !unknownFirst && !unknownSecond {
+                            let interval = TimeIntervalMath.minutesBetween(start: dose.dose1Time, end: dose2Time)
+                            HStack {
+                                Image(systemName: "timer")
+                                    .foregroundStyle(.purple)
+                                Text(estimatedFirst || estimatedSecond ? "Approximate interval" : "Interval")
+                                Spacer()
+                                Text(TimeIntervalMath.formatMinutes(interval))
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else {
+                            HStack {
+                                Image(systemName: "timer")
+                                    .foregroundStyle(.secondary)
+                                Text("Interval")
+                                Spacer()
+                                Text("Time unknown")
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     } else if dose.skipped {
-                        HStack {
-                            Image(systemName: "2.circle")
-                                .foregroundColor(.orange)
-                            Text("Dose 2")
-                            Spacer()
-                            Text("Skipped")
-                                .foregroundColor(.orange)
+                        Button {
+                            editingNightDoses = true
+                        } label: {
+                            HStack {
+                                Image(systemName: "2.circle")
+                                    .foregroundStyle(.orange)
+                                Text("Dose 2")
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Text("Skipped")
+                                    .foregroundStyle(.orange)
+                                Image(systemName: "pencil")
+                                    .font(.caption)
+                                    .foregroundStyle(.blue)
+                            }
                         }
+                        .buttonStyle(.plain)
                     }
                 }
                 .padding()
@@ -196,16 +252,15 @@ struct SelectedDayView: View {
                 )
             }
 
-            if let dose = doseLog, dose.dose2Time == nil,
-               let identity = doseEvents.first(where: { $0.eventType == "dose1" })?.sessionId,
-               identity != sessionRepo.activeSessionId {
-                Button(dose.skipped ? "Review or Correct Dose 2" : "Record a Dose Already Taken") {
-                    resolutionReferenceTime = Date()
-                    resolvingDose2 = true
-                }
-                .buttonStyle(.bordered)
-                .accessibilityHint("Review the actual occurrence time for this historical session.")
+            Button {
+                editingNightDoses = true
+            } label: {
+                Label(doseLog == nil && !hasDose1Skipped ? "Add Doses for This Night" : "Edit / Switch Doses", systemImage: "arrow.left.arrow.right")
+                    .font(.subheadline.weight(.medium))
+                    .frame(maxWidth: .infinity, minHeight: 40)
             }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("history-day-edit-doses")
 
             if doseLog != nil {
                 DoseIntervalsCard(doseEvents: doseEvents)
@@ -226,14 +281,14 @@ struct SelectedDayView: View {
                                 .frame(width: 10, height: 10)
                             Text(EventDisplayName.displayName(for: event.eventType))
                                 .font(.subheadline)
-                                .foregroundColor(.primary)
+                                .foregroundStyle(.primary)
                             Spacer()
                             Text(event.timestamp.formatted(date: .omitted, time: .shortened))
                                 .font(.caption)
-                                .foregroundColor(.secondary)
+                                .foregroundStyle(.secondary)
                             Image(systemName: "pencil")
                                 .font(.caption2)
-                                .foregroundColor(.blue)
+                                .foregroundStyle(.blue)
                         }
                     }
                     .buttonStyle(.plain)
@@ -254,7 +309,7 @@ struct SelectedDayView: View {
             } else {
                 Text("No events logged")
                     .font(.subheadline)
-                    .foregroundColor(.secondary)
+                    .foregroundStyle(.secondary)
             }
 
             if !napIntervals.isEmpty {
@@ -264,13 +319,13 @@ struct SelectedDayView: View {
                 ForEach(napIntervals) { nap in
                     HStack(spacing: 10) {
                         Image(systemName: "bed.double.fill")
-                            .foregroundColor(.green)
+                            .foregroundStyle(.green)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(napLabel(for: nap))
                                 .font(.subheadline)
                             Text(napDetail(for: nap))
                                 .font(.caption)
-                                .foregroundColor(.secondary)
+                                .foregroundStyle(.secondary)
                         }
                         Spacer()
                     }
@@ -285,41 +340,17 @@ struct SelectedDayView: View {
         )
         .onChange(of: date) { _ in loadData() }
         .onChange(of: refreshTrigger) { _ in loadData() }
+        .onReceive(sessionRepo.sessionDidChange) { _ in loadData() }
         .onAppear { loadData() }
-        .sheet(isPresented: $resolvingDose2) {
-            if let dose = doseLog,
-               let identity = doseEvents.first(where: { $0.eventType == "dose1" })?.sessionId {
-                ExpiredDose2ResolutionSheet(
-                    dose1Time: dose.dose1Time,
-                    referenceTime: resolutionReferenceTime,
-                    isAlreadyMarkedMissed: dose.skipped,
-                    repository: sessionRepo,
-                    recordOccurrence: { occurrence, reason, notes, acknowledgement, wakeMethod in
-                        do {
-                            let warning = try sessionRepo.workWakeSchedule().warning(sessionId: identity, sessionDate: sessionDateString, dose1: dose.dose1Time, now: occurrence, doseTargetMinutes: sessionRepo.confirmedDoseTargetMinutes(in: doseEvents), retrospective: true)
-                            if let warning, warning != acknowledgement { return .needsConfirm(.workWake(warning)) }
-                        } catch {
-                            return .retryRequired(message: "Your work schedule could not be read. Review it in Weekly Schedule and retry.")
-                        }
-                        let result = sessionRepo.recordHistoricalDose2Occurrence(
-                            sessionId: identity, sessionDate: sessionDateString,
-                            occurrenceTime: occurrence, confirmed: true, reason: reason, notes: notes,
-                            workWarning: acknowledgement, wakeMethod: wakeMethod
-                        )
-                        if result.isCommitted { return .success(message: "Historical Dose 2 record saved") }
-                        return .retryRequired(message: result.failure?.detail ?? "The record could not be saved. Reload and retry.")
-                    },
-                    markMissed: { _, _ in .blocked(reason: "This flow records an occurrence already taken. Use Add / Correct Records in History to mark Dose 2 skipped or edit outcomes.") },
-                    onCommitted: { _ in loadData() },
-                    allowsMarkMissed: false
-                )
+        .sheet(isPresented: $editingNightDoses) {
+            NightDosesEditorSheet(
+                sessionDate: sessionDateString,
+                surface: "history_editor",
+                source: "history_user_review"
+            ) { _ in
+                loadData()
             }
-        }
-        .sheet(isPresented: $editingDose1) {
-            HistoryRecordsEditor(sessionDate: sessionDateString, initialDoseType: "dose1", onCommitted: { loadData() })
-        }
-        .sheet(isPresented: $editingDose2) {
-            HistoryRecordsEditor(sessionDate: sessionDateString, initialDoseType: "dose2", onCommitted: { loadData() })
+            .nightModePresentation()
         }
         .sheet(item: $editingEvent) { event in
             HistoryRecordsEditor(sessionDate: sessionDateString, initialSleepID: event.id, onCommitted: { loadData() })
@@ -341,14 +372,6 @@ struct SelectedDayView: View {
                 Text("Delete \"\(EventDisplayName.displayName(for: event.eventType))\" at \(event.timestamp.formatted(date: .omitted, time: .shortened))?")
             }
         }
-        .alert("Dose time not saved", isPresented: Binding<Bool>(
-            get: { medicationSaveError != nil },
-            set: { if !$0 { medicationSaveError = nil } }
-        )) {
-            Button("OK", role: .cancel) { medicationSaveError = nil }
-        } message: {
-            Text(medicationSaveError ?? "Retry and confirm the edited time appears before relying on it.")
-        }
     }
 
     private var dateTitle: String {
@@ -361,35 +384,6 @@ struct SelectedDayView: View {
         doseLog = sessionRepo.fetchDoseLog(forSession: sessionDate)
         doseEvents = sessionRepo.fetchDoseEvents(forSessionDate: sessionDate)
         loadHealthCrossCheck(for: sessionDate)
-    }
-
-    private func saveDose1Time(_ newTime: Date) {
-        let result = sessionRepo.updateDose1Time(
-            newTime: newTime,
-            sessionDate: sessionDateString
-        )
-        if result.isCommitted {
-            loadData()
-        } else {
-            medicationSaveError = result.failure?.userMessage
-        }
-    }
-
-    private func saveDose2Time(_ newTime: Date) {
-        let result = sessionRepo.updateDose2Time(
-            newTime: newTime,
-            sessionDate: sessionDateString
-        )
-        if result.isCommitted {
-            loadData()
-        } else {
-            medicationSaveError = result.failure?.userMessage
-        }
-    }
-
-    private func saveEventTime(event: StoredSleepEvent, newTime: Date) {
-        sessionRepo.updateEventTime(eventId: event.id, newTime: newTime)
-        loadData()
     }
 
     private func loadHealthCrossCheck(for sessionDate: String) {
