@@ -198,6 +198,7 @@
 		MCI008 /* MorningDoseEstimateField.swift in Sources */ = {isa = PBXBuildFile; fileRef = MCI108 /* MorningDoseEstimateField.swift */; };
 		MCI009 /* MorningDoseAuditCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = MCI109 /* MorningDoseAuditCard.swift */; };
 		MCSW01 /* DoseOrderCorrectionSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = MCSW11 /* DoseOrderCorrectionSheet.swift */; };
+		NDE001 /* NightDosesEditorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = NDE011 /* NightDosesEditorSheet.swift */; };
 		MCI007 /* MorningCheckInClinicalSections.swift in Sources */ = {isa = PBXBuildFile; fileRef = MCI107 /* MorningCheckInClinicalSections.swift */; };
 		NRV002 /* NightReviewHealthData.swift in Sources */ = {isa = PBXBuildFile; fileRef = NRV001 /* NightReviewHealthData.swift */; };
 		NRV004 /* NightReviewExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = NRV003 /* NightReviewExport.swift */; };
@@ -501,6 +502,7 @@
 		MCI108 /* MorningDoseEstimateField.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MorningDoseEstimateField.swift; sourceTree = "<group>"; };
 		MCI109 /* MorningDoseAuditCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MorningDoseAuditCard.swift; sourceTree = "<group>"; };
 		MCSW11 /* DoseOrderCorrectionSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DoseOrderCorrectionSheet.swift; sourceTree = "<group>"; };
+		NDE011 /* NightDosesEditorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NightDosesEditorSheet.swift; sourceTree = "<group>"; };
 		MCI107 /* MorningCheckInClinicalSections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MorningCheckInClinicalSections.swift; sourceTree = "<group>"; };
 		NRV001 /* NightReviewHealthData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NightReviewHealthData.swift; sourceTree = "<group>"; };
 		NRV003 /* NightReviewExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NightReviewExport.swift; sourceTree = "<group>"; };
@@ -931,6 +933,7 @@
 				MCI108 /* MorningDoseEstimateField.swift */,
 				MCI109 /* MorningDoseAuditCard.swift */,
 				MCSW11 /* DoseOrderCorrectionSheet.swift */,
+				NDE011 /* NightDosesEditorSheet.swift */,
 				MCI107 /* MorningCheckInClinicalSections.swift */,
 				B3941DD4936B4FD0BD5A8837 /* MorningCheckInView.swift */,
 				BE3796A887B24D9FBBD40758 /* PreSleepLogView.swift */,
@@ -1357,6 +1360,7 @@
 				MCI008 /* MorningDoseEstimateField.swift in Sources */,
 				MCI009 /* MorningDoseAuditCard.swift in Sources */,
 				MCSW01 /* DoseOrderCorrectionSheet.swift in Sources */,
+				NDE001 /* NightDosesEditorSheet.swift in Sources */,
 				MCI007 /* MorningCheckInClinicalSections.swift in Sources */,
 				F94248D37BBE47A5A2E90C9B /* PreSleepLogView.swift in Sources */,
 				PSL001 /* PreSleepLogComponents.swift in Sources */,
@@ -1499,7 +1503,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = DoseTap/DoseTap.Cloud.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 115;
+				CURRENT_PROJECT_VERSION = 116;
 				DEVELOPMENT_ASSET_PATHS = "\"DoseTap/Preview Content\"";
 				DEVELOPMENT_TEAM = PJ487S8PS6;
 				ENABLE_PREVIEWS = YES;
@@ -1543,7 +1547,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = DoseTap/DoseTap.Cloud.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 115;
+				CURRENT_PROJECT_VERSION = 116;
 				DEVELOPMENT_ASSET_PATHS = "\"DoseTap/Preview Content\"";
 				DEVELOPMENT_TEAM = PJ487S8PS6;
 				ENABLE_PREVIEWS = YES;
@@ -1819,7 +1823,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = DoseTap/DoseTap.Local.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 115;
+				CURRENT_PROJECT_VERSION = 116;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_ASSET_PATHS = "\"DoseTap/Preview Content\"";
 				DEVELOPMENT_TEAM = PJ487S8PS6;
@@ -1868,7 +1872,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = DoseTap/DoseTap.Local.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 115;
+				CURRENT_PROJECT_VERSION = 116;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_ASSET_PATHS = "\"DoseTap/Preview Content\"";
 				DEVELOPMENT_TEAM = PJ487S8PS6;
