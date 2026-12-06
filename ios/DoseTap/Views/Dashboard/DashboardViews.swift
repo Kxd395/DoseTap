@@ -63,6 +63,42 @@ struct DashboardTabView: View {
                         DashboardPagePicker(selection: selectedPage).labelStyle(.titleOnly)
                     }
                 }.padding(.horizontal) }
+                if !dynamicTypeSize.isAccessibilitySize {
+                    if !DashboardPage.primary.contains(page) {
+                        HStack(spacing: 8) {
+                            Button {
+                                page = .explore
+                            } label: {
+                                Label("Explore", systemImage: "chevron.left")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .accessibilityIdentifier("dashboard-back-explore")
+                            Text("·")
+                                .foregroundStyle(.secondary)
+                            Text(page.title)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                            Spacer()
+                            Button("Overview") {
+                                page = .overview
+                            }
+                            .font(.caption.weight(.semibold))
+                            .accessibilityIdentifier("dashboard-back-overview")
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 6)
+                        .background(Color(.secondarySystemGroupedBackground))
+                    } else {
+                        Picker("Section", selection: selectedPage) {
+                            ForEach(DashboardPage.primary) { primaryPage in
+                                Text(primaryPage.navigationTitle).tag(primaryPage)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .padding(.horizontal, 16)
+                        .accessibilityIdentifier("dashboard-section-segmented")
+                    }
+                }
                 if page != .overview, let error = model.errorMessage {
                     Label(error, systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(.orange).padding(.horizontal)
@@ -194,17 +230,19 @@ struct DashboardTabView: View {
         case .trends: trendsContent
         case .explore:
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    Text("Explore your records").font(.title2.bold())
-                    ForEach(DashboardPage.detailPages) { destination in
-                        Button { selectedPage.wrappedValue = destination } label: {
-                            HStack {
-                                Text(destination.title).multilineTextAlignment(.leading)
-                                Spacer(); Image(systemName: "chevron.right")
-                            }.padding().frame(maxWidth: .infinity, minHeight: 44)
-                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-                        }.accessibilityIdentifier(destination.accessibilityID)
-                    }
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    exploreSection(
+                        title: "Sleep & Dosing",
+                        pages: [.timing, .dosePatterns, .sleepNaps, .coverage]
+                    )
+                    exploreSection(
+                        title: "Context & Daytime",
+                        pages: [.context, .work, .daytime]
+                    )
+                    exploreSection(
+                        title: "Clinical & Full Measures",
+                        pages: [.physician, .additional, .intervals, .opportunity, .medications]
+                    )
                 }.padding()
             }.accessibilityIdentifier("dashboard-explore-list")
         case .timing, .intervals, .opportunity, .medications, .coverage:
@@ -228,6 +266,82 @@ struct DashboardTabView: View {
         }.font(.caption).foregroundStyle(.secondary)
     }
 
+    private func exploreSection(title: String, pages: [DashboardPage]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .textCase(.uppercase)
+                .padding(.horizontal, 4)
+            VStack(spacing: 8) {
+                ForEach(pages) { destination in
+                    Button { selectedPage.wrappedValue = destination } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: exploreIcon(for: destination))
+                                .font(.body)
+                                .foregroundStyle(palette.timing)
+                                .frame(width: 24)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(destination.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .multilineTextAlignment(.leading)
+                                Text(exploreSubtitle(for: destination))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            Spacer(minLength: 8)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier(destination.accessibilityID)
+                }
+            }
+        }
+    }
+
+    private func exploreIcon(for destination: DashboardPage) -> String {
+        switch destination {
+        case .timing: return "play.circle"
+        case .dosePatterns: return "chart.dots.scatter"
+        case .sleepNaps: return "powersleep"
+        case .coverage: return "checkmark.shield"
+        case .context: return "sun.horizon"
+        case .work: return "briefcase"
+        case .daytime: return "sun.max"
+        case .physician: return "stethoscope"
+        case .additional: return "list.bullet.clipboard"
+        case .intervals: return "timer"
+        case .opportunity: return "bed.double"
+        case .medications: return "pills"
+        default: return "chart.bar"
+        }
+    }
+
+    private func exploreSubtitle(for destination: DashboardPage) -> String {
+        switch destination {
+        case .timing: return "Inspect individual nights and exact event timelines"
+        case .dosePatterns: return "Compare Dose 1–2 spacing against Apple Health sleep"
+        case .sleepNaps: return "Review daytime naps alongside overnight sleep"
+        case .coverage: return "Inspect bounded Apple Health sleep evidence"
+        case .context: return "Morning check-in outcomes and night types"
+        case .work: return "Work shift blocks vs. sleep timing"
+        case .daytime: return "Daytime sleepiness and energy logs"
+        case .physician: return "Prepare and export a clinical visit report"
+        case .additional: return "Full recorded metrics, period deltas & raw answers"
+        case .intervals: return "Focused interval breakdown across nights"
+        case .opportunity: return "Time in bed and sleep opportunity windows"
+        case .medications: return "Medication records and dose logging history"
+        default: return ""
+        }
+    }
+
     private var overviewContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -235,9 +349,12 @@ struct DashboardTabView: View {
                     Label(error, systemImage: "exclamationmark.triangle")
                         .font(.callout).foregroundStyle(.orange)
                 }
+                DashboardHeroKPIGrid(model: model, core: core)
+                DashboardAppleHealthCard(model: model)
+                DashboardWHOOPReadyCard(model: model)
                 DashboardIntervalExplorer(model: model, snapshots: model.replayDisplaySnapshots, focusedTiming: true)
-                homeLink("Review records", detail: "Nights, sources and saved entries", icon: "list.bullet.rectangle", page: .data)
-                homeLink("Explore patterns", detail: "Sleep, timing and detailed comparisons", icon: "chart.xyaxis.line", page: .explore)
+                homeLink("Review records", detail: "Nights, Apple Health matches & saved entries", icon: "list.bullet.rectangle", page: .data)
+                homeLink("Explore patterns", detail: "Session replay, naps, work blocks & full measures", icon: "chart.xyaxis.line", page: .explore)
                 homeLink("Prepare a visit", detail: "Review and share a physician report", icon: "doc.text", page: .physician)
                 reportingDetails
                 if let updated = model.lastRefresh {
@@ -267,12 +384,23 @@ struct DashboardTabView: View {
     private var trendsContent: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
-                Picker("Sleep source", selection: $model.sleepSource) {
-                    ForEach(DashboardSleepSource.allCases) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.menu)
-                reportingDetails
+                if !model.whoopNights.isEmpty || WHOOPService.shared.isConnected {
+                    HStack {
+                        Text("Sleep source")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("Sleep source", selection: $model.sleepSource) {
+                            ForEach(DashboardSleepSource.allCases) { Text($0.rawValue).tag($0) }
+                        }.pickerStyle(.segmented)
+                        .frame(maxWidth: 230)
+                    }
+                }
+                DashboardAppleHealthSleepTrendCard(model: model)
+                DashboardAppleHealthBiometricsTrendCard(model: model)
                 DashboardTrendChartsCard(model: model)
                 DashboardWakeComparisonCard(model: model)
+                reportingDetails
             }.padding().padding(.bottom, 24)
         }.accessibilityIdentifier("dashboard-trends")
     }

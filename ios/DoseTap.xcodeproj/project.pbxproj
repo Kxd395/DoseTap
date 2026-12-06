@@ -150,6 +150,7 @@
 		CLUST116 /* DashboardAnalyticsCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = CLUST117 /* DashboardAnalyticsCatalog.swift */; };
 		CLUST118 /* DashboardAnalyticsMorning.swift in Sources */ = {isa = PBXBuildFile; fileRef = CLUST119 /* DashboardAnalyticsMorning.swift */; };
 		CLUST120 /* DashboardOverviewCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = CLUST121 /* DashboardOverviewCards.swift */; };
+		AHOV0001 /* DashboardAppleHealthOverview.swift in Sources */ = {isa = PBXBuildFile; fileRef = AHOV0002 /* DashboardAppleHealthOverview.swift */; };
 		CLUST122 /* DashboardTrendCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = CLUST123 /* DashboardTrendCards.swift */; };
 		CLUST124 /* DashboardInsightCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = CLUST125 /* DashboardInsightCards.swift */; };
 		D2AFCB94D52D4B168AC1CAD6 /* EventLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD0E5B5C6E684F7796F9B9FC /* EventLogger.swift */; };
@@ -455,6 +456,7 @@
 		CLUST117 /* DashboardAnalyticsCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardAnalyticsCatalog.swift; sourceTree = "<group>"; };
 		CLUST119 /* DashboardAnalyticsMorning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardAnalyticsMorning.swift; sourceTree = "<group>"; };
 		CLUST121 /* DashboardOverviewCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardOverviewCards.swift; sourceTree = "<group>"; };
+		AHOV0002 /* DashboardAppleHealthOverview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardAppleHealthOverview.swift; sourceTree = "<group>"; };
 		CLUST123 /* DashboardTrendCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardTrendCards.swift; sourceTree = "<group>"; };
 		CLUST125 /* DashboardInsightCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardInsightCards.swift; sourceTree = "<group>"; };
 		D049AFCF96FC4AFF9120309E /* Secrets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Secrets.swift; sourceTree = "<group>"; };
@@ -799,6 +801,7 @@
 				CLUST119 /* DashboardAnalyticsMorning.swift */,
 				CLUST117 /* DashboardAnalyticsCatalog.swift */,
 				CLUST121 /* DashboardOverviewCards.swift */,
+				AHOV0002 /* DashboardAppleHealthOverview.swift */,
 				CLUST123 /* DashboardTrendCards.swift */,
 				CLUST125 /* DashboardInsightCards.swift */,
 			);
@@ -1450,6 +1453,7 @@
 				CLUST116 /* DashboardAnalyticsCatalog.swift in Sources */,
 				CLUST118 /* DashboardAnalyticsMorning.swift in Sources */,
 				CLUST120 /* DashboardOverviewCards.swift in Sources */,
+				AHOV0001 /* DashboardAppleHealthOverview.swift in Sources */,
 				CLUST122 /* DashboardTrendCards.swift in Sources */,
 				CLUST124 /* DashboardInsightCards.swift in Sources */,
 				CLUST103 /* TimelineReviewViews.swift in Sources */,
@@ -1503,7 +1507,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = DoseTap/DoseTap.Cloud.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 116;
+				CURRENT_PROJECT_VERSION = 117;
 				DEVELOPMENT_ASSET_PATHS = "\"DoseTap/Preview Content\"";
 				DEVELOPMENT_TEAM = PJ487S8PS6;
 				ENABLE_PREVIEWS = YES;
@@ -1547,7 +1551,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = DoseTap/DoseTap.Cloud.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 116;
+				CURRENT_PROJECT_VERSION = 117;
 				DEVELOPMENT_ASSET_PATHS = "\"DoseTap/Preview Content\"";
 				DEVELOPMENT_TEAM = PJ487S8PS6;
 				ENABLE_PREVIEWS = YES;
@@ -1823,7 +1827,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = DoseTap/DoseTap.Local.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 116;
+				CURRENT_PROJECT_VERSION = 117;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_ASSET_PATHS = "\"DoseTap/Preview Content\"";
 				DEVELOPMENT_TEAM = PJ487S8PS6;
@@ -1872,7 +1876,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = DoseTap/DoseTap.Local.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 116;
+				CURRENT_PROJECT_VERSION = 117;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_ASSET_PATHS = "\"DoseTap/Preview Content\"";
 				DEVELOPMENT_TEAM = PJ487S8PS6;

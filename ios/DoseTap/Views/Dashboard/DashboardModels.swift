@@ -197,6 +197,22 @@ extension DashboardAnalyticsModel {
                 let key = sessionKey(for: date, timeZone: reportingTimeZone)
                 var health = HealthKitService.SleepNightSummary(date: date, bedTime: nil, sleepOnset: date.addingTimeInterval(600),
                     firstWake: nil, finalWake: date.addingTimeInterval(Double(390 + offset * 10) * 60 + 1200), ttfwMinutes: 180, totalSleepMinutes: Double(390 + offset * 10), wakeCount: 2, source: "UI test")
+                health.coreSleepMinutes = Double(220 + offset * 6)
+                health.deepSleepMinutes = Double(80 + offset * 2)
+                health.remSleepMinutes = Double(90 + offset * 2)
+                health.awakeMinutes = 18
+                health.sleepEfficiency = 95.5
+                health.biometrics = .init(
+                    averageHeartRate: 58,
+                    respiratoryRate: 15.2,
+                    hrvMs: 46 + Double(offset),
+                    restingHeartRate: 54,
+                    minHeartRate: 49,
+                    oxygenSaturationPercent: 97,
+                    minOxygenSaturationPercent: 94,
+                    sleepingWristTemperatureCelsius: 36.4,
+                    breathingDisturbances: 2.1
+                )
                 health.recordedIntervals = [.init(start: date.addingTimeInterval(600), end: date.addingTimeInterval(12_000), asleep: true),
                     .init(start: date.addingTimeInterval(12_000), end: date.addingTimeInterval(12_600), asleep: false),
                     .init(start: date.addingTimeInterval(12_600), end: date.addingTimeInterval(Double(390 + offset * 10) * 60 + 1200), asleep: true)]

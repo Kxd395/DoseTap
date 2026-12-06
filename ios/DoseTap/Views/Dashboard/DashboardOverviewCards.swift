@@ -208,7 +208,7 @@ struct DashboardWHOOPCard: View {
             Divider()
 
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: dynamicTypeSize.isAccessibilitySize ? 1 : 2), spacing: 10) {
-                biometricTile(icon: "waveform.path.ecg", title: "HRV", value: model.averageWhoopHRV.map { String(format: "%.0f ms", $0) } ?? "No data", color: palette.sleep)
+                biometricTile(icon: "waveform.path.ecg", title: "HRV (RMSSD)", value: model.averageWhoopHRV.map { String(format: "%.0f ms", $0) } ?? "No data", color: palette.sleep)
                 biometricTile(icon: "heart.fill", title: "Resting HR", value: model.averageWhoopRestingHR.map { String(format: "%.0f bpm", $0) } ?? "No data", color: palette.sleep)
                 biometricTile(icon: "moon.fill", title: "Sleep Efficiency", value: model.averageWhoopSleepEfficiency.map { String(format: "%.0f%%", $0) } ?? "No data", color: palette.sleep)
                 biometricTile(icon: "lungs.fill", title: "Respiratory Rate", value: model.averageWhoopRespiratoryRate.map { String(format: "%.1f brpm", $0) } ?? "No data", color: palette.sleep)

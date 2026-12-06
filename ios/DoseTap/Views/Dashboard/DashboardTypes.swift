@@ -97,6 +97,20 @@ struct DashboardNightAggregate: Identifiable {
 
     var ttfwMinutes: Double? { healthSummary?.ttfwMinutes }
     var wakeCount: Int? { healthSummary?.wakeCount }
+    var appleHealthCoreMinutes: Double? { healthSummary?.coreSleepMinutes }
+    var appleHealthDeepMinutes: Double? { healthSummary?.deepSleepMinutes }
+    var appleHealthREMMinutes: Double? { healthSummary?.remSleepMinutes }
+    var appleHealthAwakeMinutes: Double? { healthSummary?.awakeMinutes }
+    var appleHealthSleepEfficiency: Double? { healthSummary?.sleepEfficiency }
+    var appleHealthAverageHR: Double? { healthSummary?.biometrics?.averageHeartRate }
+    var appleHealthMinHR: Double? { healthSummary?.biometrics?.minHeartRate }
+    var appleHealthRestingHR: Double? { healthSummary?.biometrics?.restingHeartRate }
+    var appleHealthHRVSDNN: Double? { healthSummary?.biometrics?.hrvSDNNMs }
+    var appleHealthRespiratoryRate: Double? { healthSummary?.biometrics?.respiratoryRate }
+    var appleHealthSpO2: Double? { healthSummary?.biometrics?.oxygenSaturationPercent }
+    var appleHealthMinSpO2: Double? { healthSummary?.biometrics?.minOxygenSaturationPercent }
+    var appleHealthWristTempCelsius: Double? { healthSummary?.biometrics?.sleepingWristTemperatureCelsius }
+    var appleHealthBreathingDisturbances: Double? { healthSummary?.biometrics?.breathingDisturbances }
     var whoopRecoveryScore: Double? { whoopSummary?.recoveryScore }
     var whoopHRV: Double? { whoopSummary?.hrvMs }
     var whoopSleepEfficiency: Double? { whoopSummary?.sleepEfficiency }
