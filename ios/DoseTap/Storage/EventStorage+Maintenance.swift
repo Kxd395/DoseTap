@@ -639,6 +639,7 @@ extension EventStorage {
             let doseEvents = fetchDoseEvents(sessionId: nil, sessionDate: sessionDate)
             let dose1 = doseEvents.first { isDose1EventType($0.eventType) }
             let dose2 = doseEvents.first { isDose2EventType($0.eventType) }
+            let dose1Skipped = doseEvents.contains { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1Skipped }
             let dose2Skipped = doseEvents.contains { isDose2SkippedEventType($0.eventType) }
             let snoozeCount = doseEvents.filter { CanonicalDoseEventType(canonicalizing: $0.eventType) == .snooze }.count
             let sleepEvents = fetchSleepEvents(forSession: sessionDate)
@@ -648,7 +649,10 @@ extension EventStorage {
                 sessionDate: sessionDate,
                 dose1Time: dose1?.timestamp,
                 dose2Time: dose2?.timestamp,
+                dose1Skipped: dose1Skipped,
                 dose2Skipped: dose2Skipped,
+                dose1UnknownTime: dose1?.hasUnknownOccurrenceTime ?? false,
+                dose2UnknownTime: dose2?.hasUnknownOccurrenceTime ?? false,
                 snoozeCount: snoozeCount,
                 sleepEvents: sleepEvents,
                 eventCount: eventCount

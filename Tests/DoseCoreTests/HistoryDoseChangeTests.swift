@@ -59,4 +59,53 @@ final class HistoryDoseChangeTests: XCTestCase {
         XCTAssertNil(change("dose1", 900, replacing: "dose1", remove: true).validationError(existing: [row("dose1", 900)], now: now))
         XCTAssertNotNil(change("dose1", 0, replacing: "dose1", remove: true).validationError(existing: [row("dose1", 0), row("snooze", 180)], now: now))
     }
+
+    func testDose1SkippedValidationInHistoryDoseChange() {
+        XCTAssertNil(change("dose1_skipped", 0).validationError(existing: [], now: now))
+        XCTAssertNotNil(change("dose1_skipped", 0).validationError(existing: [row("dose1", 0)], now: now))
+        XCTAssertNil(change("dose1_skipped", 0, replacing: "dose1").validationError(existing: [row("dose1", 0)], now: now))
+        XCTAssertNotNil(change("dose1_skipped", 0, replacing: "dose1").validationError(existing: [row("dose1", 0), row("dose2", 180)], now: now))
+    }
+
+    func testNightDoseEditPlanValidationAndBoundaries() {
+        let bounds = first.addingTimeInterval(-2 * 3600)...now
+        let inWindow = NightDoseEditPlan(
+            dose1: .taken(at: first, approximate: false, amountMg: 4500),
+            dose2: .taken(at: first.addingTimeInterval(180 * 60), approximate: false, amountMg: 4500),
+            reason: "Swapped Dose 1 & Dose 2"
+        )
+        XCTAssertNil(inWindow.validationError(existing: [], bounds: bounds, now: now))
+        XCTAssertFalse(inWindow.needsOutsideWindowConfirmation)
+
+        let reversed = NightDoseEditPlan(
+            dose1: .taken(at: first.addingTimeInterval(180 * 60), approximate: false, amountMg: nil),
+            dose2: .taken(at: first, approximate: false, amountMg: nil),
+            reason: "Wrong order"
+        )
+        XCTAssertNotNil(reversed.validationError(existing: [], bounds: bounds, now: now))
+
+        let outside = NightDoseEditPlan(
+            dose1: .taken(at: first, approximate: true, amountMg: nil),
+            dose2: .taken(at: first.addingTimeInterval(300 * 60), approximate: false, amountMg: nil),
+            reason: "Late night",
+            outsideWindowConfirmed: false
+        )
+        XCTAssertTrue(outside.needsOutsideWindowConfirmation)
+        XCTAssertNotNil(outside.validationError(existing: [], bounds: bounds, now: now))
+
+        let outsideConfirmed = NightDoseEditPlan(
+            dose1: .taken(at: first, approximate: true, amountMg: nil),
+            dose2: .taken(at: first.addingTimeInterval(300 * 60), approximate: false, amountMg: nil),
+            reason: "Late night",
+            outsideWindowConfirmed: true
+        )
+        XCTAssertNil(outsideConfirmed.validationError(existing: [], bounds: bounds, now: now))
+
+        let noMedWithDose2 = NightDoseEditPlan(
+            dose1: .skipped,
+            dose2: .skipped,
+            reason: "No med"
+        )
+        XCTAssertNotNil(noMedWithDose2.validationError(existing: [], bounds: bounds, now: now))
+    }
 }

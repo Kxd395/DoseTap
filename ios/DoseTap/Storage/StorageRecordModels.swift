@@ -407,25 +407,42 @@ public struct SessionSummary: Identifiable {
     public let sessionDate: String
     public let dose1Time: Date?
     public let dose2Time: Date?
+    public let dose1Skipped: Bool
     public let dose2Skipped: Bool
+    public let dose1UnknownTime: Bool
+    public let dose2UnknownTime: Bool
     public let snoozeCount: Int
     public let intervalMinutes: Int?
     public let sleepEvents: [StoredSleepEvent]
     public let eventCount: Int
     
-    public var skipped: Bool { dose2Skipped }
+    public var skipped: Bool { dose2Skipped || dose1Skipped }
     
-    public init(sessionDate: String, dose1Time: Date? = nil, dose2Time: Date? = nil, dose2Skipped: Bool = false, snoozeCount: Int = 0, sleepEvents: [StoredSleepEvent] = [], eventCount: Int? = nil) {
+    public init(
+        sessionDate: String,
+        dose1Time: Date? = nil,
+        dose2Time: Date? = nil,
+        dose1Skipped: Bool = false,
+        dose2Skipped: Bool = false,
+        dose1UnknownTime: Bool = false,
+        dose2UnknownTime: Bool = false,
+        snoozeCount: Int = 0,
+        sleepEvents: [StoredSleepEvent] = [],
+        eventCount: Int? = nil
+    ) {
         self.id = sessionDate
         self.sessionDate = sessionDate
         self.dose1Time = dose1Time
         self.dose2Time = dose2Time
+        self.dose1Skipped = dose1Skipped
         self.dose2Skipped = dose2Skipped
+        self.dose1UnknownTime = dose1UnknownTime
+        self.dose2UnknownTime = dose2UnknownTime
         self.snoozeCount = snoozeCount
         self.sleepEvents = sleepEvents
         self.eventCount = eventCount ?? sleepEvents.count
         
-        if let dose1Time, let dose2Time {
+        if let dose1Time, let dose2Time, !dose1UnknownTime, !dose2UnknownTime {
             self.intervalMinutes = TimeIntervalMath.minutesBetween(start: dose1Time, end: dose2Time)
         } else {
             self.intervalMinutes = nil
