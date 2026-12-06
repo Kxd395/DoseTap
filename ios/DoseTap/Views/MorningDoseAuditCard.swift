@@ -4,7 +4,7 @@
 //
 //  Top-pinned morning wake-up dose audit card (DOSETAP-103).
 //  Shows a compact summary on complete normal nights and expands with explicit
-//  missing-dose choices when Dose 1 or Dose 2 was not logged.
+//  missing-dose choices, direct Dose 1 → Dose 2 switching, and full night editing.
 //
 
 import SwiftUI
@@ -12,9 +12,24 @@ import DoseCore
 
 struct MorningDoseAuditCard: View {
     @ObservedObject var viewModel: MorningCheckInViewModel
+    @State private var showNightDosesEditor = false
+
+    private var canEditDoses: Bool {
+        !viewModel.isHistory && !viewModel.hasCommittedDoseReconciliation
+    }
 
     var body: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 14) {
+            if let message = viewModel.doseOrderFeedback {
+                Label(message, systemImage: "checkmark.circle.fill")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.green)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.green.opacity(0.12)))
+                    .accessibilityIdentifier("morning-dose-order-feedback")
+            }
+
             if !viewModel.needsMorningDoseAudit {
                 compactSummaryBanner
             } else {
@@ -27,33 +42,56 @@ struct MorningDoseAuditCard: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("morning-dose-audit-card")
+        .sheet(isPresented: $showNightDosesEditor) {
+            NightDosesEditorSheet(
+                sessionDate: viewModel.sessionDate,
+                surface: "morning_check_in",
+                source: "morning_reconciliation"
+            ) { message in
+                viewModel.reloadAfterDoseEditorSave(feedback: message)
+            }
+            .nightModePresentation()
+        }
     }
 
     private var compactSummaryBanner: some View {
         HStack(spacing: 10) {
             Image(systemName: "checkmark.seal.fill")
-                .foregroundColor(.green)
+                .foregroundStyle(.green)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Last Night's Doses")
                     .font(.subheadline.weight(.semibold))
                 Text(compactSummaryDetail)
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("morning-dose2-in-window")
             }
             Spacer()
+            if canEditDoses {
+                Button("Edit") { showNightDosesEditor = true }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("morning-edit-doses")
+            }
         }
         .padding()
         .background(RoundedRectangle(cornerRadius: 14).fill(Color(.secondarySystemGroupedBackground)))
-        .accessibilityIdentifier("morning-dose2-in-window")
     }
 
     private var compactSummaryDetail: String {
         if viewModel.loggedDose1Skipped {
             return "No medication tonight (explicitly recorded)"
         }
-        let d1 = viewModel.loggedDose1Time.map { AppFormatters.shortTime.string(from: $0) } ?? "—"
+        let d1: String
+        if viewModel.loggedDose1UnknownTime {
+            d1 = "Time unknown"
+        } else {
+            d1 = viewModel.loggedDose1Time.map { AppFormatters.shortTime.string(from: $0) } ?? "—"
+        }
         let d2: String
-        if let second = viewModel.loggedDose2Time {
+        if viewModel.loggedDose2UnknownTime {
+            d2 = "Time unknown"
+        } else if let second = viewModel.loggedDose2Time {
             d2 = AppFormatters.shortTime.string(from: second)
         } else if viewModel.loggedDose2Skipped {
             d2 = "Skipped"
@@ -69,17 +107,24 @@ struct MorningDoseAuditCard: View {
     private var auditHeader: some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.circle.fill")
-                .foregroundColor(.orange)
+                .foregroundStyle(.orange)
             Text("Last Night's Doses")
                 .font(.headline)
             Spacer()
+            if canEditDoses && (viewModel.loggedDose1Time != nil || viewModel.loggedDose2Time != nil || viewModel.loggedDose1Skipped || viewModel.loggedDose2Skipped) {
+                Button("Edit doses") { showNightDosesEditor = true }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("morning-edit-doses")
+            }
             if viewModel.hasUntouchedMissingDose {
                 Text("Needs review")
                     .font(.caption.weight(.semibold))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(Capsule().fill(Color.orange.opacity(0.18)))
-                    .foregroundColor(.orange)
+                    .foregroundStyle(.orange)
             }
         }
     }
@@ -96,15 +141,36 @@ struct MorningDoseAuditCard: View {
                                 ? "Estimated time: \(AppFormatters.shortTime.string(from: loggedDose1Time))."
                                 : "Taken at \(AppFormatters.shortTime.string(from: loggedDose1Time)).")
                     )
+
+                    if canEditDoses, let review = viewModel.doseOrderReview, review.firstDoseToMove != nil {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Missed logging Dose 1 and tapped Dose 2 by mistake?")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 10) {
+                                DoseOrderCorrectionButton(
+                                    review: review,
+                                    surface: "morning_check_in",
+                                    source: "morning_reconciliation",
+                                    style: .prominent
+                                ) { message in
+                                    viewModel.reloadAfterDoseEditorSave(feedback: message)
+                                }
+                                Button("Edit times") { showNightDosesEditor = true }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                            }
+                        }
+                    }
                 } else if viewModel.loggedDose1Skipped {
                     MorningCheckInDoseStatusRow(
                         title: "No medication tonight — already recorded",
-                        detail: "Zero medication recorded for this treatment night. Use History for corrections."
+                        detail: "Zero medication recorded for this treatment night. Tap Edit doses above if you need to change this."
                     )
                 } else {
                     Text("Dose 1 wasn't logged last night. What happened?")
                         .font(.subheadline)
-                        .foregroundColor(.secondary)
+                        .foregroundStyle(.secondary)
 
                     Picker("Dose 1 outcome", selection: $viewModel.dose1Reconciliation) {
                         ForEach(Dose1ReconciliationChoice.allCases) { choice in
@@ -124,7 +190,9 @@ struct MorningDoseAuditCard: View {
                         MorningDoseEstimateField(
                             dose: 1,
                             estimate: $viewModel.reconcileDose1Time,
-                            allowedRange: viewModel.treatmentNightEstimateRange
+                            allowedRange: viewModel.treatmentNightEstimateRange,
+                            clock: SessionRepository.shared.clock,
+                            isDraftingEstimate: $viewModel.hasUnconfirmedDose1Draft
                         )
                         amountEditor(
                             label: "Dose 1 amount",
@@ -174,13 +242,13 @@ struct MorningDoseAuditCard: View {
                 } else if viewModel.loggedDose2Skipped {
                     MorningCheckInDoseStatusRow(
                         title: "Dose 2 not taken — already recorded",
-                        detail: "The omission is already recorded. These morning answers do not repeat it or create an administration. Use History for corrections."
+                        detail: "The omission is already recorded. Tap Edit doses above if you need to change it."
                     )
                     .accessibilityIdentifier("morning-dose2-omission-already-recorded")
                 } else {
                     Text("Dose 2 wasn't logged last night. What happened?")
                         .font(.subheadline)
-                        .foregroundColor(.secondary)
+                        .foregroundStyle(.secondary)
 
                     Picker("Dose 2 status", selection: dose2SegmentBinding) {
                         Text(Dose2ReconciliationChoice.leaveAsIs.rawValue).tag(Dose2ReconciliationChoice.leaveAsIs)
@@ -203,7 +271,10 @@ struct MorningDoseAuditCard: View {
                                 get: { viewModel.dose2Reconciliation == .takenUnknownTime },
                                 set: { unknown in
                                     viewModel.dose2Reconciliation = unknown ? .takenUnknownTime : .taken
-                                    if unknown { viewModel.reconcileDose2Time = nil }
+                                    if unknown {
+                                        viewModel.reconcileDose2Time = nil
+                                        viewModel.hasUnconfirmedDose2Draft = false
+                                    }
                                 }
                             )
                         )
@@ -219,8 +290,21 @@ struct MorningDoseAuditCard: View {
                             MorningDoseEstimateField(
                                 dose: 2,
                                 estimate: $viewModel.reconcileDose2Time,
-                                allowedRange: viewModel.treatmentNightEstimateRange
+                                allowedRange: viewModel.treatmentNightEstimateRange,
+                                referenceDose1Time: viewModel.loggedDose1Time ?? (viewModel.reconcileDose1Taken ? viewModel.reconcileDose1Time : nil),
+                                clock: SessionRepository.shared.clock,
+                                isDraftingEstimate: $viewModel.hasUnconfirmedDose2Draft
                             )
+                            if viewModel.isDose2EstimateBeforeDose1 {
+                                Label(
+                                    viewModel.doseOrderReview?.firstDoseToMove != nil
+                                        ? "That time is earlier than Dose 1. If the saved entry was actually Dose 2, tap “This was Dose 2” in the Dose 1 card above."
+                                        : "Dose 2 must be later than Dose 1. Tap Edit doses above to adjust both times together.",
+                                    systemImage: "exclamationmark.triangle.fill"
+                                )
+                                .font(.footnote)
+                                .foregroundStyle(.orange)
+                            }
                             if viewModel.needsOutsideWindowEstimateConfirmation {
                                 MorningOutsideWindowEstimateConfirmation(confirmed: $viewModel.outsideWindowEstimateConfirmed)
                             }
@@ -243,7 +327,7 @@ struct MorningDoseAuditCard: View {
                     Divider()
                     Text("What affected Dose 2 timing? (optional)")
                         .font(.subheadline.weight(.semibold))
-                    Text("Check that the dose time is when you took it, not when you entered the record. Use History to correct an existing dose time.")
+                    Text("Check that the dose time is when you took it, not when you entered the record. Tap Edit doses above to correct an existing time.")
                         .font(.caption).foregroundStyle(.secondary)
                     OptionGrid(options: Dose2TakenReason.allCases, selection: $viewModel.dose2TakenReason)
                 }
@@ -274,7 +358,10 @@ struct MorningDoseAuditCard: View {
             },
             set: { choice in
                 viewModel.dose2Reconciliation = choice
-                if choice != .taken { viewModel.reconcileDose2Time = nil }
+                if choice != .taken {
+                    viewModel.reconcileDose2Time = nil
+                    viewModel.hasUnconfirmedDose2Draft = false
+                }
             }
         )
     }
@@ -294,13 +381,13 @@ struct MorningDoseAuditCard: View {
                     Text(label)
                     Spacer()
                     Text("\(amountMg.wrappedValue.formatted(.number.grouping(.automatic))) mg")
-                        .foregroundColor(.secondary)
+                        .foregroundStyle(.secondary)
                 }
             }
             if needsWarning {
                 Text("\(label) is above 9,000 mg. Double-check before saving.")
                     .font(.caption)
-                    .foregroundColor(.orange)
+                    .foregroundStyle(.orange)
             }
         }
     }

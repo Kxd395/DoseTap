@@ -109,6 +109,9 @@ class MorningCheckInViewModel: ObservableObject {
     @Published var showSleepEnvironmentSection: Bool = false
     @Published var doseOrderReview: HistoryRecordSnapshot?
     @Published var doseOrderFeedback: String?
+    @Published var hasUnconfirmedDose1Draft = false
+    @Published var hasUnconfirmedDose2Draft = false
+    var suppressEditTracking = false
     @Published var loggedDose1Time: Date?
     @Published var loggedDose2Time: Date?
     @Published var loggedDose1Skipped = false
@@ -324,6 +327,12 @@ class MorningCheckInViewModel: ObservableObject {
 
     var needsOutsideWindowEstimateConfirmation: Bool {
         loggedDose2Time == nil && showsDose2TakenReason
+    }
+
+    var isDose2EstimateBeforeDose1: Bool {
+        guard let second = reconcileDose2Time,
+              let first = loggedDose1Time ?? (reconcileDose1Taken ? reconcileDose1Time : nil) else { return false }
+        return second <= first
     }
 
     var dose2Timing: MedicationTiming? {

@@ -98,7 +98,7 @@ public struct MorningCheckInView: View {
                 Text("Your answers are not saved until you tap Complete Check-In.")
             }
             .onReceive(viewModel.objectWillChange) { _ in
-                if editTrackingArmed && !viewModel.isSubmitting { hasUnsavedEdits = true }
+                if editTrackingArmed && !viewModel.isSubmitting && !viewModel.suppressEditTracking { hasUnsavedEdits = true }
             }
             .task {
                 // Initial loading publishes changes too; only later changes are edits.
@@ -126,25 +126,13 @@ public struct MorningCheckInView: View {
             ScrollView {
                 VStack(spacing: 24) {
                     headerSection
-                    if !viewModel.isHistory, !viewModel.hasCommittedDoseReconciliation,
-                       let review = viewModel.doseOrderReview, let original = review.firstDoseToMove {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Saved as Dose 1: \(original.timestamp.formatted())")
-                            DoseOrderCorrectionButton(review: review) { message in
-                                viewModel.configureDoseReconciliationState()
-                                viewModel.doseOrderFeedback = message
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    if let message = viewModel.doseOrderFeedback { Text(message).font(.footnote) }
-                    if !viewModel.isHistory && viewModel.needsMorningDoseAudit {
+                    if !viewModel.isHistory && (viewModel.needsMorningDoseAudit || viewModel.doseOrderFeedback != nil) {
                         MorningDoseHistoryReviewSection(viewModel: viewModel)
                     }
                     MorningCheckInQuickModeSection(viewModel: viewModel)
                         .id(SectionLink.sleep)
                     MorningSleepingSetupSection(viewModel: viewModel)
-                    if !viewModel.isHistory && !viewModel.needsMorningDoseAudit {
+                    if !viewModel.isHistory && !viewModel.needsMorningDoseAudit && viewModel.doseOrderFeedback == nil {
                         MorningDoseHistoryReviewSection(viewModel: viewModel)
                     } else if viewModel.isHistory {
                         Text("Treatment night: \(viewModel.sessionDate). These answers do not add doses or close tonight's session. Use Add / Correct Records for medication changes.").font(.footnote)

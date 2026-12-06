@@ -100,6 +100,8 @@ extension MorningCheckInViewModel {
         reconcileDose1Taken = false
         reconcileDose1Time = nil
         reconcileDose2Time = nil
+        hasUnconfirmedDose1Draft = false
+        hasUnconfirmedDose2Draft = false
         reconcileDose1AmountMg = plannedDose1
         reconcileDose2AmountMg = plannedDose2
         didConfirmDose1Amount = false
@@ -107,9 +109,22 @@ extension MorningCheckInViewModel {
         dose2Reconciliation = .leaveAsIs
     }
 
+    /// Reloads dose state after an out-of-band dose editor save without falsely marking
+    /// the morning questionnaire answers dirty.
+    func reloadAfterDoseEditorSave(feedback: String, using sessionRepo: SessionRepository = .shared) {
+        suppressEditTracking = true
+        defer { suppressEditTracking = false }
+        configureDoseReconciliationState(using: sessionRepo)
+        doseOrderFeedback = feedback
+    }
+
     /// Nil means no medication action was selected, not a fabricated commit receipt.
     func applyDoseReconciliation(using sessionRepo: SessionRepository? = nil) -> MedicationMutationResult? {
         let sessionRepo = sessionRepo ?? .shared
+        if hasUnconfirmedDose1Draft || hasUnconfirmedDose2Draft {
+            return .failed(.init(operation: .reconcileDoseState, code: .precondition, stage: .preflight,
+                                 detail: "Tap “Use this estimate” to keep the dose time you picked, or tap “Cancel estimate” to leave it unrecorded."))
+        }
         let now = sessionRepo.clock()
         let bounds = sessionRepo.treatmentNightEstimateBounds(for: sessionDate, now: now)
         let first = loggedDose1Time == nil && !loggedDose1Skipped && dose1Reconciliation == .taken ? reconcileDose1Time : nil
