@@ -7,6 +7,8 @@ struct HealthKitSettingsView: View {
     @StateObject private var healthKit = HealthKitService.shared
     @StateObject private var settings = UserSettingsManager.shared
     @State private var isLoading = false
+    @State private var isCheckingDiagnostics = false
+    @State private var diagnostics: [HealthKitService.MetricDiagnostic] = []
     @State private var showingBaseline = false
     private let defaultProvider: any HealthKitProviding = HealthKitProviderFactory.makeDefault()
 
@@ -82,11 +84,32 @@ struct HealthKitSettingsView: View {
                                 isLoading = false
                                 if !authorized {
                                     await healthKit.syncAuthorizationState()
+                                } else {
+                                    await runDataCheck()
                                 }
                             }
                         } label: {
                             HStack {
                                 Label("Connect Apple Health", systemImage: "link.badge.plus")
+                                if isLoading {
+                                    Spacer()
+                                    ProgressView()
+                                }
+                            }
+                        }
+                        .disabled(isLoading)
+                    } else if healthKit.hasAdditionalPermissionsToRequest {
+                        Button {
+                            Task {
+                                isLoading = true
+                                _ = await healthKit.requestAuthorization()
+                                isLoading = false
+                                await runDataCheck()
+                            }
+                        } label: {
+                            HStack {
+                                Label("Allow New Overnight Metrics", systemImage: "sparkles")
+                                    .foregroundStyle(.blue)
                                 if isLoading {
                                     Spacer()
                                     ProgressView()
@@ -103,10 +126,11 @@ struct HealthKitSettingsView: View {
                                 await healthKit.computeTTFWBaseline(days: 14)
                                 isLoading = false
                                 showingBaseline = true
+                                await runDataCheck()
                             }
                         } label: {
                             HStack {
-                                Label("Compute Sleep Baseline", systemImage: "chart.line.uptrend.xyaxis")
+                                Label("Refresh Sleep & Biometrics", systemImage: "arrow.clockwise")
                                 if isLoading {
                                     Spacer()
                                     ProgressView()
@@ -150,32 +174,118 @@ struct HealthKitSettingsView: View {
                         Text("Analyzes 14 nights of sleep data to find your natural wake rhythm.")
                     }
 
+                    Section {
+                        if isCheckingDiagnostics && diagnostics.isEmpty {
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                Text("Checking readable Apple Health metrics…")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else if diagnostics.isEmpty {
+                            Button {
+                                Task { await runDataCheck() }
+                            } label: {
+                                Label("Check Readable Apple Health Data", systemImage: "stethoscope")
+                            }
+                        } else {
+                            ForEach(diagnostics) { metric in
+                                HStack(alignment: .top, spacing: 10) {
+                                    Image(systemName: diagnosticIcon(for: metric.status))
+                                        .foregroundStyle(diagnosticColor(for: metric.status))
+                                        .padding(.top, 2)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(metric.name)
+                                            .font(.subheadline.weight(.medium))
+                                        Text(metric.detail)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer(minLength: 8)
+                                    VStack(alignment: .trailing, spacing: 2) {
+                                        if let latest = metric.latestReading {
+                                            Text(latest)
+                                                .font(.subheadline.weight(.semibold))
+                                        }
+                                        Text(diagnosticCountLabel(for: metric))
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+
+                            Button {
+                                Task { await runDataCheck() }
+                            } label: {
+                                HStack {
+                                    Label("Re-check Last 14 Days", systemImage: "arrow.triangle.2.circlepath")
+                                    if isCheckingDiagnostics {
+                                        Spacer()
+                                        ProgressView()
+                                    }
+                                }
+                            }
+                            .disabled(isCheckingDiagnostics)
+                        }
+                    } header: {
+                        Label("Data Readback (14 Days)", systemImage: "checkmark.shield")
+                    } footer: {
+                        Text("Apple hides denied read permissions as 0 samples. If a metric your Watch records shows 0, open Apple Health → Profile → Apps → DoseTap and turn all switches on.")
+                    }
+
                     if !healthKit.sleepHistory.isEmpty {
                         Section {
                             ForEach(healthKit.sleepHistory.prefix(7)) { night in
-                                HStack {
-                                    VStack(alignment: .leading) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
                                         Text(night.date, style: .date)
-                                            .font(.subheadline)
-                                        Text("\(Int(night.totalSleepMinutes / 60))h \(Int(night.totalSleepMinutes.truncatingRemainder(dividingBy: 60)))m sleep")
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
-                                    }
-                                    Spacer()
-                                    if let ttfw = night.ttfwMinutes {
-                                        VStack(alignment: .trailing) {
-                                            Text("\(Int(ttfw)) min")
-                                                .font(.subheadline.bold())
-                                            Text("TTFW")
-                                                .font(.caption2)
-                                                .foregroundColor(.secondary)
+                                            .font(.subheadline.weight(.medium))
+                                        if night.isSplitSleepNight {
+                                            Text("Split (\(night.sleepEpisodeCount))")
+                                                .font(.caption2.weight(.semibold))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Color.purple.opacity(0.15), in: Capsule())
+                                                .foregroundStyle(.purple)
                                         }
-                                    } else {
-                                        Text("No data")
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
+                                        Spacer()
+                                        Text("\(Int(night.totalSleepMinutes / 60))h \(Int(night.totalSleepMinutes.truncatingRemainder(dividingBy: 60)))m")
+                                            .font(.subheadline.bold())
+                                    }
+                                    HStack(spacing: 10) {
+                                        if let deep = night.deepSleepMinutes, let rem = night.remSleepMinutes {
+                                            Text("Deep \(Int(deep.rounded()))m · REM \(Int(rem.rounded()))m")
+                                        }
+                                        if let eff = night.sleepEfficiency {
+                                            Text("Eff \(Int(eff.rounded()))%")
+                                        }
+                                        if let ttfw = night.ttfwMinutes {
+                                            Text("TTFW \(Int(ttfw.rounded()))m")
+                                        }
+                                    }
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    if let bio = night.biometrics, bio.hasAnyMetric {
+                                        HStack(spacing: 10) {
+                                            if let hr = bio.averageHeartRate {
+                                                Text("HR \(Int(hr.rounded()))")
+                                            }
+                                            if let hrv = bio.hrvSDNNMs {
+                                                Text("HRV \(Int(hrv.rounded()))ms SDNN")
+                                            }
+                                            if let spo2 = bio.oxygenSaturationPercent {
+                                                Text("SpO2 \(Int(spo2.rounded()))%")
+                                            }
+                                            if let rr = bio.respiratoryRate {
+                                                Text(String(format: "RR %.1f", rr))
+                                            }
+                                        }
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
                                     }
                                 }
+                                .padding(.vertical, 2)
                             }
                         } header: {
                             Label("Recent Sleep", systemImage: "moon.zzz.fill")
@@ -187,19 +297,22 @@ struct HealthKitSettingsView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Image(systemName: "info.circle.fill")
-                                .foregroundColor(.blue)
-                            Text("What We Read")
+                                .foregroundStyle(.blue)
+                            Text("What We Read (Read-Only)")
                                 .font(.subheadline.bold())
                         }
-                        Text("• Sleep analysis (bed time, sleep stages, wake times)")
+                        Text("• Sleep analysis (stages: Core, Deep, REM, Awake, In-Bed & split-night bouts)")
                             .font(.caption)
-                            .foregroundColor(.secondary)
-                        Text("• Used to calculate TTFW (Time to First Wake)")
+                            .foregroundStyle(.secondary)
+                        Text("• Overnight biometrics: Heart Rate, Resting HR, HRV (SDNN), Respiratory Rate")
                             .font(.caption)
-                            .foregroundColor(.secondary)
-                        Text("• Data stays on your device")
+                            .foregroundStyle(.secondary)
+                        Text("• Apple Watch overnight signals: Blood Oxygen (SpO2), Sleeping Wrist Temp, Breathing Disturbances")
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundStyle(.secondary)
+                        Text("• Read-only and stays on your device — DoseTap never writes to Apple Health")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 4)
                 }
@@ -207,7 +320,7 @@ struct HealthKitSettingsView: View {
                 if let error = healthKit.lastError {
                     Section {
                         Label(error, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundColor(.red)
+                            .foregroundStyle(.red)
                     }
                 }
             }
@@ -215,6 +328,48 @@ struct HealthKitSettingsView: View {
         .navigationTitle("Apple Health")
         .task {
             await healthKit.syncAuthorizationState()
+            if healthKit.isAuthorized && settings.healthKitEnabled {
+                await runDataCheck()
+            }
+        }
+    }
+
+    private func runDataCheck() async {
+        guard !isCheckingDiagnostics else { return }
+        isCheckingDiagnostics = true
+        diagnostics = await healthKit.runDiagnostics(days: 14)
+        isCheckingDiagnostics = false
+    }
+
+    private func diagnosticIcon(for status: HealthKitService.MetricDiagnostic.Status) -> String {
+        switch status {
+        case .readable: return "checkmark.circle.fill"
+        case .noRecentSamples: return "circle.dashed"
+        case .unsupportedOS: return "minus.circle"
+        case .queryError: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    private func diagnosticColor(for status: HealthKitService.MetricDiagnostic.Status) -> Color {
+        switch status {
+        case .readable: return .green
+        case .noRecentSamples: return .secondary
+        case .unsupportedOS: return .secondary
+        case .queryError: return .orange
+        }
+    }
+
+    private func diagnosticCountLabel(for metric: HealthKitService.MetricDiagnostic) -> String {
+        switch metric.status {
+        case .readable:
+            let unit = metric.id == "sleepAnalysis" ? (metric.sampleCount == 1 ? "night" : "nights") : (metric.sampleCount == 1 ? "sample" : "samples")
+            return "\(metric.sampleCount) \(unit)"
+        case .noRecentSamples:
+            return "0 samples"
+        case .unsupportedOS:
+            return "Requires newer iOS"
+        case .queryError:
+            return "Query issue"
         }
     }
 }
