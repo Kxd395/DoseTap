@@ -471,6 +471,163 @@ final class HealthKitProviderTests: XCTestCase {
         
         XCTAssertEqual(code, "abc123")
     }
+
+    func test_overnightSplitAwarePreservesTwiceNightlySleepAndExcludesShortNap() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let nightStart = calendar.date(from: DateComponents(year: 2026, month: 10, day: 10, hour: 22, minute: 0))!
+        // Bout 1: 22:30 - 01:30 (180m: 120m core, 60m deep)
+        let b1Start = nightStart.addingTimeInterval(30 * 60)
+        let b1Mid = b1Start.addingTimeInterval(120 * 60)
+        let b1End = b1Start.addingTimeInterval(180 * 60)
+        // Awake gap between Dose 1 & Dose 2: 110m (exceeds primaryNightSegments 90m maxGap)
+        let b2Start = b1End.addingTimeInterval(110 * 60)
+        let b2Mid = b2Start.addingTimeInterval(120 * 60)
+        let b2End = b2Start.addingTimeInterval(210 * 60) // 210m (120m core, 90m REM)
+        // Short 30m afternoon nap 4h later -> must be excluded
+        let napStart = b2End.addingTimeInterval(4 * 3600)
+        let napEnd = napStart.addingTimeInterval(30 * 60)
+
+        let segments: [HealthKitService.SleepSegment] = [
+            .init(start: b1Start, end: b2End, stage: .inBed, source: "Apple Watch"),
+            .init(start: b1Start, end: b1Mid, stage: .asleepCore, source: "Apple Watch"),
+            .init(start: b1Mid, end: b1End, stage: .asleepDeep, source: "Apple Watch"),
+            .init(start: b1End, end: b2Start, stage: .awake, source: "Apple Watch"),
+            .init(start: b2Start, end: b2Mid, stage: .asleepCore, source: "Apple Watch"),
+            .init(start: b2Mid, end: b2End, stage: .asleepREM, source: "Apple Watch"),
+            .init(start: napStart, end: napEnd, stage: .asleepCore, source: "Apple Watch")
+        ]
+
+        let summary = try XCTUnwrap(HealthKitService.sleepNightSummary(
+            from: segments,
+            nightStart: nightStart,
+            mode: .overnightSplitAware
+        ))
+
+        XCTAssertEqual(summary.sleepEpisodeCount, 2)
+        XCTAssertTrue(summary.isSplitSleepNight)
+        XCTAssertEqual(summary.derivationVersion, "overnight_split_aware_v1")
+        XCTAssertEqual(summary.sleepOnset, b1Start)
+        XCTAssertEqual(summary.finalWake, b2End)
+        XCTAssertEqual(summary.totalSleepMinutes, 390, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(summary.coreSleepMinutes), 240, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(summary.deepSleepMinutes), 60, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(summary.remSleepMinutes), 90, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(summary.awakeMinutes), 110, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(summary.inBedMinutes), 500, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(summary.sleepEfficiency), 78.0, accuracy: 0.1)
+        XCTAssertTrue(summary.hasStageBreakdown)
+    }
+
+    func test_dashboardSleepSummariesCapturesRecoverySleepPastNoonUpTo3PM() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let night = calendar.date(from: DateComponents(year: 2026, month: 10, day: 11, hour: 0, minute: 0))!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 10, day: 12, hour: 16, minute: 0))!
+        let bout1Start = calendar.date(from: DateComponents(year: 2026, month: 10, day: 12, hour: 8, minute: 0))!
+        let bout1End = calendar.date(from: DateComponents(year: 2026, month: 10, day: 12, hour: 11, minute: 30))!
+        let bout2Start = calendar.date(from: DateComponents(year: 2026, month: 10, day: 12, hour: 12, minute: 30))!
+        let bout2End = calendar.date(from: DateComponents(year: 2026, month: 10, day: 12, hour: 14, minute: 0))!
+
+        let segments: [HealthKitService.SleepSegment] = [
+            .init(start: bout1Start, end: bout1End, stage: .asleepCore, source: "Watch"),
+            .init(start: bout2Start, end: bout2End, stage: .asleepREM, source: "Watch")
+        ]
+        let summaries = HealthKitService.dashboardSleepSummaries(
+            segments: segments,
+            days: 3,
+            through: now,
+            calendar: calendar,
+            mode: .overnightSplitAware
+        )
+        let match = try XCTUnwrap(summaries.first { calendar.isDate($0.date, inSameDayAs: night) })
+        XCTAssertEqual(match.totalSleepMinutes, 300, accuracy: 0.001)
+        XCTAssertEqual(match.finalWake, bout2End)
+    }
+
+    func test_hrvDataPointDistinguishesSDNNAndRMSSD() {
+        let now = Date()
+        let applePoint = HRVDataPoint(timestamp: now, valueMs: 52, metric: .sdnn)
+        let whoopPoint = HRVDataPoint(timestamp: now, rmssd: 64)
+        XCTAssertEqual(applePoint.metric, .sdnn)
+        XCTAssertEqual(applePoint.valueMs, 52)
+        XCTAssertEqual(applePoint.metric.label, "HRV (SDNN)")
+        XCTAssertEqual(whoopPoint.metric, .rmssd)
+        XCTAssertEqual(whoopPoint.valueMs, 64)
+        XCTAssertEqual(whoopPoint.metric.label, "HRV (RMSSD)")
+    }
+
+    func test_dashboardAnalyticsAggregatesAppleHealthStagesAndBiometricsWithoutTreatingMissingAsZero() {
+        let model = DashboardAnalyticsModel(now: { Date(timeIntervalSince1970: 1_791_800_000) })
+        model.selectedRange = .all
+        let nightDate = Date(timeIntervalSince1970: 1_791_700_000)
+        var summary1 = HealthKitService.SleepNightSummary(
+            date: nightDate,
+            bedTime: nightDate,
+            sleepOnset: nightDate.addingTimeInterval(600),
+            firstWake: nil,
+            finalWake: nightDate.addingTimeInterval(7 * 3600),
+            ttfwMinutes: 170,
+            totalSleepMinutes: 400,
+            wakeCount: 2,
+            source: "Apple Watch",
+            coreSleepMinutes: 230,
+            deepSleepMinutes: 80,
+            remSleepMinutes: 90,
+            awakeMinutes: 20,
+            inBedMinutes: 420,
+            sleepEfficiency: 95.2,
+            sleepEpisodeCount: 2,
+            biometrics: .init(
+                averageHeartRate: 58,
+                respiratoryRate: 15.0,
+                hrvMs: 48,
+                restingHeartRate: 54,
+                minHeartRate: 48,
+                oxygenSaturationPercent: 97,
+                minOxygenSaturationPercent: 94,
+                sleepingWristTemperatureCelsius: 36.4,
+                breathingDisturbances: 2.0
+            )
+        )
+        let summary2 = HealthKitService.SleepNightSummary(
+            date: nightDate.addingTimeInterval(-86_400),
+            bedTime: nil,
+            sleepOnset: nil,
+            firstWake: nil,
+            finalWake: nil,
+            ttfwMinutes: nil,
+            totalSleepMinutes: 360,
+            wakeCount: 1,
+            source: "Apple Watch"
+        )
+        summary1.recordedIntervals = [.init(start: nightDate, end: nightDate.addingTimeInterval(7 * 3600), asleep: true)]
+        let n1 = DashboardNightAggregate(
+            sessionDate: "2026-10-10", dose1Time: nightDate, dose2Time: nightDate.addingTimeInterval(180 * 60),
+            dose2Skipped: false, snoozeCount: 0, extraDoseCount: 0, events: [],
+            morningCheckIn: nil, preSleepLog: nil, healthSummary: summary1, whoopSummary: nil,
+            duplicateClusterCount: 0, napSummary: .init(count: 0, totalMinutes: 0)
+        )
+        let n2 = DashboardNightAggregate(
+            sessionDate: "2026-10-09", dose1Time: nil, dose2Time: nil,
+            dose2Skipped: false, snoozeCount: 0, extraDoseCount: 0, events: [],
+            morningCheckIn: nil, preSleepLog: nil, healthSummary: summary2, whoopSummary: nil,
+            duplicateClusterCount: 0, napSummary: .init(count: 0, totalMinutes: 0)
+        )
+        model.nights = [n1, n2]
+        XCTAssertEqual(model.appleHealthNights.count, 2)
+        XCTAssertEqual(model.appleHealthSplitSleepNightCount, 1)
+        XCTAssertEqual(model.appleHealthBiometricsNightCount, 1)
+        XCTAssertEqual(model.averageAppleHealthSleepMinutes ?? 0, 380, accuracy: 0.01)
+        XCTAssertEqual(model.averageAppleHealthCoreMinutes ?? 0, 230, accuracy: 0.01)
+        XCTAssertEqual(model.averageAppleHealthDeepMinutes ?? 0, 80, accuracy: 0.01)
+        XCTAssertEqual(model.averageAppleHealthREMMinutes ?? 0, 90, accuracy: 0.01)
+        XCTAssertEqual(model.averageAppleHealthHRVSDNN ?? 0, 48, accuracy: 0.01)
+        XCTAssertEqual(model.averageAppleHealthRestingHR ?? 0, 54, accuracy: 0.01)
+        XCTAssertEqual(model.averageAppleHealthSpO2 ?? 0, 97, accuracy: 0.01)
+        XCTAssertEqual(model.averageAppleHealthWristTempCelsius ?? 0, 36.4, accuracy: 0.01)
+        XCTAssertEqual(model.averageAppleHealthBreathingDisturbances ?? 0, 2.0, accuracy: 0.01)
+    }
 }
 
 // MARK: - API Contract Drift Tests
