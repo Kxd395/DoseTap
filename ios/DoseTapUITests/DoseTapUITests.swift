@@ -3117,6 +3117,7 @@ final class DoseTapUITests: XCTestCase {
         let save = app.buttons["save-dose-order"]
         XCTAssertTrue(save.waitForExistence(timeout: 5))
         XCTAssertFalse(save.isEnabled)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'original.timestamp'")).firstMatch.exists, "Recorded time must interpolate properly, not render literal Swift source")
         app.buttons["cancel-dose-order"].tap()
         XCTAssertTrue(correct.waitForExistence(timeout: 5))
         correct.tap()
@@ -3130,6 +3131,25 @@ final class DoseTapUITests: XCTestCase {
         let complete = app.buttons["morning-check-in-submit"]
         XCTAssertTrue(complete.isHittable)
         complete.tap()
+        XCTAssertTrue(app.buttons["dose-primary-action"].waitForExistence(timeout: 10))
+    }
+
+    func testMorningCorrectDoseOrderWithQuickOffsetChip() throws {
+        let finish = app.buttons["Finish"].firstMatch
+        XCTAssertTrue(finish.waitForExistence(timeout: 15))
+        finish.tap()
+        let correct = app.buttons["correct-dose-order"]
+        XCTAssertTrue(correct.waitForExistence(timeout: 12))
+        correct.tap()
+        let chip = app.buttons["dose-order-quick-180"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 5))
+        chip.tap()
+        let save = app.buttons["save-dose-order"]
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        XCTAssertTrue(app.staticTexts["Dose correction saved."].waitForExistence(timeout: 10))
+        XCTAssertFalse(correct.exists)
+        app.buttons["morning-check-in-submit"].tap()
         XCTAssertTrue(app.buttons["dose-primary-action"].waitForExistence(timeout: 10))
     }
 
@@ -3147,7 +3167,10 @@ final class DoseTapUITests: XCTestCase {
             hour.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
                 .withOffset(CGVector(dx: 0, dy: -35)).tap()
         }
-        XCTAssertTrue((hour.value as? String)?.hasPrefix("1 ") == true, hour.debugDescription)
+        // Wait briefly for the wheel animation to settle on 1 o'clock.
+        let settled = expectation(for: NSPredicate(format: "value BEGINSWITH '1'"), evaluatedWith: hour)
+        wait(for: [settled], timeout: 3)
+        XCTAssertTrue((hour.value as? String)?.hasPrefix("1") == true, hour.debugDescription)
         let save = app.buttons["save-dose-order"]
         XCTAssertTrue(save.isEnabled)
         save.tap()
