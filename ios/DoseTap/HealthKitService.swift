@@ -39,8 +39,30 @@ final class HealthKitService: ObservableObject, HealthKitProviding {
         }
     }
     @Published var lastError: String?
+    @Published var hasAdditionalPermissionsToRequest = false
     @Published var ttfwBaseline: Double?  // Average TTFW in minutes
     @Published var sleepHistory: [SleepNightSummary] = []
+
+    enum SleepNightDerivationMode: Equatable {
+        case primaryEpisode
+        case overnightSplitAware
+    }
+
+    struct MetricDiagnostic: Identifiable, Equatable {
+        enum Status: Equatable {
+            case readable
+            case noRecentSamples
+            case unsupportedOS
+            case queryError(String)
+        }
+
+        let id: String
+        let name: String
+        let detail: String
+        let sampleCount: Int
+        let latestReading: String?
+        let status: Status
+    }
 
     private enum AuthorizationError: Error {
         case timedOut
@@ -67,6 +89,23 @@ final class HealthKitService: ObservableObject, HealthKitProviding {
         var observationEnd: Date? = nil
         var finalWakeBasis: String? = nil
         var derivationVersion: String? = nil
+        var coreSleepMinutes: Double? = nil
+        var deepSleepMinutes: Double? = nil
+        var remSleepMinutes: Double? = nil
+        var unspecifiedSleepMinutes: Double? = nil
+        var awakeMinutes: Double? = nil
+        var inBedMinutes: Double? = nil
+        var sleepEfficiency: Double? = nil
+        var sleepEpisodeCount: Int = 1
+        var biometrics: NightBiometricsSummary? = nil
+
+        var hasStageBreakdown: Bool {
+            (coreSleepMinutes ?? 0) > 0 || (deepSleepMinutes ?? 0) > 0 || (remSleepMinutes ?? 0) > 0
+        }
+
+        var isSplitSleepNight: Bool {
+            sleepEpisodeCount > 1
+        }
     }
     
     enum SleepStage: Equatable {
@@ -130,14 +169,51 @@ final class HealthKitService: ObservableObject, HealthKitProviding {
         var evidence: SleepEvidenceSample? = nil
     }
 
-    struct NightBiometricsSummary {
+    struct NightBiometricsSummary: Equatable {
         let averageHeartRate: Double?
         let respiratoryRate: Double?
         let hrvMs: Double?
         let restingHeartRate: Double?
+        let minHeartRate: Double?
+        let oxygenSaturationPercent: Double?
+        let minOxygenSaturationPercent: Double?
+        let sleepingWristTemperatureCelsius: Double?
+        let breathingDisturbances: Double?
+
+        /// Explicit alias clarifying Apple Health HRV uses SDNN (ms), distinct from WHOOP RMSSD.
+        var hrvSDNNMs: Double? { hrvMs }
+
+        init(
+            averageHeartRate: Double? = nil,
+            respiratoryRate: Double? = nil,
+            hrvMs: Double? = nil,
+            restingHeartRate: Double? = nil,
+            minHeartRate: Double? = nil,
+            oxygenSaturationPercent: Double? = nil,
+            minOxygenSaturationPercent: Double? = nil,
+            sleepingWristTemperatureCelsius: Double? = nil,
+            breathingDisturbances: Double? = nil
+        ) {
+            self.averageHeartRate = averageHeartRate
+            self.respiratoryRate = respiratoryRate
+            self.hrvMs = hrvMs
+            self.restingHeartRate = restingHeartRate
+            self.minHeartRate = minHeartRate
+            self.oxygenSaturationPercent = oxygenSaturationPercent
+            self.minOxygenSaturationPercent = minOxygenSaturationPercent
+            self.sleepingWristTemperatureCelsius = sleepingWristTemperatureCelsius
+            self.breathingDisturbances = breathingDisturbances
+        }
 
         var hasAnyMetric: Bool {
-            averageHeartRate != nil || respiratoryRate != nil || hrvMs != nil || restingHeartRate != nil
+            averageHeartRate != nil
+                || minHeartRate != nil
+                || respiratoryRate != nil
+                || hrvMs != nil
+                || restingHeartRate != nil
+                || oxygenSaturationPercent != nil
+                || sleepingWristTemperatureCelsius != nil
+                || breathingDisturbances != nil
         }
     }
 
@@ -161,12 +237,20 @@ final class HealthKitService: ObservableObject, HealthKitProviding {
 
     private static func defaultReadTypes() -> Set<HKObjectType> {
         var types: Set<HKObjectType> = [HKCategoryType(.sleepAnalysis)]
-        let additionalIdentifiers: [HKQuantityTypeIdentifier] = [
+        var additionalIdentifiers: [HKQuantityTypeIdentifier] = [
             .heartRate,
             .respiratoryRate,
             .heartRateVariabilitySDNN,
-            .restingHeartRate
+            .restingHeartRate,
+            .oxygenSaturation
         ]
+
+        if #available(iOS 16.0, *) {
+            additionalIdentifiers.append(.appleSleepingWristTemperature)
+        }
+        if #available(iOS 18.0, *) {
+            additionalIdentifiers.append(.appleSleepingBreathingDisturbances)
+        }
 
         for identifier in additionalIdentifiers {
             if let quantityType = HKQuantityType.quantityType(forIdentifier: identifier) {
@@ -242,9 +326,15 @@ final class HealthKitService: ObservableObject, HealthKitProviding {
         authorizationStatus = await Task.detached(priority: .utility) {
             HKHealthStore().authorizationStatus(for: HKCategoryType(.sleepAnalysis))
         }.value
-        let result = await Self.prepareReadAccess(status: { try await self.requestStatusForRead() },
+        let result = await Self.prepareReadAccess(status: { try await self.requestStatusForCoreSleepRead() },
                                                 probe: { try await self.probeSleepReadAccess() })
         guard !Task.isCancelled else { return .transientFailure }
+        if result == .ready {
+            let fullStatus = try? await requestStatusForRead()
+            hasAdditionalPermissionsToRequest = (fullStatus == .shouldRequest)
+        } else {
+            hasAdditionalPermissionsToRequest = false
+        }
         applyReadPreparation(result)
         return result
     }
@@ -271,6 +361,19 @@ final class HealthKitService: ObservableObject, HealthKitProviding {
         case .transientFailure:
             // Keep last prepared state; this is not evidence that current read access is granted.
             lastError = "Apple Health access status could not refresh. Try again."
+        }
+    }
+
+    private func requestStatusForCoreSleepRead() async throws -> HKAuthorizationRequestStatus {
+        let coreTypes: Set<HKObjectType> = [HKCategoryType(.sleepAnalysis)]
+        return try await withCheckedThrowingContinuation { continuation in
+            healthStore.getRequestStatusForAuthorization(toShare: [], read: coreTypes) { status, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume(returning: status)
+                }
+            }
         }
     }
 
@@ -590,12 +693,155 @@ final class HealthKitService: ObservableObject, HealthKitProviding {
         return totalAsleepDuration(primary) >= minimumSleepDuration ? primary : []
     }
 
-    static func sleepNightSummary(from segments: [SleepSegment], nightStart: Date) -> SleepNightSummary? {
-        let sorted = primaryNightSegments(from: segments)
+    /// Split-sleep-aware overnight selection for twice-nightly dosing (e.g., XYWAV Dose 1 + Dose 2).
+    /// Preserves both overnight sleep bouts when separated by an awake gap up to 3 hours,
+    /// while excluding brief naps (<45m) and distant daytime sleep (>14h total overnight span).
+    static func overnightNightSegments(
+        from segments: [SleepSegment],
+        maxClusterGap: TimeInterval = 90 * 60,
+        maxSplitNightGap: TimeInterval = 180 * 60,
+        minimumSplitBoutDuration: TimeInterval = 45 * 60,
+        maximumOvernightSpan: TimeInterval = 14 * 3600,
+        maxLeadingAwake: TimeInterval = 25 * 60,
+        maxTrailingAwake: TimeInterval = 30 * 60,
+        minimumSleepDuration: TimeInterval = 20 * 60
+    ) -> (segments: [SleepSegment], episodeCount: Int) {
+        let sorted = normalizedSleepSegments(segments).sorted { $0.start < $1.start }
+        guard !sorted.isEmpty else { return ([], 0) }
+
+        let sleepOnly = sorted.filter(\.stage.isAsleep)
+        guard !sleepOnly.isEmpty else { return ([], 0) }
+
+        var sleepClusters: [[SleepSegment]] = []
+        var current: [SleepSegment] = [sleepOnly[0]]
+        for segment in sleepOnly.dropFirst() {
+            guard let last = current.last else {
+                current = [segment]
+                continue
+            }
+            let gap = segment.start.timeIntervalSince(last.end)
+            if gap > maxClusterGap {
+                sleepClusters.append(current)
+                current = [segment]
+            } else {
+                current.append(segment)
+            }
+        }
+        sleepClusters.append(current)
+
+        guard let anchorIndex = sleepClusters.indices.max(by: { lhsIndex, rhsIndex in
+            let lhs = sleepClusters[lhsIndex]
+            let rhs = sleepClusters[rhsIndex]
+            let lhsSleep = totalAsleepDuration(lhs)
+            let rhsSleep = totalAsleepDuration(rhs)
+            if lhsSleep == rhsSleep {
+                return coverageDuration(lhs) < coverageDuration(rhs)
+            }
+            return lhsSleep < rhsSleep
+        }),
+        totalAsleepDuration(sleepClusters[anchorIndex]) >= minimumSleepDuration else {
+            return ([], 0)
+        }
+
+        var lowerIndex = anchorIndex
+        var upperIndex = anchorIndex
+
+        while lowerIndex > 0 {
+            let candidate = sleepClusters[lowerIndex - 1]
+            guard let candidateStart = candidate.first?.start,
+                  let candidateEnd = candidate.last?.end,
+                  let spanStart = sleepClusters[lowerIndex].first?.start,
+                  let spanEnd = sleepClusters[upperIndex].last?.end else { break }
+            let gap = spanStart.timeIntervalSince(candidateEnd)
+            let combinedSpan = spanEnd.timeIntervalSince(candidateStart)
+            if totalAsleepDuration(candidate) >= minimumSplitBoutDuration,
+               gap <= maxSplitNightGap,
+               combinedSpan <= maximumOvernightSpan {
+                lowerIndex -= 1
+            } else {
+                break
+            }
+        }
+
+        while upperIndex + 1 < sleepClusters.count {
+            let candidate = sleepClusters[upperIndex + 1]
+            guard let candidateStart = candidate.first?.start,
+                  let candidateEnd = candidate.last?.end,
+                  let spanStart = sleepClusters[lowerIndex].first?.start,
+                  let spanEnd = sleepClusters[upperIndex].last?.end else { break }
+            let gap = candidateStart.timeIntervalSince(spanEnd)
+            let combinedSpan = candidateEnd.timeIntervalSince(spanStart)
+            if totalAsleepDuration(candidate) >= minimumSplitBoutDuration,
+               gap <= maxSplitNightGap,
+               combinedSpan <= maximumOvernightSpan {
+                upperIndex += 1
+            } else {
+                break
+            }
+        }
+
+        guard let sleepStart = sleepClusters[lowerIndex].first?.start,
+              let sleepEnd = sleepClusters[upperIndex].last?.end else {
+            return ([], 0)
+        }
+
+        let selected = sorted.filter { segment in
+            if segment.stage.isAsleep {
+                return segment.end > sleepStart && segment.start < sleepEnd
+            }
+            if segment.end > sleepStart && segment.start < sleepEnd {
+                return true
+            }
+            if segment.end <= sleepStart {
+                return sleepStart.timeIntervalSince(segment.end) <= maxLeadingAwake
+                    && segment.end.timeIntervalSince(segment.start) <= maxLeadingAwake
+            }
+            if segment.start >= sleepEnd {
+                return segment.start.timeIntervalSince(sleepEnd) <= maxTrailingAwake
+                    && segment.end.timeIntervalSince(segment.start) <= maxTrailingAwake
+            }
+            return false
+        }
+        .sorted { $0.start < $1.start }
+
+        guard totalAsleepDuration(selected) >= minimumSleepDuration else { return ([], 0) }
+        return (selected, upperIndex - lowerIndex + 1)
+    }
+
+    static func sleepNightSummary(
+        from segments: [SleepSegment],
+        nightStart: Date,
+        mode: SleepNightDerivationMode = .primaryEpisode
+    ) -> SleepNightSummary? {
+        let sorted: [SleepSegment]
+        let episodeCount: Int
+        switch mode {
+        case .primaryEpisode:
+            sorted = primaryNightSegments(from: segments)
+            episodeCount = sorted.isEmpty ? 0 : 1
+        case .overnightSplitAware:
+            let selection = overnightNightSegments(from: segments)
+            sorted = selection.segments
+            episodeCount = selection.episodeCount
+        }
         guard !sorted.isEmpty else { return nil }
 
-        let bedTime = sorted.first { $0.stage == .inBed }?.start
         let sleepOnset = sorted.first { $0.stage.isAsleep }?.start
+        let finalWake = sorted.last { $0.stage.isAsleep }?.end
+        let observationEnd = sorted.map(\.end).max()
+
+        // Compute in-bed span from raw .inBed intervals overlapping this sleep episode
+        // without double-counting overlapping sources.
+        let inBedWindowStart = (sleepOnset ?? nightStart).addingTimeInterval(-60 * 60)
+        let inBedWindowEnd = (observationEnd ?? finalWake ?? nightStart).addingTimeInterval(60 * 60)
+        let rawInBedIntervals = mergedIntervals(
+            segments
+                .filter { $0.stage == .inBed && $0.end > inBedWindowStart && $0.start < inBedWindowEnd }
+                .map { ($0.start, $0.end) }
+        )
+        let rawInBedTotalMinutes = rawInBedIntervals.reduce(0.0) { $0 + $1.1.timeIntervalSince($1.0) / 60 }
+        let inBedMinutes: Double? = rawInBedTotalMinutes > 0 ? rawInBedTotalMinutes : nil
+        let bedTime = sorted.first { $0.stage == .inBed }?.start ?? rawInBedIntervals.first?.0
 
         var firstWake: Date?
         var foundSleep = false
@@ -611,9 +857,7 @@ final class HealthKitService: ObservableObject, HealthKitProviding {
             }
         }
 
-        // This is still the selected primary episode, not a treatment-night total.
         // A trailing awake sample ends observation, not sleep.
-        let finalWake = sorted.last { $0.stage.isAsleep }?.end
         let hasWakeTransition = finalWake.map { end in
             sorted.contains { $0.stage == .awake && $0.start == end }
         } ?? false
@@ -621,8 +865,39 @@ final class HealthKitService: ObservableObject, HealthKitProviding {
             ? firstWake!.timeIntervalSince(sleepOnset!) / 60
             : nil
         let totalSleepMinutes = totalAsleepDuration(sorted) / 60
+
+        let coreSeconds = sorted.filter { $0.stage == .asleepCore }.reduce(0.0) { $0 + $1.end.timeIntervalSince($1.start) }
+        let deepSeconds = sorted.filter { $0.stage == .asleepDeep }.reduce(0.0) { $0 + $1.end.timeIntervalSince($1.start) }
+        let remSeconds = sorted.filter { $0.stage == .asleepREM }.reduce(0.0) { $0 + $1.end.timeIntervalSince($1.start) }
+        let unspecifiedSeconds = sorted.filter { $0.stage == .asleep }.reduce(0.0) { $0 + $1.end.timeIntervalSince($1.start) }
+        let hasExplicitStages = coreSeconds > 0 || deepSeconds > 0 || remSeconds > 0
+        let intraSleepAwakeSeconds = sorted.reduce(0.0) { partial, segment in
+            guard segment.stage == .awake,
+                  let onset = sleepOnset,
+                  let wake = finalWake,
+                  segment.start >= onset,
+                  segment.end <= wake else {
+                return partial
+            }
+            return partial + segment.end.timeIntervalSince(segment.start)
+        }
+        let awakeMinutes: Double? = (hasExplicitStages || wakeCount > 0 || intraSleepAwakeSeconds > 0)
+            ? (intraSleepAwakeSeconds / 60)
+            : nil
+        let sleepEfficiency: Double? = {
+            guard totalSleepMinutes > 0 else { return nil }
+            if let inBedMinutes, inBedMinutes >= totalSleepMinutes, inBedMinutes > 0 {
+                return min(100, (totalSleepMinutes / inBedMinutes) * 100)
+            }
+            if let awakeMinutes, (totalSleepMinutes + awakeMinutes) > 0 {
+                return min(100, (totalSleepMinutes / (totalSleepMinutes + awakeMinutes)) * 100)
+            }
+            return nil
+        }()
+
         let sourceNames = Array(Set(sorted.map(\.source))).sorted()
         let source = sourceNames.isEmpty ? "Unknown" : sourceNames.joined(separator: ", ")
+        let derivationVersion = episodeCount > 1 ? "overnight_split_aware_v1" : "primary_episode_boundary_v2"
 
         return SleepNightSummary(
             date: nightStart,
@@ -637,10 +912,32 @@ final class HealthKitService: ObservableObject, HealthKitProviding {
             recordedIntervals: sorted.filter { $0.stage.isAsleep || $0.stage == .awake }.map {
                 RecordedSleepInterval(start: $0.start, end: $0.end, asleep: $0.stage.isAsleep)
             },
-            observationEnd: sorted.map(\.end).max(),
+            observationEnd: observationEnd,
             finalWakeBasis: hasWakeTransition ? "observed_sleep_to_awake" : "last_observed_sleep_end",
-            derivationVersion: "primary_episode_boundary_v2"
+            derivationVersion: derivationVersion,
+            coreSleepMinutes: hasExplicitStages ? coreSeconds / 60 : nil,
+            deepSleepMinutes: hasExplicitStages ? deepSeconds / 60 : nil,
+            remSleepMinutes: hasExplicitStages ? remSeconds / 60 : nil,
+            unspecifiedSleepMinutes: unspecifiedSeconds > 0 ? unspecifiedSeconds / 60 : nil,
+            awakeMinutes: awakeMinutes,
+            inBedMinutes: inBedMinutes,
+            sleepEfficiency: sleepEfficiency,
+            sleepEpisodeCount: episodeCount
         )
+    }
+
+    private static func mergedIntervals(_ intervals: [(Date, Date)]) -> [(Date, Date)] {
+        let valid = intervals.filter { $0.1 > $0.0 }.sorted { $0.0 < $1.0 }
+        guard !valid.isEmpty else { return [] }
+        var merged: [(Date, Date)] = [valid[0]]
+        for interval in valid.dropFirst() {
+            if let last = merged.last, interval.0 <= last.1 {
+                merged[merged.count - 1] = (last.0, max(last.1, interval.1))
+            } else {
+                merged.append(interval)
+            }
+        }
+        return merged
     }
 
     private static func dominantSleepSegment(
@@ -736,12 +1033,20 @@ final class HealthKitService: ObservableObject, HealthKitProviding {
         Self.sleepNightSummary(from: segments, nightStart: nightStart)
     }
 
-    /// Read-only dashboard history. Does not change the TTFW baseline or dose suggestions.
+    /// Read-only dashboard history with split-sleep awareness and overnight biometrics.
+    /// Does not change the TTFW baseline or dose suggestions.
     func dashboardSleepHistory(days: Int, through now: Date, calendar: Calendar = .current) async throws -> [SleepNightSummary] {
         let count = max(1, min(days, 730))
         let start = calendar.date(byAdding: .day, value: -count, to: now)!
-        let segments = try await fetchSleepSegments(from: start, to: now)
-        return Self.dashboardSleepSummaries(segments: segments, days: count, through: now, calendar: calendar)
+        let segments = try await fetchSleepSegments(from: start, to: now, options: [])
+        let summaries = Self.dashboardSleepSummaries(
+            segments: segments,
+            days: count,
+            through: now,
+            calendar: calendar,
+            mode: .overnightSplitAware
+        )
+        return await enrichSummariesWithBiometrics(summaries, queryEnd: now, calendar: calendar)
     }
 
     /// A captured dashboard window, including a reviewed historical cutoff.
@@ -749,20 +1054,38 @@ final class HealthKitService: ObservableObject, HealthKitProviding {
                                calendar: Calendar) async throws -> [SleepNightSummary] {
         guard start.timeIntervalSince1970.isFinite, end.timeIntervalSince1970.isFinite, start < end,
               (1...730).contains(days) else { throw DashboardSnapshotError.invalidMetadata }
-        let segments = try await fetchSleepSegments(from: start, to: end)
+        let segments = try await fetchSleepSegments(from: start, to: end, options: [])
         try Task.checkCancellation()
-        return Self.dashboardSleepSummaries(segments: segments, days: days, before: end, calendar: calendar)
+        let summaries = Self.dashboardSleepSummaries(
+            segments: segments,
+            days: days,
+            before: end,
+            calendar: calendar,
+            mode: .overnightSplitAware
+        )
+        try Task.checkCancellation()
+        return await enrichSummariesWithBiometrics(summaries, queryEnd: end, calendar: calendar)
     }
 
-    static func dashboardSleepSummaries(segments: [SleepSegment], days: Int, before end: Date,
-                                       calendar: Calendar) -> [SleepNightSummary] {
+    static func dashboardSleepSummaries(
+        segments: [SleepSegment],
+        days: Int,
+        before end: Date,
+        calendar: Calendar,
+        mode: SleepNightDerivationMode = .primaryEpisode
+    ) -> [SleepNightSummary] {
         guard end.timeIntervalSince1970.isFinite else { return [] }
         let lastIncluded = Date(timeIntervalSince1970: end.timeIntervalSince1970.nextDown)
-        return dashboardSleepSummaries(segments: segments, days: days, through: lastIncluded, calendar: calendar)
+        return dashboardSleepSummaries(segments: segments, days: days, through: lastIncluded, calendar: calendar, mode: mode)
     }
 
-    static func dashboardSleepSummaries(segments: [SleepSegment], days: Int, through now: Date,
-                                       calendar: Calendar = .current) -> [SleepNightSummary] {
+    static func dashboardSleepSummaries(
+        segments: [SleepSegment],
+        days: Int,
+        through now: Date,
+        calendar: Calendar = .current,
+        mode: SleepNightDerivationMode = .primaryEpisode
+    ) -> [SleepNightSummary] {
         let today = calendar.startOfDay(for: now)
         let anchor = calendar.component(.hour, from: now) >= 18 ? today
             : calendar.date(byAdding: .day, value: -1, to: today)!
@@ -771,9 +1094,11 @@ final class HealthKitService: ObservableObject, HealthKitProviding {
             guard let day = calendar.date(byAdding: .day, value: -offset, to: anchor),
                   let next = calendar.date(byAdding: .day, value: 1, to: day),
                   let lower = calendar.date(bySettingHour: 18, minute: 0, second: 0, of: day),
-                  let upper = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: next) else { continue }
+                  let upper = calendar.date(bySettingHour: 15, minute: 0, second: 0, of: next) else { continue }
             let samples = segments.filter { $0.start >= lower && $0.start < upper && $0.start <= now }
-            if let summary = sleepNightSummary(from: samples, nightStart: day) { summaries.append(summary) }
+            if let summary = sleepNightSummary(from: samples, nightStart: day, mode: mode) {
+                summaries.append(summary)
+            }
         }
         return summaries.sorted { $0.date > $1.date }
     }
@@ -790,40 +1115,22 @@ final class HealthKitService: ObservableObject, HealthKitProviding {
         
         let calendar = Calendar.current
         let now = Date()
-        
-        // Start from 'days' ago at 6 PM (typical sleep start)
-        guard let startDate = calendar.date(byAdding: .day, value: -days, to: now) else { return }
+        guard let startDate = calendar.date(byAdding: .day, value: -(days + 1), to: now) else { return }
         
         do {
-            let segments = try await fetchSleepSegments(from: startDate, to: now)
+            let segments = try await fetchSleepSegments(from: startDate, to: now, options: [])
+            let nightSummaries = Self.dashboardSleepSummaries(
+                segments: segments,
+                days: days,
+                through: now,
+                calendar: calendar,
+                mode: .overnightSplitAware
+            )
             
-            // Group segments by night (6 PM to 6 PM next day)
-            var nightSummaries: [SleepNightSummary] = []
-            
-            for dayOffset in 0..<days {
-                guard let nightStart = calendar.date(byAdding: .day, value: -days + dayOffset, to: now),
-                      let nightEnd = calendar.date(byAdding: .day, value: 1, to: nightStart) else { continue }
-                
-                // Get 6 PM of nightStart to 12 PM of next day
-                var components = calendar.dateComponents([.year, .month, .day], from: nightStart)
-                components.hour = 18
-                guard let windowStart = calendar.date(from: components) else { continue }
-                
-                components = calendar.dateComponents([.year, .month, .day], from: nightEnd)
-                components.hour = 12
-                guard let windowEnd = calendar.date(from: components) else { continue }
-                
-                let nightSegments = segments.filter { $0.start >= windowStart && $0.start < windowEnd }
-                
-                if let summary = analyzeSleepNight(segments: nightSegments, nightStart: nightStart) {
-                    nightSummaries.append(summary)
-                }
-            }
-            
-            sleepHistory = nightSummaries.sorted { $0.date > $1.date }
+            sleepHistory = await enrichSummariesWithBiometrics(nightSummaries, queryEnd: now, calendar: calendar)
             
             // Compute average TTFW from nights that have data
-            let validTTFWs = nightSummaries.compactMap { $0.ttfwMinutes }
+            let validTTFWs = sleepHistory.compactMap { $0.ttfwMinutes }
             if !validTTFWs.isEmpty {
                 ttfwBaseline = validTTFWs.reduce(0, +) / Double(validTTFWs.count)
                 healthKitLog.info("TTFW baseline computed: \(self.ttfwBaseline ?? 0, privacy: .private) min from \(validTTFWs.count, privacy: .public) nights")
@@ -889,7 +1196,7 @@ final class HealthKitService: ObservableObject, HealthKitProviding {
     ///   - to: End date of the range
     /// - Returns: Non-overlapping primary-night SleepSegment values for timeline display
     func fetchSegmentsForTimeline(from start: Date, to end: Date) async throws -> [SleepSegment] {
-        Self.primaryNightSegments(from: try await fetchSleepSegments(from: start, to: end))
+        Self.overnightNightSegments(from: try await fetchSleepSegments(from: start, to: end, options: [])).segments
     }
 
     func fetchNightBiometrics(
@@ -897,7 +1204,7 @@ final class HealthKitService: ObservableObject, HealthKitProviding {
         to end: Date,
         matching sleepSegments: [SleepSegment] = []
     ) async throws -> NightBiometricsSummary {
-        let range = Self.primarySleepBiometricRange(
+        let range = Self.overnightSleepBiometricRange(
             from: sleepSegments,
             fallbackStart: start,
             fallbackEnd: end
@@ -920,20 +1227,70 @@ final class HealthKitService: ObservableObject, HealthKitProviding {
         return (start, end)
     }
 
+    static func overnightSleepBiometricRange(
+        from sleepSegments: [SleepSegment],
+        fallbackStart: Date,
+        fallbackEnd: Date
+    ) -> (start: Date, end: Date) {
+        let overnight = overnightNightSegments(from: sleepSegments).segments
+        guard let start = overnight.map(\.start).min(),
+              let end = overnight.map(\.end).max(),
+              end > start else {
+            return (fallbackStart, fallbackEnd)
+        }
+        return (start, end)
+    }
+
+    private func fetchOptionalQuantitySamples(
+        type: HKQuantityTypeIdentifier,
+        from start: Date,
+        to end: Date
+    ) async -> [HKQuantitySample] {
+        do {
+            return try await fetchQuantitySamples(type: type, from: start, to: end)
+        } catch {
+            return []
+        }
+    }
+
+    private func minimumQuantityValue(samples: [HKQuantitySample], unit: HKUnit) -> Double? {
+        samples.map { $0.quantity.doubleValue(for: unit) }.min()
+    }
+
     func fetchTimelineBiometrics(from start: Date, to end: Date) async throws -> TimelineBiometrics {
+        let dailyEnd = end.addingTimeInterval(6 * 3600)
         async let heartRateSamples = fetchQuantitySamples(type: .heartRate, from: start, to: end)
         async let respiratorySamples = fetchQuantitySamples(type: .respiratoryRate, from: start, to: end)
         async let hrvSamples = fetchQuantitySamples(type: .heartRateVariabilitySDNN, from: start, to: end)
-        async let restingHeartRateSamples = fetchQuantitySamples(type: .restingHeartRate, from: start, to: end)
+        async let restingHeartRateSamples = fetchQuantitySamples(type: .restingHeartRate, from: start, to: dailyEnd)
+        async let oxygenSamples = fetchOptionalQuantitySamples(type: .oxygenSaturation, from: start, to: end)
+        async let wristTempSamples: [HKQuantitySample] = {
+            if #available(iOS 16.0, *) {
+                return await self.fetchOptionalQuantitySamples(type: .appleSleepingWristTemperature, from: start, to: dailyEnd)
+            }
+            return []
+        }()
+        async let breathingSamples: [HKQuantitySample] = {
+            if #available(iOS 18.0, *) {
+                return await self.fetchOptionalQuantitySamples(type: .appleSleepingBreathingDisturbances, from: start, to: dailyEnd)
+            }
+            return []
+        }()
 
         let heartUnit = HKUnit.count().unitDivided(by: .minute())
         let respiratoryUnit = HKUnit.count().unitDivided(by: .minute())
         let hrvUnit = HKUnit.secondUnit(with: .milli)
+        let percentUnit = HKUnit.percent()
+        let celsiusUnit = HKUnit.degreeCelsius()
+        let countUnit = HKUnit.count()
 
         let heartSamples = try await heartRateSamples
         let respiratory = try await respiratorySamples
         let hrv = try await hrvSamples
         let resting = try await restingHeartRateSamples
+        let oxygen = await oxygenSamples
+        let wristTemp = await wristTempSamples
+        let breathing = await breathingSamples
 
         let heartRate = heartSamples.map {
             HeartRateDataPoint(timestamp: $0.startDate, bpm: $0.quantity.doubleValue(for: heartUnit))
@@ -942,14 +1299,22 @@ final class HealthKitService: ObservableObject, HealthKitProviding {
             RespiratoryRateDataPoint(timestamp: $0.startDate, breathsPerMinute: $0.quantity.doubleValue(for: respiratoryUnit))
         }
         let hrvData = hrv.map {
-            HRVDataPoint(timestamp: $0.startDate, rmssd: $0.quantity.doubleValue(for: hrvUnit))
+            HRVDataPoint(timestamp: $0.startDate, valueMs: $0.quantity.doubleValue(for: hrvUnit), metric: .sdnn)
         }
+
+        let avgSpO2 = averageQuantityValue(samples: oxygen, unit: percentUnit).map { $0 * 100 }
+        let minSpO2 = minimumQuantityValue(samples: oxygen, unit: percentUnit).map { $0 * 100 }
 
         let summary = NightBiometricsSummary(
             averageHeartRate: averageQuantityValue(samples: heartSamples, unit: heartUnit),
             respiratoryRate: averageQuantityValue(samples: respiratory, unit: respiratoryUnit),
             hrvMs: averageQuantityValue(samples: hrv, unit: hrvUnit),
-            restingHeartRate: averageQuantityValue(samples: resting, unit: heartUnit)
+            restingHeartRate: averageQuantityValue(samples: resting, unit: heartUnit),
+            minHeartRate: minimumQuantityValue(samples: heartSamples, unit: heartUnit),
+            oxygenSaturationPercent: avgSpO2,
+            minOxygenSaturationPercent: minSpO2,
+            sleepingWristTemperatureCelsius: averageQuantityValue(samples: wristTemp, unit: celsiusUnit),
+            breathingDisturbances: averageQuantityValue(samples: breathing, unit: countUnit)
         )
 
         return TimelineBiometrics(
@@ -958,6 +1323,255 @@ final class HealthKitService: ObservableObject, HealthKitProviding {
             hrv: hrvData,
             summary: summary
         )
+    }
+
+    /// Batch-fetches overnight Apple Health biometrics in 7 parallel range queries
+    /// and matches each sample into the corresponding night's sleep window.
+    private func enrichSummariesWithBiometrics(
+        _ summaries: [SleepNightSummary],
+        queryEnd: Date,
+        calendar: Calendar
+    ) async -> [SleepNightSummary] {
+        guard !summaries.isEmpty, isAvailable else { return summaries }
+
+        // Cap high-density HR/SpO2 biometric lookback to 90 days for responsiveness while
+        // preserving full sleep-stage history across longer ranges.
+        let biometricCutoff = calendar.date(byAdding: .day, value: -90, to: queryEnd) ?? queryEnd.addingTimeInterval(-90 * 86_400)
+        let eligibleStarts = summaries.compactMap { $0.sleepOnset ?? $0.bedTime ?? $0.date }.filter { $0 >= biometricCutoff }
+        guard let earliest = eligibleStarts.min() else { return summaries }
+        let rangeStart = earliest.addingTimeInterval(-2 * 3600)
+        let rangeEnd = min(Date(), queryEnd.addingTimeInterval(6 * 3600))
+        guard rangeEnd > rangeStart else { return summaries }
+
+        async let hrSamples = fetchOptionalQuantitySamples(type: .heartRate, from: rangeStart, to: rangeEnd)
+        async let rrSamples = fetchOptionalQuantitySamples(type: .respiratoryRate, from: rangeStart, to: rangeEnd)
+        async let hrvSamples = fetchOptionalQuantitySamples(type: .heartRateVariabilitySDNN, from: rangeStart, to: rangeEnd)
+        async let rhrSamples = fetchOptionalQuantitySamples(type: .restingHeartRate, from: rangeStart, to: rangeEnd)
+        async let spo2Samples = fetchOptionalQuantitySamples(type: .oxygenSaturation, from: rangeStart, to: rangeEnd)
+        async let tempSamples: [HKQuantitySample] = {
+            if #available(iOS 16.0, *) {
+                return await self.fetchOptionalQuantitySamples(type: .appleSleepingWristTemperature, from: rangeStart, to: rangeEnd)
+            }
+            return []
+        }()
+        async let breathSamples: [HKQuantitySample] = {
+            if #available(iOS 18.0, *) {
+                return await self.fetchOptionalQuantitySamples(type: .appleSleepingBreathingDisturbances, from: rangeStart, to: rangeEnd)
+            }
+            return []
+        }()
+
+        let heart = await hrSamples
+        let resp = await rrSamples
+        let hrv = await hrvSamples
+        let rhr = await rhrSamples
+        let spo2 = await spo2Samples
+        let temp = await tempSamples
+        let breath = await breathSamples
+
+        let heartUnit = HKUnit.count().unitDivided(by: .minute())
+        let respUnit = HKUnit.count().unitDivided(by: .minute())
+        let hrvUnit = HKUnit.secondUnit(with: .milli)
+        let percentUnit = HKUnit.percent()
+        let celsiusUnit = HKUnit.degreeCelsius()
+        let countUnit = HKUnit.count()
+
+        return summaries.map { summary in
+            guard let onset = summary.sleepOnset ?? summary.bedTime,
+                  let wake = summary.finalWake ?? summary.observationEnd,
+                  wake > onset,
+                  onset >= biometricCutoff else {
+                return summary
+            }
+
+            let wakeDayStart = calendar.startOfDay(for: wake)
+            let wakeDayEnd = calendar.date(byAdding: .day, value: 1, to: wakeDayStart) ?? wake.addingTimeInterval(12 * 3600)
+            let dailyStart = min(onset, wakeDayStart)
+            let dailyEnd = max(wake.addingTimeInterval(4 * 3600), wakeDayEnd)
+
+            let nightHR = heart.filter { $0.startDate >= onset && $0.startDate <= wake }
+            let nightRR = resp.filter { $0.startDate >= onset && $0.startDate <= wake }
+            let nightHRV = hrv.filter { $0.startDate >= onset && $0.startDate <= wake }
+            let nightSpO2 = spo2.filter { $0.startDate >= onset && $0.startDate <= wake }
+            let nightRHR = rhr.filter { $0.startDate >= dailyStart && $0.startDate < dailyEnd }
+            let nightTemp = temp.filter { $0.startDate >= dailyStart && $0.startDate < dailyEnd }
+            let nightBreath = breath.filter { $0.startDate >= dailyStart && $0.startDate < dailyEnd }
+
+            let biometrics = NightBiometricsSummary(
+                averageHeartRate: averageQuantityValue(samples: nightHR, unit: heartUnit),
+                respiratoryRate: averageQuantityValue(samples: nightRR, unit: respUnit),
+                hrvMs: averageQuantityValue(samples: nightHRV, unit: hrvUnit),
+                restingHeartRate: averageQuantityValue(samples: nightRHR, unit: heartUnit),
+                minHeartRate: minimumQuantityValue(samples: nightHR, unit: heartUnit),
+                oxygenSaturationPercent: averageQuantityValue(samples: nightSpO2, unit: percentUnit).map { $0 * 100 },
+                minOxygenSaturationPercent: minimumQuantityValue(samples: nightSpO2, unit: percentUnit).map { $0 * 100 },
+                sleepingWristTemperatureCelsius: averageQuantityValue(samples: nightTemp, unit: celsiusUnit),
+                breathingDisturbances: averageQuantityValue(samples: nightBreath, unit: countUnit)
+            )
+
+            var enriched = summary
+            enriched.biometrics = biometrics.hasAnyMetric ? biometrics : nil
+            return enriched
+        }
+    }
+
+    // MARK: - Live Per-Metric Diagnostics
+
+    /// Probes every Apple Health metric DoseTap reads over the last `days` days.
+    /// Empty results indicate either no samples in the window or read permission turned off in Health.
+    func runDiagnostics(days: Int = 14) async -> [MetricDiagnostic] {
+        guard isAvailable else { return [] }
+        let now = Date()
+        let calendar = Calendar.current
+        let start = calendar.date(byAdding: .day, value: -days, to: now) ?? now.addingTimeInterval(-Double(days) * 86_400)
+
+        let heartUnit = HKUnit.count().unitDivided(by: .minute())
+        let hrvUnit = HKUnit.secondUnit(with: .milli)
+        let percentUnit = HKUnit.percent()
+        let celsiusUnit = HKUnit.degreeCelsius()
+        let countUnit = HKUnit.count()
+
+        enum SampleProbeResult {
+            case success([HKQuantitySample])
+            case failure(String)
+        }
+
+        enum SleepProbeResult {
+            case success([SleepSegment])
+            case failure(String)
+        }
+
+        func probeQuantity(_ type: HKQuantityTypeIdentifier) async -> SampleProbeResult {
+            do {
+                return .success(try await self.fetchQuantitySamples(type: type, from: start, to: now))
+            } catch {
+                return .failure(error.localizedDescription)
+            }
+        }
+
+        func makeQuantityDiagnostic(
+            id: String,
+            name: String,
+            detail: String,
+            result: SampleProbeResult,
+            unit: HKUnit,
+            format: (Double) -> String
+        ) -> MetricDiagnostic {
+            switch result {
+            case .success(let samples):
+                let latest = samples.last.map { format($0.quantity.doubleValue(for: unit)) }
+                return MetricDiagnostic(
+                    id: id,
+                    name: name,
+                    detail: detail,
+                    sampleCount: samples.count,
+                    latestReading: latest,
+                    status: samples.isEmpty ? .noRecentSamples : .readable
+                )
+            case .failure(let message):
+                return MetricDiagnostic(id: id, name: name, detail: detail, sampleCount: 0, latestReading: nil, status: .queryError(message))
+            }
+        }
+
+        async let sleepProbe: SleepProbeResult = {
+            do {
+                return .success(try await self.fetchSleepSegments(from: start, to: now, options: []))
+            } catch {
+                return .failure(error.localizedDescription)
+            }
+        }()
+        async let hrProbe = probeQuantity(.heartRate)
+        async let rhrProbe = probeQuantity(.restingHeartRate)
+        async let hrvProbe = probeQuantity(.heartRateVariabilitySDNN)
+        async let rrProbe = probeQuantity(.respiratoryRate)
+        async let spo2Probe = probeQuantity(.oxygenSaturation)
+        async let tempProbe: SampleProbeResult? = {
+            if #available(iOS 16.0, *) {
+                return await probeQuantity(.appleSleepingWristTemperature)
+            }
+            return nil
+        }()
+        async let breathProbe: SampleProbeResult? = {
+            if #available(iOS 18.0, *) {
+                return await probeQuantity(.appleSleepingBreathingDisturbances)
+            }
+            return nil
+        }()
+
+        let sleepResult = await sleepProbe
+        let sleepDiag: MetricDiagnostic
+        switch sleepResult {
+        case .success(let segments):
+            let nights = Self.dashboardSleepSummaries(segments: segments, days: days, through: now, calendar: calendar, mode: .overnightSplitAware)
+            let latest = nights.first.map { summary -> String in
+                let h = Int(summary.totalSleepMinutes) / 60
+                let m = Int(summary.totalSleepMinutes.rounded()) % 60
+                let stagesNote = summary.hasStageBreakdown ? " (with stages)" : ""
+                return "\(h)h \(m)m\(stagesNote)"
+            }
+            sleepDiag = MetricDiagnostic(
+                id: "sleepAnalysis",
+                name: "Sleep Analysis",
+                detail: "Sleep stages, onset, wake & TTFW",
+                sampleCount: nights.count,
+                latestReading: latest,
+                status: nights.isEmpty ? .noRecentSamples : .readable
+            )
+        case .failure(let message):
+            sleepDiag = MetricDiagnostic(id: "sleepAnalysis", name: "Sleep Analysis", detail: "Sleep stages, onset, wake & TTFW", sampleCount: 0, latestReading: nil, status: .queryError(message))
+        }
+
+        let hrDiag = makeQuantityDiagnostic(
+            id: "heartRate", name: "Heart Rate", detail: "Overnight average & minimum bpm",
+            result: await hrProbe, unit: heartUnit, format: { String(format: "%.0f bpm", $0) }
+        )
+        let rhrDiag = makeQuantityDiagnostic(
+            id: "restingHeartRate", name: "Resting Heart Rate", detail: "Daily resting heart rate",
+            result: await rhrProbe, unit: heartUnit, format: { String(format: "%.0f bpm", $0) }
+        )
+        let hrvDiag = makeQuantityDiagnostic(
+            id: "hrvSDNN", name: "HRV (SDNN)", detail: "Apple Watch SDNN (distinct from WHOOP RMSSD)",
+            result: await hrvProbe, unit: hrvUnit, format: { String(format: "%.0f ms", $0) }
+        )
+        let rrDiag = makeQuantityDiagnostic(
+            id: "respiratoryRate", name: "Respiratory Rate", detail: "Overnight breaths per minute",
+            result: await rrProbe, unit: heartUnit, format: { String(format: "%.1f brpm", $0) }
+        )
+        let spo2Diag = makeQuantityDiagnostic(
+            id: "oxygenSaturation", name: "Blood Oxygen (SpO2)", detail: "Overnight average & min SpO2",
+            result: await spo2Probe, unit: percentUnit, format: { String(format: "%.0f%%", $0 * 100) }
+        )
+        let tempResult = await tempProbe
+        let tempDiag: MetricDiagnostic
+        if let tempResult {
+            tempDiag = makeQuantityDiagnostic(
+                id: "sleepingWristTemp", name: "Sleeping Wrist Temp", detail: "Apple Watch Series 8 / Ultra+",
+                result: tempResult, unit: celsiusUnit, format: { Self.formatWristTemperature(celsius: $0) }
+            )
+        } else {
+            tempDiag = MetricDiagnostic(id: "sleepingWristTemp", name: "Sleeping Wrist Temp", detail: "Requires iOS 16+", sampleCount: 0, latestReading: nil, status: .unsupportedOS)
+        }
+
+        let breathResult = await breathProbe
+        let breathDiag: MetricDiagnostic
+        if let breathResult {
+            breathDiag = makeQuantityDiagnostic(
+                id: "breathingDisturbances", name: "Breathing Disturbances", detail: "Overnight breathing index (iOS 18+)",
+                result: breathResult, unit: countUnit, format: { String(format: "%.1f", $0) }
+            )
+        } else {
+            breathDiag = MetricDiagnostic(id: "breathingDisturbances", name: "Breathing Disturbances", detail: "Requires iOS 18+", sampleCount: 0, latestReading: nil, status: .unsupportedOS)
+        }
+
+        return [sleepDiag, hrDiag, rhrDiag, hrvDiag, rrDiag, spo2Diag, tempDiag, breathDiag]
+    }
+
+    nonisolated static func formatWristTemperature(celsius: Double) -> String {
+        let measurement = Measurement(value: celsius, unit: UnitTemperature.celsius)
+        let formatter = MeasurementFormatter()
+        formatter.unitOptions = .naturalScale
+        formatter.numberFormatter.maximumFractionDigits = 1
+        return formatter.string(from: measurement)
     }
     
     /// Convert HealthKit sleep stage to timeline display stage
