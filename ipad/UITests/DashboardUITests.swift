@@ -164,19 +164,29 @@ final class DashboardUITests: XCTestCase {
         let sidebar = app.descendants(matching: .any).matching(identifier: "dashboard-sidebar").firstMatch
         let navigation = app.navigationBars["DoseTap Dashboard"].firstMatch
         let footer = app.staticTexts["Read-only companion"].firstMatch
+        let button = sidebar.buttons[title].firstMatch
         for _ in 0..<12 {
-            let button = sidebar.buttons[title].firstMatch
-            let top = max(sidebar.frame.minY, navigation.exists ? navigation.frame.maxY : sidebar.frame.minY) + 4
-            let bottom = min(sidebar.frame.maxY, footer.exists ? footer.frame.minY : sidebar.frame.maxY) - 4
-            if button.exists, button.frame.height > 0, button.frame.minY >= top,
-               button.frame.maxY <= bottom, button.isHittable {
+            let bounds = sidebar.frame
+            let top = max(bounds.minY, navigation.exists ? navigation.frame.maxY : bounds.minY) + 4
+            let bottom = min(bounds.maxY, footer.exists ? footer.frame.minY : bounds.maxY) - 4
+            guard bottom > top else { break }
+            let row = button.exists ? button.frame : nil
+            if let row, row.height > 0, row.minY >= top, row.maxY <= bottom, button.isHittable {
                 button.tap()
                 if app.navigationBars[title].waitForExistence(timeout: 5) { return }
-            } else if button.exists, button.frame.minY < top {
-                sidebar.swipeDown(velocity: .slow)
-            } else {
-                sidebar.swipeUp(velocity: .slow)
+                continue
             }
+
+            // Full swipes can jump past the same tall row in both directions.
+            // Move toward the visible center and pause before lifting to stop momentum.
+            let center = (top + bottom) / 2
+            let limit = (bottom - top) * 0.45
+            let offset = row.map { center - $0.midY } ?? -limit
+            let drag = min(limit, max(-limit, offset))
+            let start = sidebar.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: bounds.width / 2, dy: center - bounds.minY - drag / 2))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: drag)),
+                        withVelocity: .slow, thenHoldForDuration: 0.2)
         }
         capture("Sidebar failed to select " + title)
         let hierarchy = XCTAttachment(string: app.debugDescription)
