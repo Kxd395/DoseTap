@@ -370,34 +370,47 @@ final class AlarmAndSetupRegressionTests: XCTestCase {
 
     func test_setupWarnings_doNotBlockProceed() async {
         let service = SetupWizardService()
-        service.currentStep = 2
-        service.userConfig.medicationProfile.medicationName = "XYWAV"
-        service.userConfig.medicationProfile.doseMgDose1 = 225
-        service.userConfig.medicationProfile.doseMgDose2 = 300
-        service.userConfig.medicationProfile.dosesPerBottle = 60
+        service.currentStep = 3
+        let minimum = service.userConfig.doseWindow.minMinutes
+        service.userConfig.doseWindow.defaultTargetMinutes = minimum
 
         service.validateCurrentStep()
 
         XCTAssertTrue(service.validationErrors.isEmpty, "Warning-only config should not produce blocking errors.")
-        XCTAssertFalse(service.validationWarnings.isEmpty, "Warning should still be surfaced to the user.")
+        XCTAssertEqual(service.validationWarnings, ["Target is very close to minimum window"])
         XCTAssertTrue(service.canProceed, "Warnings should not block navigation.")
 
         service.nextStep()
-        XCTAssertEqual(service.currentStep, 3, "Wizard should advance when only warnings are present.")
+        XCTAssertEqual(service.currentStep, 4, "Wizard should advance when only warnings are present.")
+    }
+
+    func test_setupMedicationStepAllowsDeferringSupply() async {
+        let service = SetupWizardService()
+        service.currentStep = 2
+        service.userConfig.medicationProfile.medicationName = "XYWAV"
+        // Dose amounts and bottle counts are no longer collected on this step.
+        service.userConfig.medicationProfile.doseMgDose1 = 0
+        service.userConfig.medicationProfile.doseMgDose2 = 0
+        service.userConfig.medicationProfile.dosesPerBottle = 0
+
+        XCTAssertTrue(service.validationErrors.isEmpty)
+        XCTAssertTrue(service.validationWarnings.isEmpty)
+        XCTAssertTrue(service.canProceed)
+        service.nextStep()
+        XCTAssertEqual(service.currentStep, 3)
     }
 
     func test_setupErrors_stillBlockProceed() async {
         let service = SetupWizardService()
         service.currentStep = 2
         service.userConfig.medicationProfile.medicationName = ""
-        service.userConfig.medicationProfile.doseMgDose1 = 0
-        service.userConfig.medicationProfile.doseMgDose2 = 0
-        service.userConfig.medicationProfile.dosesPerBottle = 0
 
         service.validateCurrentStep()
 
-        XCTAssertFalse(service.validationErrors.isEmpty, "Hard validation errors must still be enforced.")
+        XCTAssertEqual(service.validationErrors, ["Medication name is required"])
         XCTAssertFalse(service.canProceed, "Wizard must block continuation on blocking errors.")
+        service.nextStep()
+        XCTAssertEqual(service.currentStep, 2)
     }
 
     func test_setupValidation_refreshesImmediately_whenUserEditsStepFields() async {
