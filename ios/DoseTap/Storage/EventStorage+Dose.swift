@@ -398,6 +398,22 @@ extension EventStorage {
                 ]
             }
 
+            // Carry only the reviewed alarm choice forward. Amounts and timing precision
+            // come from the new report, and the original row stays in the audit trail.
+            func dose1Metadata() throws -> [String: Any] {
+                var metadata = baseMeta()
+                let originals = existingManaged.filter { $0.eventType == "dose1" }
+                if originals.count == 1, let raw = originals[0].metadata {
+                    guard let original = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] else {
+                        throw MedicationStorageInjectedFailure(code: .precondition, detail: "Original reminder choice could not be read.")
+                    }
+                    for key in ["reminder_interval_minutes", "dose2_reminder_enabled"] {
+                        metadata[key] = original[key]
+                    }
+                }
+                return metadata
+            }
+
             switch plan.dose1 {
             case .unrecorded:
                 break
@@ -407,7 +423,7 @@ extension EventStorage {
                 newRows.append(("dose1_skipped", recordedAt, meta))
             case .taken(let date, let approximate, let amountMg):
                 resolvedDose1Time = date
-                var meta = baseMeta()
+                var meta = try dose1Metadata()
                 if approximate { meta["time_precision"] = "approximate" }
                 if let amountMg {
                     meta["amount_mg"] = amountMg
@@ -417,7 +433,7 @@ extension EventStorage {
             case .takenUnknownTime(let amountMg):
                 let anchor = unknownDose1Anchor(sessionDate: review.sessionDate, before: plan.dose2.concreteTime, bounds: bounds)
                 resolvedDose1Time = anchor
-                var meta = baseMeta()
+                var meta = try dose1Metadata()
                 meta["time_precision"] = "unknown"
                 if let amountMg {
                     meta["amount_mg"] = amountMg

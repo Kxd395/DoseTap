@@ -139,6 +139,8 @@ edit check-ins, medication records, provider associations or stored/export value
 
 ### Dose 1 reminder review (DOSETAP-71)
 
+- Editing an existing Dose 1 in Edit Night Doses preserves that night's confirmed reminder interval and alarm choice. The corrected occurrence determines the deadline. Editing a dose must not change the usual preference.
+
 - Dose 1 review separates the reported occurrence from its recording time and tonight's Dose 2 reminder interval. The reviewed interval uses the existing 165/180/195/210/225-minute choices; it does not change the medication window. Opening, cancelling, or selecting a preset writes nothing.
 - A review challenge is single-use, bound to the current session identity and treatment date, and invalidated on backgrounding. Confirmation rechecks the session and existing dose before writing. Now is captured at confirmation; earlier occurrences must be finite, nonfuture and in the current treatment night. Other historical nights use History.
 - The dose commits before alarm scheduling. New review metadata retains recorded-at time, source surface, and selected reminder interval. An optional usual-interval update occurs only after the dose commit; a tonight-only choice leaves the existing preference untouched. Existing records and schemas are unchanged.

@@ -224,6 +224,35 @@ final class SystemDoseAlarmTests: XCTestCase {
                 fifteenMinWarning: true, fiveMinWarning: true, soundEnabled: false, criticalAlertsEnabled: false,
                 snoozeDurationMinutes: 10, maxSnoozes: 3) }, systemWakeAlarm: native)
     }
+    private struct EditClock: DateProviding {
+        let instant: Date
+        func now() -> Date { instant }
+    }
+
+    func testEditingDose1KeepsTonightIntervalAndReschedulesFromCorrectedTime() async throws {
+        let first = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-02T02:00:00Z"))
+        let now = first.addingTimeInterval(3600)
+        let native = Native(), alarm = service(native, now: now)
+        let repo = SessionRepository(storage: .inMemory(), notificationScheduler: FakeNotificationScheduler(),
+            clock: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+        let usual = UserSettingsManager.shared.targetIntervalMinutes
+        let selected = usual == 225 ? 165 : 225
+        let metadata = #"{"reminder_interval_minutes":\#(selected),"dose2_reminder_enabled":true}"#
+        XCTAssertTrue(repo.setDose1Time(first, metadata: metadata).isCommitted)
+        let review = try repo.historySnapshot(sessionDate: XCTUnwrap(repo.activeSessionDate))
+        let edited = first.addingTimeInterval(600)
+        let plan = NightDoseEditPlan(dose1: .taken(at: edited, approximate: false, amountMg: nil),
+                                     dose2: .unrecorded, reason: "Corrected first time")
+        let coordinator = DoseActionCoordinator(core: DoseTapCore(), alarmService: alarm,
+            dateProvider: EditClock(instant: now), sessionRepo: repo)
+        _ = await coordinator.saveNightDoseEditPlan(plan, review: review, surface: "tonight", source: "test")
+        repo.reload()
+        XCTAssertEqual(repo.dose1Time, edited)
+        XCTAssertEqual(repo.activeDoseTargetMinutes, selected)
+        XCTAssertEqual(native.target, edited.addingTimeInterval(Double(selected) * 60))
+        XCTAssertEqual(UserSettingsManager.shared.targetIntervalMinutes, usual)
+    }
+
     func testSystemAlarmSchedulesDespiteSeparateNotificationDenialAndKeepsAbsoluteTarget() async {
         let native = Native(), notifications = Notifications(), now = Date()
         let alarm = service(native, notifications, now: now)
