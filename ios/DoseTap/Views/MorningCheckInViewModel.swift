@@ -330,7 +330,7 @@ class MorningCheckInViewModel: ObservableObject {
     }
 
     var isDose2EstimateBeforeDose1: Bool {
-        guard let second = reconcileDose2Time,
+        guard !loggedDose1UnknownTime, let second = reconcileDose2Time,
               let first = loggedDose1Time ?? (reconcileDose1Taken ? reconcileDose1Time : nil) else { return false }
         return second <= first
     }

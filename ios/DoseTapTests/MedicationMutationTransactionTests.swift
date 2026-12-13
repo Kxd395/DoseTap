@@ -909,6 +909,70 @@ final class MedicationMutationTransactionTests: XCTestCase {
     }
 
     @MainActor
+    func testMorningUnknownFirstAndEstimatedSecondPreserveBothReportsWithoutTiming() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-02T05:00:00Z"))
+        let repo = SessionRepository(storage: .inMemory(), notificationScheduler: FakeNotificationScheduler(),
+            clock: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+        let (id, date) = repo.ensureActiveSession(for: now, reason: "morning")
+        let model = MorningCheckInViewModel(sessionId: id, sessionDate: date, loadRememberedSettings: false)
+        model.loggedDose1Time = nil
+        model.loggedDose2Time = nil
+        model.dose1Reconciliation = .takenUnknownTime
+        model.dose2Reconciliation = .taken
+        // Earlier than the default 22:00 sorting timestamp.
+        let second = now.addingTimeInterval(-8 * 3600)
+        model.reconcileDose2Time = second
+        let result = model.applyDoseReconciliation(using: repo)
+        XCTAssertEqual(result?.isCommitted, true, result?.failure?.detail ?? "No report saved")
+        repo.reload()
+        let rows = try repo.historySnapshot(sessionDate: date).events
+        let first = try XCTUnwrap(rows.first { $0.eventType == "dose1" })
+        XCTAssertTrue(first.hasUnknownOccurrenceTime)
+        let saved = try XCTUnwrap(rows.first { $0.eventType == "dose2" })
+        XCTAssertEqual(saved.timestamp, second)
+        XCTAssertTrue(saved.hasApproximateOccurrence)
+        XCTAssertFalse(saved.metadata?.contains("is_early") == true)
+        XCTAssertFalse(saved.metadata?.contains("is_late") == true)
+        XCTAssertNil(model.dose2Timing)
+        XCTAssertLessThan(first.timestamp, second)
+        let summary = try XCTUnwrap(repo.storage.fetchRecentSessionsLocal(days: 30).first { $0.sessionDate == date })
+        XCTAssertNil(summary.intervalMinutes)
+    }
+
+    @MainActor
+    func testMorningTimedSecondRequiresFirstReportAndKeepsAnExistingUnknownTime() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-02T05:00:00Z"))
+        let repo = SessionRepository(storage: .inMemory(), notificationScheduler: FakeNotificationScheduler(),
+            clock: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+        let (id, date) = repo.ensureActiveSession(for: now, reason: "morning")
+        let model = MorningCheckInViewModel(sessionId: id, sessionDate: date, loadRememberedSettings: false)
+        let second = now.addingTimeInterval(-8 * 3600)
+        model.configureDoseReconciliationState(using: repo)
+        model.dose2Reconciliation = .taken
+        model.reconcileDose2Time = second
+        XCTAssertEqual(model.applyDoseReconciliation(using: repo)?.isCommitted, false)
+        XCTAssertNil(repo.dose2Time)
+
+        let first = repo.reconcileDose1UnknownTime(sessionDate: date, amountMg: nil, missingForSessionId: id)
+        XCTAssertTrue(first.isCommitted)
+        repo.reload()
+        model.configureDoseReconciliationState(using: repo)
+        XCTAssertTrue(model.loggedDose1UnknownTime)
+        model.dose2Reconciliation = .taken
+        model.reconcileDose2Time = second
+        XCTAssertFalse(model.isDose2EstimateBeforeDose1)
+        XCTAssertNil(model.dose2Timing)
+        let result = model.applyDoseReconciliation(using: repo)
+        XCTAssertEqual(result?.isCommitted, true, result?.failure?.detail ?? "No report saved")
+        repo.reload()
+        XCTAssertEqual(repo.dose2Time, second)
+        XCTAssertNil(repo.dose1TimeForReminders)
+        let rows = try repo.historySnapshot(sessionDate: date).events
+        XCTAssertEqual(rows.filter { $0.eventType == "dose1" && $0.hasUnknownOccurrenceTime }.count, 1)
+        XCTAssertEqual(rows.filter { $0.eventType == "dose2" && $0.hasApproximateOccurrence }.count, 1)
+    }
+
+    @MainActor
     func testMorningCheckInBlocksSilentDropOfUnconfirmedEstimateDraft() throws {
         let db = EventStorage.inMemory()
         let iso = ISO8601DateFormatter()

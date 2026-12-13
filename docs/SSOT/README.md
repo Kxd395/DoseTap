@@ -653,6 +653,8 @@ collections it does not own. History → Diary records opens each original recor
 
 ## Missing overnight dose timing and morning dose audit (DOSETAP-34, DOSETAP-103)
 
+A reported Dose 1 with unknown time can accompany an estimated Dose 2. Preserve both precision labels. Compare the order and classify the interval only when both occurrence times are available. A missing Dose 1 still blocks a Dose 2 backfill. A sorting timestamp must never trigger removal of an unknown-time pair during reload.
+
 Morning Check-In pins a top **Last Night's Doses** audit card whenever Dose 1 or Dose 2 is missing or flagged (early, late, estimated, or unknown-time); complete in-window nights collapse to a one-line summary.
 
 Morning reconciliation supports four explicit choices for a missing dose:

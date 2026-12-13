@@ -142,11 +142,12 @@ extension MorningCheckInViewModel {
             return .failed(.init(operation: .reconcileDoseState, code: .precondition, stage: .preflight,
                                  detail: "Choose an estimated time within treatment night \(sessionDate). Use History for another night."))
         }
-        if let second, availableFirst.map({ $0 < second }) != true {
+        let firstTimeUnknown = firstUnknown || (loggedDose1Time != nil && loggedDose1UnknownTime)
+        if let second, !firstTimeUnknown, availableFirst.map({ $0 < second }) != true {
             return .failed(.init(operation: .reconcileDoseState, code: .precondition, stage: .preflight,
                                  detail: doseOrderReview?.firstDoseToMove != nil ? "Dose 2 must follow Dose 1. If the saved entry was your second dose, choose “This was Dose 2” at the top of this form." : "Dose 2 needs a recorded or estimated Dose 1 time before it. You can clear the estimate to save only your morning answers."))
         }
-        if let first, let loggedDose2Time, first >= loggedDose2Time {
+        if let first, let loggedDose2Time, !loggedDose2UnknownTime, first >= loggedDose2Time {
             return .failed(.init(operation: .reconcileDoseState, code: .precondition, stage: .preflight,
                                  detail: "The estimated Dose 1 time must be before the recorded Dose 2 time."))
         }
@@ -185,7 +186,8 @@ extension MorningCheckInViewModel {
             let result = sessionRepo.reconcileDose1UnknownTime(
                 sessionDate: sessionDate,
                 amountMg: confirmedDose1Amount,
-                missingForSessionId: sessionId
+                missingForSessionId: sessionId,
+                before: second ?? (loggedDose2UnknownTime ? nil : loggedDose2Time)
             )
             guard result.isCommitted else { return result }
             loggedDose1Time = result.receipt?.timestamp
@@ -202,7 +204,8 @@ extension MorningCheckInViewModel {
                 reason: selectedDose2TakenReasonRawValue,
                 reasonNotes: selectedDose2ReasonNotes,
                 estimatedForSessionId: sessionId,
-                expectedDose1Time: availableFirst
+                expectedDose1Time: loggedDose1Time,
+                expectedDose1UnknownTime: firstTimeUnknown
             )
             guard result.isCommitted else { return result }
             lastMutation = result

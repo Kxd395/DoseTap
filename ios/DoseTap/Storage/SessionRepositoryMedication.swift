@@ -241,7 +241,8 @@ public extension SessionRepository {
     func reconcileDose1UnknownTime(
         sessionDate: String,
         amountMg: Int?,
-        missingForSessionId: String? = nil
+        missingForSessionId: String? = nil,
+        before second: Date? = nil
     ) -> MedicationMutationResult {
         guard let identity = storage.medicationSessionIdentity(nil, sessionDate: sessionDate) else {
             return failedMedicationMutation(operation: .reconcileDoseState, detail: "Select a specific medication session before reconciliation.", sessionId: nil)
@@ -250,7 +251,7 @@ public extension SessionRepository {
             return failedMedicationMutation(operation: .reconcileDoseState, detail: "The treatment night changed. Reload before reviewing.", sessionId: identity)
         }
         let bounds = treatmentNightEstimateBounds(for: sessionDate)
-        let anchorTime = min(bounds.upperBound, bounds.lowerBound.addingTimeInterval(6 * 3600))
+        let anchorTime = storage.unknownDose1Anchor(sessionDate: sessionDate, before: second, bounds: bounds)
         let metadata = morningDoseEventMetadata(
             eventType: .dose1, sessionDate: sessionDate,
             amountMg: amountMg, amountSource: amountMg != nil ? "user_entered" : nil,

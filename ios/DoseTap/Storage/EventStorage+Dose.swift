@@ -1474,6 +1474,7 @@ extension EventStorage {
         sessionId: String? = nil,
         metadata: String?,
         expectedDose1Time: Date? = nil,
+        expectedDose1UnknownTime: Bool? = nil,
         onlyIfDose2Missing: Bool = false,
         onlyIfMorningOutcomeMissing: Bool = false,
         workWarning: WorkWakeWarning? = nil,
@@ -1524,7 +1525,8 @@ extension EventStorage {
             }
             if let expectedDose1Time {
                 let originals = fetchDoseEvents(sessionId: resolvedSessionId, sessionDate: sessionDate).filter { $0.eventType == "dose1" }
-                guard originals.count == 1, originals.first?.timestamp == expectedDose1Time else {
+                guard originals.count == 1, originals.first?.timestamp == expectedDose1Time,
+                      expectedDose1UnknownTime == nil || originals.first?.hasUnknownOccurrenceTime == expectedDose1UnknownTime else {
                     throw MedicationStorageInjectedFailure(code: .precondition, detail: "Dose 1 changed. Reload before correcting this session.")
                 }
             }
