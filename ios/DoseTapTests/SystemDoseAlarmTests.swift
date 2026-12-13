@@ -286,6 +286,28 @@ final class SystemDoseAlarmTests: XCTestCase {
         XCTAssertNil(native.target)
     }
 
+    func testRetryStopsWhenDose1PrecisionChangesAtTheSameStoredTimestamp() async throws {
+        let first = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-01T22:00:00Z"))
+        let now = first.addingTimeInterval(135 * 60)
+        let native = Native(), alarm = service(native, now: now)
+        let repo = SessionRepository(storage: .inMemory(), notificationScheduler: FakeNotificationScheduler(),
+            clock: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+        XCTAssertTrue(repo.setDose1Time(first).isCommitted)
+        let review = try repo.historySnapshot(sessionDate: XCTUnwrap(repo.activeSessionDate))
+        let coordinator = DoseActionCoordinator(core: DoseTapCore(), alarmService: alarm,
+            dateProvider: EditClock(instant: now), sessionRepo: repo)
+        native.onSchedule = {
+            let plan = NightDoseEditPlan(dose1: .takenUnknownTime(amountMg: nil),
+                                         dose2: .unrecorded, reason: "Cannot remember time")
+            XCTAssertTrue(repo.saveNightDoseEditPlan(plan, review: review, surface: "tonight", source: "test").isCommitted)
+        }
+        let result = await coordinator.retryDose1Alarm(sessionId: review.sessionId, dose1: first, targetMinutes: 225)
+        XCTAssertEqual(repo.dose1Time, first)
+        XCTAssertNil(repo.dose1TimeForReminders)
+        XCTAssertNil(native.target)
+        guard case .blocked = result else { return XCTFail("An in-flight retry must stop after a change to unknown time") }
+    }
+
     func testSystemAlarmSchedulesDespiteSeparateNotificationDenialAndKeepsAbsoluteTarget() async {
         let native = Native(), notifications = Notifications(), now = Date()
         let alarm = service(native, notifications, now: now)

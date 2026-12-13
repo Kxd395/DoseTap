@@ -111,17 +111,25 @@ final class DoseActionCoordinator: ObservableObject {
         if !reminderEnabled { return await disableDose1Reminders(sessionId: sessionId, dose1: dose1) }
         alarmService.allowDose2Reminders()
         let wake = await alarmService.scheduleDose2Alarm(at: dose1.addingTimeInterval(Double(targetMinutes) * 60), dose1Time: dose1)
-        guard dose1AlarmStillApplies(sessionId: sessionId, dose1: dose1) else {
-            return .blocked(reason: "The dose or session changed during alarm setup.")
-        }
+        if let interruption = await checkAlarmRetry(sessionId: sessionId, dose1: dose1) { return interruption }
         let reminders = await alarmService.scheduleDose2Reminders(dose1Time: dose1)
-        guard dose1AlarmStillApplies(sessionId: sessionId, dose1: dose1) else {
-            return .blocked(reason: "The dose or session changed during alarm setup.")
-        }
+        if let interruption = await checkAlarmRetry(sessionId: sessionId, dose1: dose1) { return interruption }
         let failures = [wake, reminders].compactMap(\.failure)
         if !failures.isEmpty { return .attentionRequired(message: failures.map(\.userMessage).joined(separator: " ")) }
         guard alarmService.alarmScheduled else { return .attentionRequired(message: "Dose 1 is recorded. The Dose 2 alarm is not enabled or no future alarm is scheduled.") }
         return .success(message: "Dose 2 alarm scheduled. Dose 1 was not changed.")
+    }
+
+    /// A change to unknown precision can leave the same timestamp in the snapshot.
+    /// Verify the event again after each scheduling operation and remove stale alarms.
+    private func checkAlarmRetry(sessionId: String, dose1: Date) async -> ActionResult? {
+        guard let repo = sessionRepo, dose1AlarmStillApplies(sessionId: sessionId, dose1: dose1) else {
+            return .blocked(reason: "The dose or session changed during alarm setup.")
+        }
+        guard repo.dose1TimeForReminders == nil else { return nil }
+        let cleanup = await alarmService.completeDose2Reminders(sessionId: sessionId, activeSessionId: { repo.activeSessionId })
+        if let warning = cleanup.warning { return .attentionRequired(message: warning) }
+        return .blocked(reason: "Review the Dose 1 time before scheduling reminders.")
     }
 
     /// Directly undoes a just-recorded Dose 1 while the review sheet is still open,

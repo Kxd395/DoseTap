@@ -157,7 +157,7 @@ final class AppContainer: ObservableObject {
                     }
 
                 case .snooze(let mins):
-                    let restoredAlarm = await alarmService.undoSnooze(minutes: mins, dose1Time: sessionRepository.dose1Time)
+                    let restoredAlarm = await alarmService.undoSnooze(minutes: mins, dose1Time: sessionRepository.dose1TimeForReminders)
                     if restoredAlarm {
                         if sessionRepository.decrementSnoozeCount().isCommitted {
                             appContainerLog.info("Undid snooze of \(mins) minutes")
