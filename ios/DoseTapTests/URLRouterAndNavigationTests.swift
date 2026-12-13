@@ -459,10 +459,13 @@ final class URLRouterTests: XCTestCase {
         XCTAssertTrue(router.feedbackMessage.count > 0, "Should set feedback message")
     }
     
-    func test_skip_setsLastAction() {
+    func test_skip_setsLastAction() async {
         let url = URL(string: "dosetap://skip")!
-        _ = router.handle(url)
-        XCTAssertTrue(router.feedbackMessage.count > 0, "Should set feedback message")
+        XCTAssertTrue(router.handle(url))
+        XCTAssertEqual(router.lastAction, .skip)
+        await router.waitForPendingActions()
+        XCTAssertEqual(router.feedbackMessage, "Take Dose 1 first")
+        XCTAssertFalse(SessionRepository.shared.dose2Skipped)
     }
 
     func test_skipDeepLink_blocksBeforeWindow_withoutMutation() async {
