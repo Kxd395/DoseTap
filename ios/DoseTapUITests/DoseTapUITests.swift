@@ -1577,15 +1577,33 @@ final class DoseTapUITests: XCTestCase {
         captureDashboard("Morning questionnaire initial viewport")
         let morningWake = app.buttons["morning-dose2-wake-review"]
         let editor = app.navigationBars["Wake & Next Day"]
-        for index in 0..<14 where !morningWake.isHittable && !editor.exists {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
-                .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48)))
-            if index < 4 { captureDashboard("Morning wake review scroll \(index)") }
+        let footer = app.buttons["morning-check-in-submit"]
+        app.buttons["morning-section-menu"].tap()
+        app.buttons["Night context"].tap()
+        XCTAssertTrue(footer.waitForExistence(timeout: 5))
+        // XCTest can report the row as hittable behind the pinned review button.
+        // Keep the entire row clear of both bars and correct any overscroll.
+        let top = app.navigationBars["Morning Check-In"].frame.maxY
+        let bottom = footer.frame.minY
+        func wakeReviewIsVisible() -> Bool {
+            guard morningWake.exists else { return false }
+            let frame = morningWake.frame
+            return !frame.isEmpty && frame.minY > top && frame.maxY < bottom && morningWake.isHittable
+        }
+        for _ in 0..<8 {
+            if editor.exists || wakeReviewIsVisible() { break }
+            let moveUp = !morningWake.exists || morningWake.frame.midY > (top + bottom) / 2
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: moveUp ? 0.68 : 0.38))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: moveUp ? 0.38 : 0.68))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
         }
         // A drag beginning on this large button can activate it while revealing
         // the card. Do not continue scrolling the editor over its parent button.
         if !editor.exists {
-            XCTAssertTrue(morningWake.isHittable)
+            guard wakeReviewIsVisible() else {
+                XCTFail("Dose 2 wake review must be visible above Review History Answers")
+                return
+            }
             XCTAssertTrue(morningWake.label.contains(expected), "Morning review must show the same Dose 2 answer")
             captureDashboard("Morning questionnaire reviews the same Dose 2 wake answer")
             morningWake.tap()
