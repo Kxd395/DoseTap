@@ -38,7 +38,8 @@ final class DashboardUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["3h 0m"].firstMatch.exists)
         capture("Native iPad overview")
         app.buttons["Medications"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["SYNTHETIC medication · 15 mg"].waitForExistence(timeout: 5))
+        let medicationRow = app.staticTexts["SYNTHETIC medication · 15 mg"]
+        XCTAssertTrue(medicationRow.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Stored creation (may be import time)")).firstMatch.exists)
         capture("Native iPad medication history")
         let medicationFilter = app.textFields["medication-filter"]
@@ -50,8 +51,14 @@ final class DashboardUITests: XCTestCase {
             if app.keyboards.firstMatch.waitForExistence(timeout: 3) { break }
         }
         XCTAssertTrue(app.keyboards.firstMatch.exists, "Medication filter should accept keyboard input")
-        medicationFilter.typeText("not-present")
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "0 of 1 records")).firstMatch.exists)
+        let query = "not-present"
+        medicationFilter.typeText(query)
+        // On a busy simulator typeText can return while only the first character is visible.
+        let typedQuery = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value ==[c] %@", query), object: medicationFilter)
+        wait(for: [typedQuery], timeout: 10)
+        let emptyCount = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "0 of 1 records")).firstMatch
+        XCTAssertTrue(emptyCount.waitForExistence(timeout: 5))
+        XCTAssertTrue(medicationRow.waitForNonExistence(timeout: 5))
         app.buttons["Sleep & check-ins"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Recorded sleep quality"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "1 dates with a usable stored rating")).firstMatch.exists)
