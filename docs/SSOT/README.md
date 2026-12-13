@@ -2,8 +2,9 @@
 
 Status: Current behavior authority
 Last verified: 2026-11-25
-SSOT revision: 0.4.21
-App version defined in this revision's Xcode project: 0.4.21 (111)
+SSOT revision: 0.4.22
+App version defined in this revision's Xcode project: 0.4.22 (117)
+Version and build verified on 2026-12-13 for DOSETAP-113. The original build 117 source is pinned at `dd1c5afe`. The integration fixes follow it in separate commits on [PR #91](https://github.com/Kxd395/DoseTap/pull/91).
 Integration and acceptance evidence: [Quick-log availability](../review/2026-09-24-quick-log-availability.md), [Excel contrast delivery](../review/2026-09-22-excel-contrast-delivery.md), [export delivery record](../review/2026-09-17-export-failure-diagnosis.md) and the DOSETAP-72 and DOSETAP-13 Plane workpads. The project version alone does not establish acceptance.
 
 This document is the authoritative specification for current DoseTap behavior. It describes the intended shipping contract and is checked against the implementation. A code/spec mismatch is a defect to reconcile explicitly; changing this file must not be used to hide an unsafe implementation change.
