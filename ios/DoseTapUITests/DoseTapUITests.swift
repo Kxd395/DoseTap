@@ -569,24 +569,27 @@ final class DoseTapUITests: XCTestCase {
         captureDashboard("Explicit nearby dashboard publisher")
     }
 
+    private func revealSettingsRow(_ row: XCUIElement) -> Bool {
+        // The custom tab bar can cover a row that XCTest already considers
+        // hittable. Bring the entire row into the list before probing it.
+        let visibleInterior = app.frame.insetBy(dx: 0, dy: app.frame.height * 0.2)
+        for _ in 0..<18 {
+            if row.exists && visibleInterior.contains(row.frame) { return row.isHittable }
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)))
+        }
+        return row.exists && visibleInterior.contains(row.frame) && row.isHittable
+    }
+
     func testExcelWorkbookExportPresentsCompletedShareSheet() {
         let settings = app.buttons["Settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 15))
         settings.tap()
         let export = app.buttons["settings.exportExcel"]
-        // Querying hittability as this row enters the list's bottom edge can
-        // raise an XCTest activation-point error. Reveal it before probing.
-        let visibleInterior = app.frame.insetBy(dx: 0, dy: app.frame.height * 0.2)
-        for _ in 0..<14 {
-            if export.exists && visibleInterior.contains(export.frame) { break }
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
-                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)))
-        }
-        guard export.exists && visibleInterior.contains(export.frame) else {
+        guard revealSettingsRow(export) else {
             XCTFail("Excel export must be visible inside the Settings list")
             return
         }
-        XCTAssertTrue(export.isHittable)
         captureDashboard("Excel and Studio export choices")
         export.tap()
         let review = app.alerts["Create full export?"]
@@ -3358,10 +3361,17 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
         settings.tap()
         let clear = app.buttons["Clear All Data"]
-        for _ in 0..<15 where !clear.isHittable { app.swipeUp() }
-        XCTAssertTrue(clear.isHittable)
+        guard revealSettingsRow(clear) else {
+            XCTFail("Clear All Data must be visible inside the Settings list")
+            return
+        }
         clear.tap()
-        app.alerts["Clear All Data"].buttons["Clear All"].tap()
+        let confirmation = app.alerts["Clear All Data"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5), "Reset must require confirmation")
+        XCTAssertTrue(confirmation.buttons["Cancel"].isHittable)
+        let confirm = confirmation.buttons["Clear All"]
+        XCTAssertTrue(confirm.isHittable)
+        confirm.tap()
         let warning = app.staticTexts["reset-cleanup-warning-message"]
         XCTAssertTrue(warning.waitForExistence(timeout: 10),
             "Cleanup warning must survive Settings being replaced by setup")
