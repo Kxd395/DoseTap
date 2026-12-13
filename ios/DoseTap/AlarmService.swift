@@ -1457,9 +1457,11 @@ public class AlarmService: NSObject, ObservableObject {
         }
         do {
             guard repository.storage.databaseInitializationFailure == nil else { throw EventStorage.AlarmHandoffError.unreadableChoice }
-            guard let dose1 = repository.dose1Time, repository.dose2Time == nil, !repository.dose2Skipped,
+            let reminderTime = repository.dose1TimeForReminders
+            let missingTime = repository.dose1Time != nil && reminderTime == nil
+            guard let dose1 = reminderTime, repository.dose2Time == nil, !repository.dose2Skipped,
                   repository.activeSessionEnd == nil, !repository.checkInCompleted else {
-                if targetWakeTime != nil || persistedSchedule != nil || repository.dose2Time != nil || repository.dose2Skipped {
+                if missingTime || targetWakeTime != nil || persistedSchedule != nil || repository.dose2Time != nil || repository.dose2Skipped {
                     cancelAllAlarms()
                     clearDose2AlarmState()
                     let generations = scheduleGenerations

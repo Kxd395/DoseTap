@@ -253,6 +253,39 @@ final class SystemDoseAlarmTests: XCTestCase {
         XCTAssertEqual(UserSettingsManager.shared.targetIntervalMinutes, usual)
     }
 
+    func testUnknownDose1EditCancelsAlarmsAndCannotRecreateFromPlaceholder() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-02T00:15:00Z"))
+        let first = now.addingTimeInterval(-3600)
+        let native = Native(), alarm = service(native, now: now)
+        let repo = SessionRepository(storage: .inMemory(), notificationScheduler: FakeNotificationScheduler(),
+            clock: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+        XCTAssertTrue(repo.setDose1Time(first).isCommitted)
+        let review = try repo.historySnapshot(sessionDate: XCTUnwrap(repo.activeSessionDate))
+        let coordinator = DoseActionCoordinator(core: DoseTapCore(), alarmService: alarm,
+            dateProvider: EditClock(instant: now), sessionRepo: repo)
+        _ = await alarm.scheduleDose2Alarm(at: now.addingTimeInterval(3600), dose1Time: first)
+        XCTAssertNotNil(native.target)
+        var newSchedules = 0
+        native.onSchedule = { newSchedules += 1 }
+        let plan = NightDoseEditPlan(dose1: .takenUnknownTime(amountMg: nil),
+                                     dose2: .unrecorded, reason: "Cannot remember time")
+        _ = await coordinator.saveNightDoseEditPlan(plan, review: review, surface: "tonight", source: "test")
+        let saved = try repo.historySnapshot(sessionDate: review.sessionDate)
+        XCTAssertEqual(saved.events.first(where: { $0.eventType == "dose1" })?.timePrecision, "unknown")
+        XCTAssertNil(native.target)
+        repo.reload()
+        let placeholder = try XCTUnwrap(repo.dose1Time)
+        native.target = now.addingTimeInterval(900) // Simulate an old system alarm after restart.
+        _ = await alarm.reconcileSession(repo, reason: .manualRetry)
+        XCTAssertNil(native.target)
+        guard case .blocked = await coordinator.retryDose1Alarm(
+            sessionId: review.sessionId, dose1: placeholder, targetMinutes: 225
+        ) else { return XCTFail("Retry must not schedule from an unknown time") }
+        _ = await coordinator.reconcileActiveSessionRemindersAfterUndo(sessionId: review.sessionId)
+        XCTAssertEqual(newSchedules, 0)
+        XCTAssertNil(native.target)
+    }
+
     func testSystemAlarmSchedulesDespiteSeparateNotificationDenialAndKeepsAbsoluteTarget() async {
         let native = Native(), notifications = Notifications(), now = Date()
         let alarm = service(native, notifications, now: now)

@@ -148,6 +148,8 @@ edit check-ins, medication records, provider associations or stored/export value
 - Dose-target work advisories use the confirmed interval retained on this session's Dose 1 record, with the existing usual-target fallback for legacy records. Snoozes and later alarm-only changes do not rewrite that confirmed target. A failed write retry preserves the initiating surface. A window-reminder failure keeps retry available even when the main wake alarm is verified.
 - In-app review shows the exact target even when unverified, retains a failed write's confirmed occurrence for retry, and distinguishes verified alarm scheduling from saved medication. An invalid earlier date remains editable before confirmation is consumed. An eligible active/unlocked Dose 1 deep link presents the review directly; Flic directs the user to review in the app. Neither writes medication. Native UI and signed-phone delivery are separate validation gates.
 
+- An unknown Dose 1 time is a report of administration without a usable time. Clear pending Dose 2 alarms and window reminders for that session, verify cancellation, and never use a storage placeholder to schedule, restore, retry or snooze them. Preserve a separate No alarm preference.
+
 ### Dose completion and morning timing clarification (DOSETAP-67)
 
 - A committed active-session Dose 2 taken/explicit-skip action cancels only the app-owned Dose 2 wake, follow-up and window reminder identifiers. Morning reconciliation performs the same cleanup before attempting the questionnaire write; a questionnaire failure never undoes that dose or reapplies it on retry. Historical-session completion cannot cancel the current session's reminders.
