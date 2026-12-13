@@ -192,6 +192,15 @@ final class SleepPlanStoreTemplateTests: XCTestCase {
     }
 }
 
+// List both supply reminders explicitly so omitting one from the service's
+// cancellation list still fails the reset tests.
+@MainActor
+private var expectedResetNotificationIDs: Set<String> {
+    Set(SessionRepository.sessionNotificationIdentifiers + [
+        SupplyReminderService.requestID, SupplyReminderService.followUpRequestID
+    ])
+}
+
 @MainActor
 final class StorageResetFailureTests: XCTestCase {
     private func fixture(path: String = ":memory:") throws -> (EventStorage, SessionRepository, FakeNotificationScheduler) {
@@ -321,7 +330,7 @@ final class StorageResetFailureTests: XCTestCase {
         XCTAssertEqual(storage.getSchemaVersion(), version)
         XCTAssertEqual(publications, 1)
         XCTAssertEqual(repository.dataResetGeneration, 1)
-        XCTAssertEqual(Set(scheduler.cancelledIdentifiers), Set(SessionRepository.sessionNotificationIdentifiers + [SupplyReminderService.requestID]))
+        XCTAssertEqual(Set(scheduler.cancelledIdentifiers), expectedResetNotificationIDs)
         subscription.cancel()
     }
 
@@ -670,10 +679,7 @@ final class DataIntegrityTests: XCTestCase {
         XCTAssertEqual(repo.currentContext.phase, .noDose1, "Context should return to noDose1 after clearAllData")
 
         let cancelledSet = Set(fakeScheduler.cancelledIdentifiers)
-        let expectedSet = Set(
-            SessionRepository.sessionNotificationIdentifiers + [SupplyReminderService.requestID]
-        )
-        XCTAssertEqual(cancelledSet, expectedSet, "clearAllData should cancel every managed notification")
+        XCTAssertEqual(cancelledSet, expectedResetNotificationIDs, "clearAllData should cancel every managed notification")
     }
     
     // MARK: - Data Consistency Tests
@@ -787,7 +793,7 @@ final class StorageResetCompatibilityTests: XCTestCase {
         XCTAssertEqual(storage.fetchRowCount(table: "current_session", sessionDate: date), 0)
         XCTAssertEqual(storage.getSchemaVersion(), version)
         XCTAssertEqual(publications, 1)
-        XCTAssertEqual(Set(scheduler.cancelledIdentifiers), Set(SessionRepository.sessionNotificationIdentifiers + [SupplyReminderService.requestID]))
+        XCTAssertEqual(Set(scheduler.cancelledIdentifiers), expectedResetNotificationIDs)
         subscription.cancel()
     }
 

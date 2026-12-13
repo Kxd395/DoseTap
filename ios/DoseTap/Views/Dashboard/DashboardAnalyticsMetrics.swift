@@ -174,6 +174,72 @@ extension DashboardAnalyticsModel {
         return values.reduce(0, +) / Double(values.count)
     }
 
+    // MARK: - Apple Health Aggregate Metrics
+
+    var appleHealthNights: [DashboardNightAggregate] {
+        populatedNights.filter { $0.healthSummary != nil }
+    }
+
+    var appleHealthSplitSleepNightCount: Int {
+        appleHealthNights.filter { $0.healthSummary?.isSplitSleepNight == true }.count
+    }
+
+    var averageAppleHealthCoreMinutes: Double? {
+        average(appleHealthNights.compactMap(\.appleHealthCoreMinutes))
+    }
+
+    var averageAppleHealthDeepMinutes: Double? {
+        average(appleHealthNights.compactMap(\.appleHealthDeepMinutes))
+    }
+
+    var averageAppleHealthREMMinutes: Double? {
+        average(appleHealthNights.compactMap(\.appleHealthREMMinutes))
+    }
+
+    var averageAppleHealthAwakeMinutes: Double? {
+        average(appleHealthNights.compactMap(\.appleHealthAwakeMinutes))
+    }
+
+    var averageAppleHealthSleepEfficiency: Double? {
+        average(appleHealthNights.compactMap(\.appleHealthSleepEfficiency))
+    }
+
+    var averageAppleHealthAverageHR: Double? {
+        average(appleHealthNights.compactMap(\.appleHealthAverageHR))
+    }
+
+    var averageAppleHealthMinHR: Double? {
+        average(appleHealthNights.compactMap(\.appleHealthMinHR))
+    }
+
+    var averageAppleHealthRestingHR: Double? {
+        average(appleHealthNights.compactMap(\.appleHealthRestingHR))
+    }
+
+    var averageAppleHealthHRVSDNN: Double? {
+        average(appleHealthNights.compactMap(\.appleHealthHRVSDNN))
+    }
+
+    var averageAppleHealthRespiratoryRate: Double? {
+        average(appleHealthNights.compactMap(\.appleHealthRespiratoryRate))
+    }
+
+    var averageAppleHealthSpO2: Double? {
+        average(appleHealthNights.compactMap(\.appleHealthSpO2))
+    }
+
+    var averageAppleHealthWristTempCelsius: Double? {
+        average(appleHealthNights.compactMap(\.appleHealthWristTempCelsius))
+    }
+
+    var averageAppleHealthBreathingDisturbances: Double? {
+        average(appleHealthNights.compactMap(\.appleHealthBreathingDisturbances))
+    }
+
+    var appleHealthBiometricsNightCount: Int {
+        appleHealthNights.filter { $0.healthSummary?.biometrics?.hasAnyMetric == true }.count
+    }
+
     // MARK: - WHOOP Aggregate Metrics
 
     var whoopNights: [DashboardNightAggregate] {

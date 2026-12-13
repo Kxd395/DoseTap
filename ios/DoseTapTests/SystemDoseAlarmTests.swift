@@ -224,6 +224,90 @@ final class SystemDoseAlarmTests: XCTestCase {
                 fifteenMinWarning: true, fiveMinWarning: true, soundEnabled: false, criticalAlertsEnabled: false,
                 snoozeDurationMinutes: 10, maxSnoozes: 3) }, systemWakeAlarm: native)
     }
+    private struct EditClock: DateProviding {
+        let instant: Date
+        func now() -> Date { instant }
+    }
+
+    func testEditingDose1KeepsTonightIntervalAndReschedulesFromCorrectedTime() async throws {
+        let first = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-02T02:00:00Z"))
+        let now = first.addingTimeInterval(3600)
+        let native = Native(), alarm = service(native, now: now)
+        let repo = SessionRepository(storage: .inMemory(), notificationScheduler: FakeNotificationScheduler(),
+            clock: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+        let usual = UserSettingsManager.shared.targetIntervalMinutes
+        let selected = usual == 225 ? 165 : 225
+        let metadata = #"{"reminder_interval_minutes":\#(selected),"dose2_reminder_enabled":true}"#
+        XCTAssertTrue(repo.setDose1Time(first, metadata: metadata).isCommitted)
+        let review = try repo.historySnapshot(sessionDate: XCTUnwrap(repo.activeSessionDate))
+        let edited = first.addingTimeInterval(600)
+        let plan = NightDoseEditPlan(dose1: .taken(at: edited, approximate: false, amountMg: nil),
+                                     dose2: .unrecorded, reason: "Corrected first time")
+        let coordinator = DoseActionCoordinator(core: DoseTapCore(), alarmService: alarm,
+            dateProvider: EditClock(instant: now), sessionRepo: repo)
+        _ = await coordinator.saveNightDoseEditPlan(plan, review: review, surface: "tonight", source: "test")
+        repo.reload()
+        XCTAssertEqual(repo.dose1Time, edited)
+        XCTAssertEqual(repo.activeDoseTargetMinutes, selected)
+        XCTAssertEqual(native.target, edited.addingTimeInterval(Double(selected) * 60))
+        XCTAssertEqual(UserSettingsManager.shared.targetIntervalMinutes, usual)
+    }
+
+    func testUnknownDose1EditCancelsAlarmsAndCannotRecreateFromPlaceholder() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-02T00:15:00Z"))
+        let first = now.addingTimeInterval(-3600)
+        let native = Native(), alarm = service(native, now: now)
+        let repo = SessionRepository(storage: .inMemory(), notificationScheduler: FakeNotificationScheduler(),
+            clock: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+        XCTAssertTrue(repo.setDose1Time(first).isCommitted)
+        let review = try repo.historySnapshot(sessionDate: XCTUnwrap(repo.activeSessionDate))
+        let coordinator = DoseActionCoordinator(core: DoseTapCore(), alarmService: alarm,
+            dateProvider: EditClock(instant: now), sessionRepo: repo)
+        _ = await alarm.scheduleDose2Alarm(at: now.addingTimeInterval(3600), dose1Time: first)
+        XCTAssertNotNil(native.target)
+        var newSchedules = 0
+        native.onSchedule = { newSchedules += 1 }
+        let plan = NightDoseEditPlan(dose1: .takenUnknownTime(amountMg: nil),
+                                     dose2: .unrecorded, reason: "Cannot remember time")
+        _ = await coordinator.saveNightDoseEditPlan(plan, review: review, surface: "tonight", source: "test")
+        let saved = try repo.historySnapshot(sessionDate: review.sessionDate)
+        XCTAssertEqual(saved.events.first(where: { $0.eventType == "dose1" })?.timePrecision, "unknown")
+        XCTAssertNil(native.target)
+        repo.reload()
+        let placeholder = try XCTUnwrap(repo.dose1Time)
+        native.target = now.addingTimeInterval(900) // Simulate an old system alarm after restart.
+        _ = await alarm.reconcileSession(repo, reason: .manualRetry)
+        XCTAssertNil(native.target)
+        guard case .blocked = await coordinator.retryDose1Alarm(
+            sessionId: review.sessionId, dose1: placeholder, targetMinutes: 225
+        ) else { return XCTFail("Retry must not schedule from an unknown time") }
+        _ = await coordinator.reconcileActiveSessionRemindersAfterUndo(sessionId: review.sessionId)
+        XCTAssertEqual(newSchedules, 0)
+        XCTAssertNil(native.target)
+    }
+
+    func testRetryStopsWhenDose1PrecisionChangesAtTheSameStoredTimestamp() async throws {
+        let first = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-01T22:00:00Z"))
+        let now = first.addingTimeInterval(135 * 60)
+        let native = Native(), alarm = service(native, now: now)
+        let repo = SessionRepository(storage: .inMemory(), notificationScheduler: FakeNotificationScheduler(),
+            clock: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+        XCTAssertTrue(repo.setDose1Time(first).isCommitted)
+        let review = try repo.historySnapshot(sessionDate: XCTUnwrap(repo.activeSessionDate))
+        let coordinator = DoseActionCoordinator(core: DoseTapCore(), alarmService: alarm,
+            dateProvider: EditClock(instant: now), sessionRepo: repo)
+        native.onSchedule = {
+            let plan = NightDoseEditPlan(dose1: .takenUnknownTime(amountMg: nil),
+                                         dose2: .unrecorded, reason: "Cannot remember time")
+            XCTAssertTrue(repo.saveNightDoseEditPlan(plan, review: review, surface: "tonight", source: "test").isCommitted)
+        }
+        let result = await coordinator.retryDose1Alarm(sessionId: review.sessionId, dose1: first, targetMinutes: 225)
+        XCTAssertEqual(repo.dose1Time, first)
+        XCTAssertNil(repo.dose1TimeForReminders)
+        XCTAssertNil(native.target)
+        guard case .blocked = result else { return XCTFail("An in-flight retry must stop after a change to unknown time") }
+    }
+
     func testSystemAlarmSchedulesDespiteSeparateNotificationDenialAndKeepsAbsoluteTarget() async {
         let native = Native(), notifications = Notifications(), now = Date()
         let alarm = service(native, notifications, now: now)

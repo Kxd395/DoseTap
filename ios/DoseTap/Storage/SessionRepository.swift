@@ -151,8 +151,12 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
 
         if let d1 = state.dose1Time, let d2 = state.dose2Time {
             let delta = d2.timeIntervalSince(d1)
-            if delta < 0 || delta > 12 * 60 * 60 {
-                if let sessionDate = state.sessionDate {
+            if (delta < 0 || delta > 12 * 60 * 60), let sessionDate = state.sessionDate {
+                let events = loadDoseEvents(sessionId: state.sessionId, sessionDate: sessionDate)
+                let hasUnknownTime = events.contains {
+                    ($0.eventType == "dose1" || $0.eventType == "dose2") && $0.hasUnknownOccurrenceTime
+                }
+                if !hasUnknownTime {
                     repoLogger.warning("SessionRepo: Clearing stale dose2 time for session \(sessionDate)")
                     storage.clearDose2(sessionDateOverride: sessionDate, sessionId: state.sessionId)
                     state = storage.loadCurrentSessionState()
@@ -1276,7 +1280,8 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         reason: String? = nil,
         reasonNotes: String? = nil,
         estimatedForSessionId: String? = nil,
-        expectedDose1Time: Date? = nil
+        expectedDose1Time: Date? = nil,
+        expectedDose1UnknownTime: Bool = false
     ) -> MedicationMutationResult {
         guard let identity = storage.medicationSessionIdentity(nil, sessionDate: sessionDate) else {
             return failedMedicationMutation(operation: .reconcileDoseState, detail: "Select a specific medication session before reconciliation.", sessionId: nil)
@@ -1287,7 +1292,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         let metadata = morningDoseEventMetadata(
             eventType: .dose2, sessionDate: sessionDate, amountMg: amountMg,
             reason: reason, reasonNotes: reasonNotes, isEstimate: estimatedForSessionId != nil,
-            estimatedTiming: expectedDose1Time.map { MedicationTiming.classify(dose1: $0, dose2: takenAt) }
+            estimatedTiming: expectedDose1UnknownTime ? nil : expectedDose1Time.map { MedicationTiming.classify(dose1: $0, dose2: takenAt) }
         )
         let result = recordMedicationMutation(storage.reconcileDoseEvent(
             eventType: .dose2,
@@ -1296,6 +1301,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
             sessionId: identity,
             metadata: metadata,
             expectedDose1Time: expectedDose1Time,
+            expectedDose1UnknownTime: expectedDose1UnknownTime,
             onlyIfMorningOutcomeMissing: estimatedForSessionId != nil
         ))
         guard result.isCommitted else { return result }
@@ -1409,7 +1415,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         guard storage.clearAllData() else { return false }
         dataResetGeneration &+= 1
         supplyGeneration &+= 1
-        notificationScheduler.cancelNotifications(withIdentifiers: [SupplyReminderService.requestID])
+        notificationScheduler.cancelNotifications(withIdentifiers: SupplyReminderService.allRequestIDs)
         cancelPendingNotifications()
         
         // Reset in-memory state

@@ -69,7 +69,7 @@ final class SupplyBottleTrackingTests: XCTestCase {
         XCTAssertEqual(value.bottleStarts.count, 2)
         XCTAssertEqual(value.receipts?.count, 1)
         XCTAssertNotNil(value.receipts?.first?.voidedAt)
-        XCTAssertEqual(value.trackedUnopenedBottleCount, 0)
+        XCTAssertNil(value.trackedUnopenedBottleCount)
         XCTAssertTrue(value.isValid)
     }
 
@@ -83,7 +83,7 @@ final class SupplyBottleTrackingTests: XCTestCase {
         try value.receiveBottles(id: receipt, count: 1, receivedAt: date, recordedAt: date, now: clock)
         let before = value
         XCTAssertThrowsError(try value.startBottle(id: UUID(), receiptID: UUID(), openedAt: date, recordedAt: date, now: clock))
-        XCTAssertThrowsError(try value.startBottle(id: UUID(), receiptID: receipt, openedAt: date.addingTimeInterval(-1), recordedAt: date, now: clock))
+        XCTAssertThrowsError(try value.startBottle(id: UUID(), receiptID: receipt, openedAt: date.addingTimeInterval(-86_401), recordedAt: date, now: clock))
         XCTAssertThrowsError(try value.receiveBottles(id: UUID(), count: 1, receivedAt: Date.distantFuture, recordedAt: Date.distantFuture, now: clock))
         XCTAssertEqual(value, before)
         try value.startBottle(id: UUID(), receiptID: receipt, openedAt: date, recordedAt: date, now: clock)
@@ -142,6 +142,25 @@ final class SupplyBottleTrackingTests: XCTestCase {
         let later = date.addingTimeInterval(1)
         try value.startBottle(id: UUID(), receiptID: receipt, openedAt: later, recordedAt: later, now: clock)
         XCTAssertEqual(value.currentReceiptOrdinal, 1)
+    }
+
+    func testSameCalendarDayOpeningBeforeReceiptTimeIsAllowedAndZeroStockCanOpen() throws {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let morning = utc.date(from: DateComponents(year: 2026, month: 7, day: 1, hour: 9, minute: 0))!
+        let afternoon = utc.date(from: DateComponents(year: 2026, month: 7, day: 1, hour: 15, minute: 0))!
+        let evening = utc.date(from: DateComponents(year: 2026, month: 7, day: 1, hour: 21, minute: 0))!
+        var value = SupplyBackup()
+        let receipt = UUID()
+        try value.receiveBottles(id: receipt, count: 1, receivedAt: afternoon, recordedAt: afternoon, now: evening)
+        try value.startFullXYWAVBottle(id: UUID(), receiptID: receipt, openedAt: morning, recordedAt: afternoon, now: evening, calendar: utc)
+        XCTAssertEqual(value.trackedUnopenedBottleCount, 0)
+        // Opening another bottle when tracked sealed count is 0 must not be blocked.
+        let unlinked = UUID()
+        try value.startFullXYWAVBottle(id: unlinked, receiptID: nil, openedAt: evening, recordedAt: evening, now: evening, calendar: utc)
+        XCTAssertEqual(value.activeBottleStart?.id, unlinked)
+        XCTAssertEqual(value.remainingBottleMg(unlinked), SupplyQuantity.xywavBottleMg)
+        XCTAssertEqual(value.trackedUnopenedBottleCount, 0)
     }
 
 }

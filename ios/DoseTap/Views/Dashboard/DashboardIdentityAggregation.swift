@@ -79,7 +79,7 @@ extension DashboardAnalyticsModel {
         }
         guard let start, let end, start.timeIntervalSince1970.isFinite, end.timeIntervalSince1970.isFinite,
               end > start, end.timeIntervalSince(start) <= 16 * 3600,
-              first >= start.addingTimeInterval(-120 * 60), first <= start.addingTimeInterval(30 * 60), first < end else { return false }
+              first >= start.addingTimeInterval(-180 * 60), first <= start.addingTimeInterval(30 * 60), first < end else { return false }
         return seconds.allSatisfy { $0.timestamp.timeIntervalSince1970.isFinite && $0.timestamp > first && $0.timestamp < end }
     }
 

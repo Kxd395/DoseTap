@@ -28,8 +28,10 @@ extension SupplyBackup {
         bottleStarts.filter { $0.voidedAt == nil }.max { $0.openedAt < $1.openedAt }
     }
     public var trackedUnopenedBottleCount: Int? {
-        guard let receipts, !receipts.isEmpty else { return nil }
-        return receipts.filter { $0.voidedAt == nil }.reduce(0) { $0 + $1.count } -
+        guard let receipts else { return nil }
+        let activeReceipts = receipts.filter { $0.voidedAt == nil }
+        guard !activeReceipts.isEmpty else { return nil }
+        return activeReceipts.reduce(0) { $0 + $1.count } -
             bottleStarts.filter { $0.receiptID != nil && $0.voidedAt == nil }.count
     }
     public var currentReceiptOrdinal: Int? {
@@ -57,7 +59,8 @@ extension SupplyBackup {
         let openedTimes = Dictionary(grouping: bottleStarts.filter { $0.voidedAt == nil }, by: \.openedAt)
         for start in bottleStarts {
             if let id = start.receiptID {
-                guard let receipt = byID[id], start.openedAt >= receipt.receivedAt,
+                guard let receipt = byID[id],
+                      start.openedAt.timeIntervalSince(receipt.receivedAt) >= -86_400,
                       start.recordedAt >= receipt.recordedAt else { return false }
             }
             if start.receiptID != nil, start.voidedAt == nil, (openedTimes[start.openedAt]?.count ?? 0) > 1 { return false }
@@ -79,7 +82,7 @@ extension SupplyBackup {
         try accept(candidate)
     }
 
-    public mutating func startBottle(id: UUID, receiptID: UUID, openedAt: Date, recordedAt: Date, now: Date = Date()) throws {
+    public mutating func startBottle(id: UUID, receiptID: UUID, openedAt: Date, recordedAt: Date, now: Date = Date(), calendar: Calendar = .current) throws {
         let entry = SupplyBottleStart(id: id, openedAt: openedAt, recordedAt: recordedAt, receiptID: receiptID)
         guard isValid else { throw SupplyTrackingError.invalid }
         if let prior = bottleStarts.first(where: { $0.id == id }) {
@@ -89,6 +92,9 @@ extension SupplyBackup {
         guard let receipt = receipts?.first(where: { $0.id == receiptID && $0.voidedAt == nil }),
               bottleStarts.filter({ $0.receiptID == receiptID && $0.voidedAt == nil }).count < receipt.count
         else { throw SupplyTrackingError.noStock }
+        guard calendar.startOfDay(for: openedAt) >= calendar.startOfDay(for: receipt.receivedAt) else {
+            throw SupplyTrackingError.invalid
+        }
         guard recordedAt <= now, activeBottleStart.map({ openedAt > $0.openedAt }) ?? true else { throw SupplyTrackingError.invalid }
         var candidate = self
         candidate.version = max(version, 2)
@@ -116,20 +122,21 @@ extension SupplyBackup {
     }
 
     /// Explicit confirmation of a standard full product, never inferred for an old opening.
-    public mutating func startFullXYWAVBottle(id: UUID, receiptID: UUID?, openedAt: Date, recordedAt: Date, now: Date) throws {
+    public mutating func startFullXYWAVBottle(id: UUID, receiptID: UUID?, openedAt: Date, recordedAt: Date, now: Date, calendar: Calendar = .current) throws {
         if bottleStarts.contains(where: { $0.id == id }), quantityEntries?.contains(where: { $0.id == id }) != true {
             throw SupplyTrackingError.conflictingIdentity
         }
         var candidate = self
         if let receiptID {
-            try candidate.startBottle(id: id, receiptID: receiptID, openedAt: openedAt, recordedAt: recordedAt, now: now)
+            try candidate.startBottle(id: id, receiptID: receiptID, openedAt: openedAt, recordedAt: recordedAt, now: now, calendar: calendar)
         } else {
             let opening = SupplyBottleStart(id: id, openedAt: openedAt, recordedAt: recordedAt)
             guard isValid else { throw SupplyTrackingError.invalid }
             if let prior = bottleStarts.first(where: { $0.id == id }) {
                 guard prior == opening else { throw SupplyTrackingError.conflictingIdentity }
             } else {
-                guard trackedUnopenedBottleCount == nil, recordedAt <= now,
+                let unopened = trackedUnopenedBottleCount
+                guard (unopened == nil || unopened == 0), recordedAt <= now,
                       activeBottleStart.map({ openedAt > $0.openedAt }) ?? true else { throw SupplyTrackingError.invalid }
                 candidate.bottleStarts.append(opening)
             }

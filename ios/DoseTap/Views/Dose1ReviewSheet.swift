@@ -26,6 +26,7 @@ struct Dose1ReviewSheet: View {
     @State private var alarmSetupNeedsRetry = false
     @State private var changingAlarm = false
     @State private var appliedInterval = UserSettingsManager.shared.targetIntervalMinutes
+    @State private var undidDose1 = false
 
     private func duration(_ minutes: Int) -> String { "\(minutes / 60)h \(minutes % 60)m" }
     private func clock(_ time: Date) -> String {
@@ -124,6 +125,8 @@ struct Dose1ReviewSheet: View {
                                 changingAlarm.toggle()
                             }
                                 .accessibilityIdentifier("dose1-change-alarm")
+                            Button("Undo Dose 1", role: .destructive, action: undoDose1)
+                                .accessibilityIdentifier("dose1-undo-record")
                         }
                         Text("Changing or retrying the alarm does not record another dose.")
                             .font(.footnote).foregroundStyle(.secondary)
@@ -165,7 +168,15 @@ struct Dose1ReviewSheet: View {
             }
         }
         .interactiveDismissDisabled(busy)
-        .onDisappear { coordinator.cancelDose1Review(review) }
+        .onDisappear {
+            coordinator.cancelDose1Review(review)
+            if committed, !undidDose1, let savedDose,
+               savedSession == coordinator.sessionRepo?.activeSessionId,
+               coordinator.sessionRepo?.dose2Time == nil,
+               coordinator.sessionRepo?.dose2Skipped != true {
+                coordinator.undoState?.register(.takeDose1(at: savedDose))
+            }
+        }
         .onChange(of: scenePhase) { phase in
             if phase != .active {
                 coordinator.cancelDose1Review()
@@ -212,6 +223,23 @@ struct Dose1ReviewSheet: View {
             case .blocked(let detail): retrySave = false; message = detail
             case .needsConfirm: message = "The dose state changed. Cancel and review tonight again."
             }
+        }
+    }
+
+    private func undoDose1() {
+        guard !busy, scenePhase == .active, let savedSession, let savedDose else { return }
+        busy = true
+        let result = coordinator.undoRecentDose1(sessionId: savedSession, dose1: savedDose)
+        busy = false
+        switch result {
+        case .success:
+            undidDose1 = true
+            onCommitted(result)
+            dismiss()
+        case .attentionRequired(let detail), .retryRequired(let detail), .blocked(let detail):
+            message = detail
+        case .needsConfirm:
+            message = "The session changed. Use History to edit tonight's doses."
         }
     }
 

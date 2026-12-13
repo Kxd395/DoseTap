@@ -32,18 +32,24 @@ extension StudioWorkbookData {
         guard group.eligible else { return result("Needs record review", nil, nil, "Identity unresolved; combined values excluded") }
         let events = groupRecords(group, table: "dose_events").filter { !isRemovedDose($0) }
         let taken = events.filter { ["dose\(number)", "dose\(number)_taken"].contains(eventType($0) ?? "") }
-        let skipped = number == 2 ? events.filter { ["dose2_skipped", "skip"].contains(eventType($0) ?? "") } : []
+        let skipped = number == 2
+            ? events.filter { ["dose2_skipped", "skip"].contains(eventType($0) ?? "") }
+            : events.filter { ["dose1_skipped", "no_medication"].contains(eventType($0) ?? "") }
         let summary = timestamps.parse(group.original["dose\(number)TimeUTC"])
         if taken.count > 1 || skipped.count > 1 || (!skipped.isEmpty && (!taken.isEmpty || summary != nil)) {
             return result("Conflicting dose records", nil, nil, "Multiple taken/skip records or skip contradicts summary time; inspect Medication Log")
         }
         if let skip = skipped.first { return result("Explicitly skipped", nil, skip, "Explicit source outcome; no administration time") }
         if let record = taken.first {
+            let meta = medicationMetadata(record)
+            if SW.string(meta["time_precision"]) == "unknown" {
+                return result("Taken — time unknown", nil, record, "Patient reported taken with unknown time; excluded from intervals")
+            }
             guard let time = eventDate(record) else { return result("Taken — time unavailable", nil, record, "Original event has no usable occurrence time") }
             if let summary, abs(summary.timeIntervalSince(time)) > 0.001 {
                 return result("Conflicting dose records", nil, nil, "Summary time differs from original event; no timestamp chosen")
             }
-            return result("Taken — recorded time available", time, record, hasDoseCorrection(medicationMetadata(record)) ? "Corrected occurrence; original recording time not projected" : "Original occurrence time; precision is only known if explicitly recorded")
+            return result("Taken — recorded time available", time, record, hasDoseCorrection(meta) ? "Corrected occurrence; original recording time not projected" : "Original occurrence time; precision is only known if explicitly recorded")
         }
         if summary != nil && groupRecords(group, table: "dose_events").contains(where: isRemovedDose) {
             return result("Needs record review", nil, nil, "Removal history contradicts summary-only timing; no administration inferred")
@@ -126,16 +132,19 @@ extension StudioWorkbookData {
         let rows = selected.map { record -> [WorkbookCell] in
             let f = record.fields, m = medicationMetadata(record), general = record.table == "medication_events"
             let kind = eventType(record) ?? "Unknown event", removed = isRemovedDose(record)
-            let labels = ["dose1": "Dose 1", "dose1_taken": "Dose 1", "dose2": "Dose 2", "dose2_taken": "Dose 2",
-                "dose2_skipped": "Dose 2", "skip": "Dose 2", "extra_dose": "Extra dose", "history_correction": "Correction", "snooze": "Snooze"]
+            let labels = ["dose1": "Dose 1", "dose1_taken": "Dose 1", "dose1_skipped": "Dose 1", "no_medication": "Dose 1",
+                "dose2": "Dose 2", "dose2_taken": "Dose 2", "dose2_skipped": "Dose 2", "skip": "Dose 2",
+                "extra_dose": "Extra dose", "history_correction": "Correction", "snooze": "Snooze"]
             let administration = general || ["dose1", "dose1_taken", "dose2", "dose2_taken", "extra_dose"].contains(kind)
-            let occurred = medicationOccurrence(record)
+            let isUnknownTime = administration && SW.string(m["time_precision"]) == "unknown"
+            let occurred = isUnknownTime ? nil : medicationOccurrence(record)
             // General medication creation time is not asserted to be explicit capture time.
             let recorded = initialRecording(m)
             let correctionTime = hasDoseCorrection(m) ? timestamps.parse(SW.object(m["correction"])["corrected_at_utc"] ?? m["recorded_at_utc"]) : nil
             let status: String
             if removed || kind == "history_correction" { status = "Audit only — not an administration" }
-            else if ["dose2_skipped", "skip"].contains(kind) { status = "Explicitly skipped" }
+            else if ["dose1_skipped", "no_medication", "dose2_skipped", "skip"].contains(kind) { status = "Explicitly skipped" }
+            else if isUnknownTime { status = "Taken — time unknown" }
             else if administration { status = occurred == nil ? "Taken — time unavailable" : (hasDoseCorrection(m) ? "Taken — corrected record" : "Taken") }
             else { status = "Other event — not an administration" }
             let amount = general ? SW.nonnegative(f["doseMg"] ?? f["dose_mg"]) : SW.nonnegative(m["amount_mg"])

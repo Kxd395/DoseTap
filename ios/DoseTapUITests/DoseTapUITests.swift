@@ -88,8 +88,12 @@ final class DoseTapUITests: XCTestCase {
         if name.contains("testReviewedDoseSleepMetricsLargeText") {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         }
+        if name.contains("testMorningCorrectDoseOrder") {
+            app.launchArguments.append("--uitesting-mislabeled-second-dose")
+            app.launchEnvironment["DOSETAP_DAYTIME_TEST_ID"] = UUID().uuidString
+        }
         if name.contains("testExpiredSessionLaunch") { app.launchArguments.append("--uitesting-expired-session") }
-        if name.contains("testMorningDefaultDoseIntent") || name.contains("testMorningPhysicalSymptomsWithoutPain") || name.contains("testMorningSleepingLargeText") {
+        if name.contains("testMorningCorrectDoseOrder") || name.contains("testMorningDefaultDoseIntent") || name.contains("testMorningPhysicalSymptomsWithoutPain") || name.contains("testMorningSleepingLargeText") {
             app.launchArguments += ["--uitesting-expired-session", "-morningCheckIn.rememberSettings", "NO"]
         }
         if name.contains("testHistoryManual") { app.launchArguments += ["--uitesting-history", "--uitesting-history-reset", "-setup_completed_v2", "YES"] }
@@ -565,24 +569,27 @@ final class DoseTapUITests: XCTestCase {
         captureDashboard("Explicit nearby dashboard publisher")
     }
 
+    private func revealSettingsRow(_ row: XCUIElement) -> Bool {
+        // The custom tab bar can cover a row that XCTest already considers
+        // hittable. Bring the entire row into the list before probing it.
+        let visibleInterior = app.frame.insetBy(dx: 0, dy: app.frame.height * 0.2)
+        for _ in 0..<18 {
+            if row.exists && visibleInterior.contains(row.frame) { return row.isHittable }
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)))
+        }
+        return row.exists && visibleInterior.contains(row.frame) && row.isHittable
+    }
+
     func testExcelWorkbookExportPresentsCompletedShareSheet() {
         let settings = app.buttons["Settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 15))
         settings.tap()
         let export = app.buttons["settings.exportExcel"]
-        // Querying hittability as this row enters the list's bottom edge can
-        // raise an XCTest activation-point error. Reveal it before probing.
-        let visibleInterior = app.frame.insetBy(dx: 0, dy: app.frame.height * 0.2)
-        for _ in 0..<14 {
-            if export.exists && visibleInterior.contains(export.frame) { break }
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
-                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)))
-        }
-        guard export.exists && visibleInterior.contains(export.frame) else {
+        guard revealSettingsRow(export) else {
             XCTFail("Excel export must be visible inside the Settings list")
             return
         }
-        XCTAssertTrue(export.isHittable)
         captureDashboard("Excel and Studio export choices")
         export.tap()
         let review = app.alerts["Create full export?"]
@@ -1573,15 +1580,33 @@ final class DoseTapUITests: XCTestCase {
         captureDashboard("Morning questionnaire initial viewport")
         let morningWake = app.buttons["morning-dose2-wake-review"]
         let editor = app.navigationBars["Wake & Next Day"]
-        for index in 0..<14 where !morningWake.isHittable && !editor.exists {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
-                .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48)))
-            if index < 4 { captureDashboard("Morning wake review scroll \(index)") }
+        let footer = app.buttons["morning-check-in-submit"]
+        app.buttons["morning-section-menu"].tap()
+        app.buttons["Night context"].tap()
+        XCTAssertTrue(footer.waitForExistence(timeout: 5))
+        // XCTest can report the row as hittable behind the pinned review button.
+        // Keep the entire row clear of both bars and correct any overscroll.
+        let top = app.navigationBars["Morning Check-In"].frame.maxY
+        let bottom = footer.frame.minY
+        func wakeReviewIsVisible() -> Bool {
+            guard morningWake.exists else { return false }
+            let frame = morningWake.frame
+            return !frame.isEmpty && frame.minY > top && frame.maxY < bottom && morningWake.isHittable
+        }
+        for _ in 0..<8 {
+            if editor.exists || wakeReviewIsVisible() { break }
+            let moveUp = !morningWake.exists || morningWake.frame.midY > (top + bottom) / 2
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: moveUp ? 0.68 : 0.38))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: moveUp ? 0.38 : 0.68))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
         }
         // A drag beginning on this large button can activate it while revealing
         // the card. Do not continue scrolling the editor over its parent button.
         if !editor.exists {
-            XCTAssertTrue(morningWake.isHittable)
+            guard wakeReviewIsVisible() else {
+                XCTFail("Dose 2 wake review must be visible above Review History Answers")
+                return
+            }
             XCTAssertTrue(morningWake.label.contains(expected), "Morning review must show the same Dose 2 answer")
             captureDashboard("Morning questionnaire reviews the same Dose 2 wake answer")
             morningWake.tap()
@@ -2495,16 +2520,11 @@ final class DoseTapUITests: XCTestCase {
     }
 
     private func confirmFullBottleFromPreSleep() {
-        XCTAssertTrue(app.navigationBars["Bottles & supply"].waitForExistence(timeout: 5))
-        let start = app.buttons["bottle-start"]
-        for _ in 0..<10 where !start.isHittable { app.swipeUp() }
-        XCTAssertTrue(start.isHittable); start.tap()
+        XCTAssertTrue(app.navigationBars["Start a bottle"].waitForExistence(timeout: 5))
         let save = app.buttons["bottle-entry-save"]
         XCTAssertTrue(save.waitForExistence(timeout: 5))
         for _ in 0..<8 where !save.isHittable { app.swipeUp() }
         save.tap()
-        XCTAssertTrue(app.navigationBars["Bottles & supply"].waitForExistence(timeout: 8))
-        app.navigationBars["Bottles & supply"].buttons["Done"].tap()
     }
 
     func testSupplyBottleIsFirstInPreSleepAndNeverCarriedForward() throws {
@@ -2530,7 +2550,7 @@ final class DoseTapUITests: XCTestCase {
         let remembered = app.staticTexts["Remember room setup"]
         XCTAssertLessThan(bottle.frame.minY, remembered.frame.minY)
         bottle.tap()
-        app.navigationBars["Bottles & supply"].buttons["Done"].tap()
+        app.navigationBars["Start a bottle"].buttons["Cancel"].tap()
         XCTAssertTrue(bottle.waitForExistence(timeout: 5))
         bottle.tap()
         confirmFullBottleFromPreSleep()
@@ -3108,6 +3128,79 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertFalse(app.navigationBars["Morning Check-In"].exists)
     }
 
+    func testMorningCorrectDoseOrderCancelsAndSavesBothDoses() throws {
+        let finish = app.buttons["Finish"].firstMatch
+        XCTAssertTrue(finish.waitForExistence(timeout: 15))
+        finish.tap()
+        let correct = app.buttons["correct-dose-order"]
+        XCTAssertTrue(correct.waitForExistence(timeout: 12))
+        correct.tap()
+        let save = app.buttons["save-dose-order"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'original.timestamp'")).firstMatch.exists, "Recorded time must interpolate properly, not render literal Swift source")
+        app.buttons["cancel-dose-order"].tap()
+        XCTAssertTrue(correct.waitForExistence(timeout: 5))
+        correct.tap()
+        let unknown = app.switches["dose-order-unknown"]
+        XCTAssertTrue(unknown.waitForExistence(timeout: 5))
+        unknown.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        XCTAssertTrue(app.staticTexts["Dose correction saved."].waitForExistence(timeout: 10))
+        XCTAssertFalse(correct.exists)
+        let complete = app.buttons["morning-check-in-submit"]
+        XCTAssertTrue(complete.isHittable)
+        complete.tap()
+        XCTAssertTrue(app.buttons["dose-primary-action"].waitForExistence(timeout: 10))
+    }
+
+    func testMorningCorrectDoseOrderWithQuickOffsetChip() throws {
+        let finish = app.buttons["Finish"].firstMatch
+        XCTAssertTrue(finish.waitForExistence(timeout: 15))
+        finish.tap()
+        let correct = app.buttons["correct-dose-order"]
+        XCTAssertTrue(correct.waitForExistence(timeout: 12))
+        correct.tap()
+        let chip = app.buttons["dose-order-quick-180"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 5))
+        chip.tap()
+        let save = app.buttons["save-dose-order"]
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        XCTAssertTrue(app.staticTexts["Dose correction saved."].waitForExistence(timeout: 10))
+        XCTAssertFalse(correct.exists)
+        app.buttons["morning-check-in-submit"].tap()
+        XCTAssertTrue(app.buttons["dose-primary-action"].waitForExistence(timeout: 10))
+    }
+
+    func testMorningCorrectDoseOrderWithEarlierTime() throws {
+        let finish = app.buttons["Finish"].firstMatch
+        XCTAssertTrue(finish.waitForExistence(timeout: 15))
+        finish.tap()
+        let correct = app.buttons["correct-dose-order"]
+        XCTAssertTrue(correct.waitForExistence(timeout: 12))
+        correct.tap()
+        let hour = app.datePickers["dose-order-time"].pickerWheels.element(boundBy: 1)
+        XCTAssertTrue(hour.waitForExistence(timeout: 5))
+        // Tap the preceding hour on the wheel three times (04:15 to 01:15).
+        for _ in 0..<3 {
+            hour.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .withOffset(CGVector(dx: 0, dy: -35)).tap()
+        }
+        // Wait briefly for the wheel animation to settle on 1 o'clock.
+        let settled = expectation(for: NSPredicate(format: "value BEGINSWITH '1'"), evaluatedWith: hour)
+        wait(for: [settled], timeout: 3)
+        XCTAssertTrue((hour.value as? String)?.hasPrefix("1") == true, hour.debugDescription)
+        let save = app.buttons["save-dose-order"]
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        XCTAssertTrue(app.staticTexts["Dose correction saved."].waitForExistence(timeout: 10))
+        XCTAssertFalse(correct.exists)
+        app.buttons["morning-check-in-submit"].tap()
+        XCTAssertTrue(app.buttons["dose-primary-action"].waitForExistence(timeout: 10))
+    }
+
     func testMorningDefaultDoseIntent() throws {
         let finish = app.buttons["Finish"].firstMatch
         XCTAssertTrue(finish.waitForExistence(timeout: 15))
@@ -3268,10 +3361,17 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
         settings.tap()
         let clear = app.buttons["Clear All Data"]
-        for _ in 0..<15 where !clear.isHittable { app.swipeUp() }
-        XCTAssertTrue(clear.isHittable)
+        guard revealSettingsRow(clear) else {
+            XCTFail("Clear All Data must be visible inside the Settings list")
+            return
+        }
         clear.tap()
-        app.alerts["Clear All Data"].buttons["Clear All"].tap()
+        let confirmation = app.alerts["Clear All Data"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5), "Reset must require confirmation")
+        XCTAssertTrue(confirmation.buttons["Cancel"].isHittable)
+        let confirm = confirmation.buttons["Clear All"]
+        XCTAssertTrue(confirm.isHittable)
+        confirm.tap()
         let warning = app.staticTexts["reset-cleanup-warning-message"]
         XCTAssertTrue(warning.waitForExistence(timeout: 10),
             "Cleanup warning must survive Settings being replaced by setup")

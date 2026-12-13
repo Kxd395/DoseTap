@@ -21,7 +21,7 @@ extension DashboardNightAggregate {
             case .dose1: slot = 1
             case .dose2: slot = 2
             case .extraDose: slot = 3
-            case .dose2Skipped, .snooze, .historyCorrection: return nil
+            case .dose1Skipped, .dose2Skipped, .snooze, .historyCorrection: return nil
             case nil: slot = 0
             }
             return .init(id: event.id, sessionID: event.sessionId ?? "", slot: slot, occurredAt: event.timestamp)

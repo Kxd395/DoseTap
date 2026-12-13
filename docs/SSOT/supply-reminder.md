@@ -62,3 +62,26 @@ Version-1 documents remain readable; tracking writes version 2 so older apps rej
 rather than erase new records. Settings supply JSON and Studio ZIP/Excel retain
 receipts, openings and void history. Export's `supplyStateJSON` uses
 `supplyStateEncoding: json-date-seconds-since-2001-v1` to preserve exact source dates.
+
+## Call-by reminder, preserved due alerts, and refill workflow (DOSETAP-102)
+
+- **Delivered due reminders are preserved:** When a scheduled order reminder's fire time has
+  arrived, reconciling cancels only pending requests and leaves the delivered Notification
+  Center alert intact until the user marks it handled/called, disables, deletes, snoozes, or
+  reschedules it. Tonight displays **Call pharmacy today** during the daytime with **I called**
+  and **Tomorrow** actions.
+- **Before running out mode & timezone pinning (D2):** `SupplyReminderDateMode.beforeRunningOut`
+  computes the reminder date as `firstShortDay - leadDays` (default 7 days at 9:00 AM,
+  editable) from `SupplyEstimateEngine` and pins `timeZonePolicy = entered-time-zone-v1` so
+  travel does not shift the call-by reminder. Manually entered dates are never moved later;
+  when the current estimate suggests an earlier call-by date, Settings offers **Use earlier
+  date**.
+- **Pharmacy call workflow & follow-up alerts (D3):** User-confirmed states progress explicitly
+  (`Call due -> I called -> Delivery expected [date] -> Delivery arrived`) in
+  `SupplyRefillWorkflow`. Tapping a notification opens supply management only and never
+  changes workflow state or medication records. One follow-up notification
+  (`dosetap_supply_order_followup`, generic body `"DoseTap reminder due."`) schedules 2 days
+  after call-by if still uncalled, or 1 day after an expected delivery date if delivery has
+  not arrived; daytime UI shows **Delivery late · check with pharmacy** once past the
+  expected date. Both supply notification identifiers are cleaned up on data reset and never
+  touch medication alarm identifiers.

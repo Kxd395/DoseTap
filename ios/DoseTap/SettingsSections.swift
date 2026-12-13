@@ -260,15 +260,23 @@ extension SettingsView {
                 HStack {
                     Label("Version", systemImage: "info.circle")
                     Spacer()
-                    Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.0.0")
+                    Text(AppBuildInfo.version)
                         .foregroundColor(.secondary)
                 }
 
                 HStack {
                     Label("Build", systemImage: "hammer")
                     Spacer()
-                    Text(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1")
+                    Text(AppBuildInfo.build)
                         .foregroundColor(.secondary)
+                }
+
+                HStack {
+                    Label("Build Date", systemImage: "calendar")
+                    Spacer()
+                    Text(AppBuildInfo.buildDate)
+                        .foregroundColor(.secondary)
+                        .accessibilityIdentifier("settings-build-date")
                 }
 
                 NavigationLink {

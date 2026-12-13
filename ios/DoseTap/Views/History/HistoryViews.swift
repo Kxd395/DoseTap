@@ -32,9 +32,9 @@ enum HistoryFilter: String, CaseIterable, Identifiable {
             guard let interval = session.intervalMinutes else { return false }
             return MedicationTiming.classify(elapsedSeconds: Double(interval) * 60) == .late
         case .skipped:
-            return session.dose2Skipped
+            return session.dose2Skipped || session.dose1Skipped
         case .dose1Only:
-            return session.dose1Time != nil && session.dose2Time == nil && !session.dose2Skipped
+            return session.dose1Time != nil && session.dose2Time == nil && !session.dose2Skipped && !session.dose1Skipped
         }
     }
 }
@@ -263,7 +263,7 @@ struct HistoryView: View {
                         refreshTrigger: refreshTrigger,
                         onDeleteRequested: { showDeleteDayConfirmation = true }
                     )
-                    RecentSessionsList()
+                    RecentSessionsList(refreshTrigger: refreshTrigger)
                 }
                 .frame(maxWidth: .infinity)
             }

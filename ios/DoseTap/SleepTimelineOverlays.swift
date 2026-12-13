@@ -16,11 +16,35 @@ struct RespiratoryRateDataPoint: Identifiable {
     let breathsPerMinute: Double
 }
 
+/// Physiological HRV metric kind — Apple Health reports SDNN while WHOOP reports RMSSD.
+enum HRVMetricKind: String, Sendable {
+    case sdnn = "SDNN"
+    case rmssd = "RMSSD"
+
+    var label: String { "HRV (\(rawValue))" }
+}
+
 /// HRV data point for timeline overlay
 struct HRVDataPoint: Identifiable {
     let id = UUID()
     let timestamp: Date
-    let rmssd: Double // Root mean square of successive differences
+    let valueMs: Double
+    let metric: HRVMetricKind
+
+    /// Backwards-compatible accessor retained for legacy callers.
+    var rmssd: Double { valueMs }
+
+    init(timestamp: Date, valueMs: Double, metric: HRVMetricKind) {
+        self.timestamp = timestamp
+        self.valueMs = valueMs
+        self.metric = metric
+    }
+
+    init(timestamp: Date, rmssd: Double) {
+        self.timestamp = timestamp
+        self.valueMs = rmssd
+        self.metric = .rmssd
+    }
 }
 
 // MARK: - Biometric Timeline Overlay

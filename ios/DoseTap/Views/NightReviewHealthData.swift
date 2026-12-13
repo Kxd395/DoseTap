@@ -9,10 +9,20 @@ struct AppleHealthNightSummaryData {
     let wakeCount: Int
     let sleepOnset: Date?
     let finalWake: Date?
+    let coreSleepMinutes: Double?
+    let deepSleepMinutes: Double?
+    let remSleepMinutes: Double?
+    let awakeMinutes: Double?
+    let sleepEfficiency: Double?
+    let sleepEpisodeCount: Int
     let averageHeartRate: Double?
+    let minHeartRate: Double?
     let respiratoryRate: Double?
     let hrvMs: Double?
     let restingHeartRate: Double?
+    let oxygenSaturationPercent: Double?
+    let sleepingWristTemperatureCelsius: Double?
+    let breathingDisturbances: Double?
     let sources: [String]
 }
 
@@ -90,10 +100,20 @@ enum HealthDataSnapshotLoader {
                             wakeCount: 0,
                             sleepOnset: nil,
                             finalWake: nil,
+                            coreSleepMinutes: nil,
+                            deepSleepMinutes: nil,
+                            remSleepMinutes: nil,
+                            awakeMinutes: nil,
+                            sleepEfficiency: nil,
+                            sleepEpisodeCount: 0,
                             averageHeartRate: biometrics.averageHeartRate,
+                            minHeartRate: biometrics.minHeartRate,
                             respiratoryRate: biometrics.respiratoryRate,
-                            hrvMs: biometrics.hrvMs,
+                            hrvMs: biometrics.hrvSDNNMs,
                             restingHeartRate: biometrics.restingHeartRate,
+                            oxygenSaturationPercent: biometrics.oxygenSaturationPercent,
+                            sleepingWristTemperatureCelsius: biometrics.sleepingWristTemperatureCelsius,
+                            breathingDisturbances: biometrics.breathingDisturbances,
                             sources: []
                         ),
                         "Connected"
@@ -105,7 +125,8 @@ enum HealthDataSnapshotLoader {
             let nightStart = AppFormatters.sessionDate.date(from: sessionKey) ?? queryRange.start
             guard let sleepSummary = HealthKitService.sleepNightSummary(
                 from: segments,
-                nightStart: nightStart
+                nightStart: nightStart,
+                mode: .overnightSplitAware
             ) else {
                 return (nil, "No Apple Health sleep stages for this night")
             }
@@ -118,10 +139,20 @@ enum HealthDataSnapshotLoader {
                     wakeCount: sleepSummary.wakeCount,
                     sleepOnset: sleepSummary.sleepOnset,
                     finalWake: sleepSummary.finalWake,
+                    coreSleepMinutes: sleepSummary.coreSleepMinutes,
+                    deepSleepMinutes: sleepSummary.deepSleepMinutes,
+                    remSleepMinutes: sleepSummary.remSleepMinutes,
+                    awakeMinutes: sleepSummary.awakeMinutes,
+                    sleepEfficiency: sleepSummary.sleepEfficiency,
+                    sleepEpisodeCount: sleepSummary.sleepEpisodeCount,
                     averageHeartRate: biometrics.averageHeartRate,
+                    minHeartRate: biometrics.minHeartRate,
                     respiratoryRate: biometrics.respiratoryRate,
-                    hrvMs: biometrics.hrvMs,
+                    hrvMs: biometrics.hrvSDNNMs,
                     restingHeartRate: biometrics.restingHeartRate,
+                    oxygenSaturationPercent: biometrics.oxygenSaturationPercent,
+                    sleepingWristTemperatureCelsius: biometrics.sleepingWristTemperatureCelsius,
+                    breathingDisturbances: biometrics.breathingDisturbances,
                     sources: sources
                 ),
                 "Connected"
@@ -195,7 +226,7 @@ enum HealthDataSnapshotLoader {
 
         return (
             start: eveningAnchorDate(for: nightDate, hour: 18),
-            end: eveningAnchorDate(for: nextDay, hour: 12)
+            end: eveningAnchorDate(for: nextDay, hour: 15)
         )
     }
 }
@@ -271,7 +302,10 @@ private struct HealthDataCardContent: View {
 
                 HStack(spacing: 16) {
                     if summary.totalSleepMinutes > 0 {
-                        healthMetric(value: formatSleepMinutes(summary.totalSleepMinutes), label: "Sleep")
+                        healthMetric(value: formatSleepMinutes(summary.totalSleepMinutes), label: summary.sleepEpisodeCount > 1 ? "Split Sleep" : "Sleep")
+                    }
+                    if let efficiency = summary.sleepEfficiency {
+                        healthMetric(value: String(format: "%.0f%%", efficiency), label: "Efficiency")
                     }
                     if let ttfw = summary.ttfwMinutes {
                         healthMetric(value: "\(Int(ttfw.rounded())) min", label: "TTFW")
@@ -279,8 +313,22 @@ private struct HealthDataCardContent: View {
                     if summary.wakeCount > 0 || summary.totalSleepMinutes > 0 {
                         healthMetric(value: "\(summary.wakeCount)", label: "Wakes")
                     }
-                    if let heartRate = summary.averageHeartRate {
-                        healthMetric(value: String(format: "%.0f", heartRate), label: "HR bpm")
+                }
+
+                if summary.deepSleepMinutes != nil || summary.remSleepMinutes != nil || summary.coreSleepMinutes != nil {
+                    HStack(spacing: 16) {
+                        if let core = summary.coreSleepMinutes {
+                            healthMetric(value: formatSleepMinutes(core), label: "Core")
+                        }
+                        if let deep = summary.deepSleepMinutes {
+                            healthMetric(value: formatSleepMinutes(deep), label: "Deep")
+                        }
+                        if let rem = summary.remSleepMinutes {
+                            healthMetric(value: formatSleepMinutes(rem), label: "REM")
+                        }
+                        if let awake = summary.awakeMinutes, awake > 0 {
+                            healthMetric(value: "\(Int(awake.rounded()))m", label: "Awake")
+                        }
                     }
                 }
 
@@ -291,14 +339,31 @@ private struct HealthDataCardContent: View {
                     if let finalWake = summary.finalWake {
                         healthMetric(value: AppFormatters.shortTime.string(from: finalWake), label: "Wake")
                     }
-                    if let rr = summary.respiratoryRate {
-                        healthMetric(value: String(format: "%.1f", rr), label: "RR brpm")
-                    }
-                    if let hrv = summary.hrvMs {
-                        healthMetric(value: String(format: "%.0f", hrv), label: "HRV ms")
+                    if let heartRate = summary.averageHeartRate {
+                        healthMetric(value: String(format: "%.0f", heartRate), label: "Avg HR")
                     }
                     if let restingHeartRate = summary.restingHeartRate {
                         healthMetric(value: String(format: "%.0f", restingHeartRate), label: "RHR")
+                    }
+                    if let hrv = summary.hrvMs {
+                        healthMetric(value: String(format: "%.0f ms", hrv), label: "HRV (SDNN)")
+                    }
+                }
+
+                if summary.respiratoryRate != nil || summary.oxygenSaturationPercent != nil || summary.sleepingWristTemperatureCelsius != nil || summary.breathingDisturbances != nil {
+                    HStack(spacing: 16) {
+                        if let rr = summary.respiratoryRate {
+                            healthMetric(value: String(format: "%.1f", rr), label: "RR brpm")
+                        }
+                        if let spo2 = summary.oxygenSaturationPercent {
+                            healthMetric(value: String(format: "%.0f%%", spo2), label: "SpO2")
+                        }
+                        if let temp = summary.sleepingWristTemperatureCelsius {
+                            healthMetric(value: HealthKitService.formatWristTemperature(celsius: temp), label: "Wrist Temp")
+                        }
+                        if let breathing = summary.breathingDisturbances {
+                            healthMetric(value: String(format: "%.1f", breathing), label: "Breathing")
+                        }
                     }
                 }
 
@@ -344,7 +409,7 @@ private struct HealthDataCardContent: View {
                         healthMetric(value: String(format: "%.0f%%", recovery), label: "Recovery")
                     }
                     if let hrv = summary.hrvMs {
-                        healthMetric(value: String(format: "%.0f", hrv), label: "HRV ms")
+                        healthMetric(value: String(format: "%.0f ms", hrv), label: "HRV (RMSSD)")
                     }
                     if let efficiency = summary.sleepEfficiency {
                         healthMetric(value: String(format: "%.0f%%", efficiency), label: "Efficiency")

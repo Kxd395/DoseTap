@@ -199,14 +199,42 @@ struct DashboardRecentNightsCard: View {
             } else {
                 ForEach(nights) { night in
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(shortDate(night.sessionDate)).font(.subheadline.bold())
-                        Text("Dose timing: \(intervalText(night))").font(.callout).foregroundColor(palette.timing)
-                        Text(sleepText(night)).font(.caption).foregroundColor(night.appleHealthSleepMinutes == nil && night.whoopSleepMinutes == nil ? .secondary : palette.sleep)
+                        HStack {
+                            Text(shortDate(night.sessionDate)).font(.subheadline.bold())
+                            if night.healthSummary?.isSplitSleepNight == true {
+                                Text("Split")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(palette.sleep.opacity(0.15), in: Capsule())
+                                    .foregroundStyle(palette.sleep)
+                            }
+                            Spacer()
+                            Text(intervalText(night))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.timing)
+                        }
+                        Text(sleepText(night))
+                            .font(.caption)
+                            .foregroundStyle(night.appleHealthSleepMinutes == nil && night.whoopSleepMinutes == nil ? .secondary : palette.sleep)
+                        if let stages = appleHealthStagesLine(night) {
+                            Text(stages)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        if let vitals = appleHealthVitalsLine(night) {
+                            Text(vitals)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                         if let recovery = night.whoopRecoveryScore {
-                            Text("WHOOP recovery: \(Int(recovery))%").font(.caption).foregroundColor(palette.recovery(recovery))
+                            Text("WHOOP recovery: \(Int(recovery))%")
+                                .font(.caption)
+                                .foregroundStyle(palette.recovery(recovery))
                         }
                         Text("Coverage: \(night.dataCategoryCount)/4 categories")
-                            .font(.caption).foregroundColor(palette.coverage)
+                            .font(.caption2)
+                            .foregroundStyle(palette.coverage)
                         let duplicates = buildStoredEventDuplicateGroups(events: night.events)
                         if let firstGroup = duplicates.first {
                             Button {
@@ -214,7 +242,7 @@ struct DashboardRecentNightsCard: View {
                             } label: {
                                 Label("\(duplicates.count)", systemImage: "exclamationmark.triangle.fill")
                                     .font(.caption2)
-                                    .foregroundColor(.orange)
+                                    .foregroundStyle(.orange)
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Resolve duplicates for \(night.sessionDate)")
@@ -260,6 +288,25 @@ struct DashboardRecentNightsCard: View {
         if let minutes = night.appleHealthSleepMinutes { values.append("Apple Health: \(TimeIntervalMath.formatMinutes(Int(minutes.rounded())))") }
         if let minutes = night.whoopSleepMinutes { values.append("WHOOP: \(TimeIntervalMath.formatMinutes(Int(minutes.rounded())))") }
         return values.isEmpty ? "No sleep data" : values.joined(separator: " • ")
+    }
+
+    private func appleHealthStagesLine(_ night: DashboardNightAggregate) -> String? {
+        var parts: [String] = []
+        if let core = night.appleHealthCoreMinutes { parts.append("Core \(TimeIntervalMath.formatMinutes(Int(core.rounded())))") }
+        if let deep = night.appleHealthDeepMinutes { parts.append("Deep \(TimeIntervalMath.formatMinutes(Int(deep.rounded())))") }
+        if let rem = night.appleHealthREMMinutes { parts.append("REM \(TimeIntervalMath.formatMinutes(Int(rem.rounded())))") }
+        if let eff = night.appleHealthSleepEfficiency { parts.append(String(format: "%.0f%% eff", eff)) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func appleHealthVitalsLine(_ night: DashboardNightAggregate) -> String? {
+        var parts: [String] = []
+        if let hr = night.appleHealthAverageHR { parts.append("HR \(Int(hr.rounded()))") }
+        if let rhr = night.appleHealthRestingHR { parts.append("RHR \(Int(rhr.rounded()))") }
+        if let hrv = night.appleHealthHRVSDNN { parts.append("HRV \(Int(hrv.rounded()))ms SDNN") }
+        if let spo2 = night.appleHealthSpO2 { parts.append("SpO2 \(Int(spo2.rounded()))%") }
+        if let rr = night.appleHealthRespiratoryRate { parts.append(String(format: "RR %.1f", rr)) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
 

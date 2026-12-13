@@ -166,6 +166,11 @@ struct LegacyTonightView: View {
     @State private var showPreSleepLog = false
     @State private var showMedications = false
     @State private var showExtraDoseWarning = false  // For second dose 2 attempt
+    @State private var extraDoseConfirmation: DoseActionCoordinator.ExtraDoseConfirmation?
+    @State private var showEditTonightDoses = false
+    @State private var overrideFeedback: DoseActionFeedback?
+    @State private var pendingWorkWakeWarning: WorkWakeWarning?
+    @State private var clearOverrideFeedbackTask: Task<Void, Never>?
     @State private var incompleteSessionDate: String? = nil
     @State private var showIncompleteCheckIn = false
     @State private var preSleepLog: StoredPreSleepLog? = nil
@@ -299,6 +304,26 @@ struct LegacyTonightView: View {
                     )
                 }
 
+            }
+
+            if let overrideFeedback {
+                DoseActionFeedbackBanner(feedback: overrideFeedback)
+                    .padding(.horizontal)
+                    .padding(.top, 8)
+            }
+
+            if sessionRepo.dose1Time != nil || sessionRepo.dose2Time != nil || sessionRepo.dose2Skipped {
+                Button {
+                    showEditTonightDoses = true
+                } label: {
+                    Label("Edit tonight's doses", systemImage: "pencil.and.list.clipboard")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .padding(.horizontal)
+                .padding(.top, 8)
+                .accessibilityIdentifier("tonight-edit-doses")
             }
 
             BottleSupplyCard().padding(.top, 12)
@@ -506,36 +531,53 @@ struct LegacyTonightView: View {
         .sheet(isPresented: $showOverrideConfirmation) {
             EarlyDoseOverrideSheet(
                 minutesRemaining: earlyDoseMinutesRemaining,
+                dose1Time: core.dose1Time,
                 onConfirm: { reason, notes, wakeMethod in
+                    showOverrideConfirmation = false
                     Task {
                         let result = await coordinator.takeDose2(
                             override: .earlyConfirmed,
                             reason: reason,
                             reasonNotes: notes, wakeMethod: wakeMethod
                         )
-                        if case .blocked(let reason) = result {
-                            appLogger.warning("Early dose override blocked: \(reason, privacy: .public)")
-                        }
+                        handleOverrideActionResult(result)
                     }
-                    showOverrideConfirmation = false
                 },
                 onCancel: { showOverrideConfirmation = false }
             )
             .nightModePresentation()
         }
-        // Extra dose warning (attempting second dose 2)
-        .alert("⚠️ STOP - Dose 2 Already Taken", isPresented: $showExtraDoseWarning) {
-            Button("Cancel", role: .cancel) { }
-            Button("I Accept Full Responsibility", role: .destructive) {
-                Task {
-                    let result = await coordinator.takeDose2(override: .extraDoseConfirmed)
-                    if case .blocked(let reason) = result {
-                        appLogger.warning("Extra dose override blocked: \(reason, privacy: .public)")
-                    }
-                }
+        // Session-bound extra dose sheet (N5)
+        .onChange(of: showExtraDoseWarning) { requested in
+            if requested {
+                showExtraDoseWarning = false
+                extraDoseConfirmation = coordinator.prepareExtraDoseConfirmation(surface: .tonightButton)
             }
-        } message: {
-            Text("You have already taken Dose 2 tonight at \(core.dose2Time?.formatted(date: .omitted, time: .shortened) ?? "unknown").\n\n⛔️ TAKING ADDITIONAL DOSES CAN BE DANGEROUS.\n\nThis action will be logged but will NOT replace your original Dose 2 time.\n\nDo NOT proceed unless absolutely necessary.")
+        }
+        .sheet(item: $extraDoseConfirmation) { confirmation in
+            ExtraDoseRecordSheet(
+                confirmation: confirmation,
+                coordinator: coordinator,
+                onResult: handleOverrideActionResult
+            )
+            .nightModePresentation()
+        }
+        .sheet(isPresented: $showEditTonightDoses) {
+            NightDosesEditorSheet(
+                sessionDate: sessionRepo.activeSessionDate ?? sessionRepo.currentSessionKey,
+                surface: "tonight_editor",
+                source: "tonight_user_review"
+            )
+            .nightModePresentation()
+        }
+        .sheet(item: $pendingWorkWakeWarning) { warning in
+            WorkWakeWarningSheet(
+                warning: warning,
+                repository: sessionRepo,
+                coordinator: coordinator,
+                onResult: handleOverrideActionResult
+            )
+            .nightModePresentation()
         }
         // Incomplete session check-in sheet
         .sheet(isPresented: $showIncompleteCheckIn) {
@@ -591,6 +633,37 @@ struct LegacyTonightView: View {
         }
     }
 
+    private func handleOverrideActionResult(_ result: DoseActionCoordinator.ActionResult) {
+        let presentation = DoseActionResultPresentation(result: result)
+        if let feedback = presentation.feedback {
+            overrideFeedback = feedback
+            clearOverrideFeedbackTask?.cancel()
+            clearOverrideFeedbackTask = Task {
+                let delay: UInt64 = feedback.kind == .success ? 4_000_000_000 : 8_000_000_000
+                try? await Task.sleep(nanoseconds: delay)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    if overrideFeedback == feedback {
+                        overrideFeedback = nil
+                    }
+                }
+            }
+        }
+        if case .workWake(let warning) = presentation.confirmation {
+            pendingWorkWakeWarning = warning
+        } else if case .earlyDose(let minutes) = presentation.confirmation {
+            earlyDoseMinutesRemaining = minutes
+            showEarlyDoseAlert = true
+        }
+        if case .blocked(let reason) = result {
+            appLogger.warning("Dose override blocked: \(reason, privacy: .public)")
+        } else if case .retryRequired(let message) = result {
+            appLogger.error("Dose override retry required: \(message, privacy: .public)")
+        } else if case .attentionRequired(let message) = result {
+            appLogger.warning("Dose override attention required: \(message, privacy: .public)")
+        }
+    }
+
     private var otherRecordButtons: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Other records")
@@ -604,6 +677,17 @@ struct LegacyTonightView: View {
             }
             .buttonStyle(.bordered)
             .accessibilityIdentifier("tonight-log-medication")
+
+            if sessionRepo.dose2Time != nil && !sessionRepo.checkInCompleted {
+                Button(role: .destructive) {
+                    extraDoseConfirmation = coordinator.prepareExtraDoseConfirmation(surface: .tonightButton)
+                } label: {
+                    Label("Record extra dose already taken", systemImage: "exclamationmark.octagon")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("tonight-record-extra-dose")
+            }
 
             TonightDaytimeCheckInCard()
         }

@@ -16,41 +16,70 @@ struct MorningDoseHistoryReviewSection: View {
         let reader = DashboardAnalyticsModel(providerQueries: local); reader.selectedRange = .all
         _model = StateObject(wrappedValue: reader)
     }
+
     private var night: DashboardNightAggregate? {
         model.nights.first { $0.sessionID == viewModel.sessionId && $0.sessionDate == viewModel.sessionDate }
     }
+
     static func offersUnresolvedReview(_ night: DashboardNightAggregate) -> Bool {
         !night.identityNeedsReview && night.dosePattern.pattern != .needsReview && !night.dosePattern.countComplete
             && night.dosePattern.reportedCount == 1 && night.dose1Time != nil && night.dose2Time == nil && !night.dose2Skipped
     }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if !loaded || model.isLoading { ProgressView("Reading this session's medication reports") }
-            else if !model.doseReviewReadReady {
-                Text(model.errorMessage ?? "Medication reports could not be read completely. Your morning answers can still be saved.")
-                Button("Retry reading medication reports") { Task { await reload() } }
+            if viewModel.hasCommittedDoseReconciliation {
+                Text("Medication choices will not be reapplied. Retrying saves only your morning answers. Use History for further medication corrections.")
+                    .font(.footnote)
+                    .accessibilityIdentifier("morning-medication-review-saved")
+            } else if loaded, model.doseReviewReadReady, let night,
+                      night.dosePattern.countComplete && night.dosePattern.pattern != .needsReview
+                      && !viewModel.reconcileDose1Taken && viewModel.dose2Reconciliation == .leaveAsIs {
+                Text("\(night.dosePattern.pattern.label). The complete count was already reported; these morning answers do not add administrations. Use History to enter an actual missing occurrence or correct medication records.")
+                    .font(.footnote)
+                    .accessibilityIdentifier("morning-dose-count-already-reported")
             } else {
-                if viewModel.hasCommittedDoseReconciliation {
-                    Text("Medication choices will not be reapplied. Retrying saves only your morning answers. Use History for further medication corrections.")
-                        .font(.footnote).accessibilityIdentifier("morning-medication-review-saved")
-                } else if let night, night.dosePattern.countComplete && night.dosePattern.pattern != .needsReview
-                    && !viewModel.reconcileDose1Taken && viewModel.dose2Reconciliation == .leaveAsIs {
-                    Text("\(night.dosePattern.pattern.label). The complete count was already reported; these morning answers do not add administrations. Use History to enter an actual missing occurrence or correct medication records.")
-                        .font(.footnote).accessibilityIdentifier("morning-dose-count-already-reported")
-                } else { MorningCheckInDoseReconciliationSection(viewModel: viewModel) }
-                if let night, Self.offersUnresolvedReview(night) {
-                    Text("Only Dose 1 is logged. You can separately report a complete count or historical plan, including when occurrence details are unknown.")
-                    Button("Review unresolved dose history") { reviewObservation = night }
-                        .accessibilityIdentifier("morning-dose-history-review")
-                    Text("Optional; answer later if unsure. This review does not resolve a pending medication action or create an administration. Existing dose confirmation above records actual occurrences only when you choose it.")
-                        .font(.caption).foregroundStyle(.secondary)
+                // Render the dose audit card immediately without blocking on the 730-day dashboard refresh.
+                MorningCheckInDoseReconciliationSection(viewModel: viewModel)
+            }
+
+            if loaded, !model.doseReviewReadReady {
+                HStack {
+                    Text(model.errorMessage ?? "Dashboard dose reports could not be read.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Retry") { Task { await reload() } }
+                        .font(.caption)
                 }
+            } else if loaded, let night, Self.offersUnresolvedReview(night) {
+                // Keep the separate dashboard-only count annotation tucked behind a disclosure
+                // so it never competes with recording actual doses above.
+                DisclosureGroup("Optional dashboard count note") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("If you only want to annotate this night's reported count for Dashboard without changing dose records, you can record that separately.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("Review unresolved dose history") { reviewObservation = night }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .accessibilityIdentifier("morning-dose-history-review")
+                    }
+                    .padding(.top, 4)
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
             }
         }
         .task(id: viewModel.sessionId) { await reload() }
+        .onReceive(SessionRepository.shared.sessionDidChange) { _ in
+            Task { await reload() }
+        }
         .sheet(item: $reviewObservation) { DosePatternReviewSheet(model: model, night: $0, unansweredOnly: true) }
     }
+
     private func reload() async {
-        loaded = false; await model.performRefresh(days: 730, includeProviders: false); loaded = true
+        await model.performRefresh(days: 730, includeProviders: false)
+        loaded = true
     }
 }

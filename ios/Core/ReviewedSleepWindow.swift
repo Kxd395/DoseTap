@@ -81,7 +81,7 @@ public struct ReviewedWindowAssessment: Codable, Hashable, Sendable {
         let snoozes = doses.filter { $0.eventType == "snooze" }
         let extras = taken.filter { $0.eventType == "extra_dose" }
         if doses.contains(where: {
-            !["dose1", "dose2", "extra_dose", "dose2_skipped", "snooze", "history_correction"].contains($0.eventType) ||
+            !["dose1", "dose1_skipped", "dose2", "extra_dose", "dose2_skipped", "snooze", "history_correction"].contains($0.eventType) ||
             !$0.timestamp.timeIntervalSinceReferenceDate.isFinite || $0.timestamp > now
         }) {
             reasons.insert(.invalidDoseRecords)

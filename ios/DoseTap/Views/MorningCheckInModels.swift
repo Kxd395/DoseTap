@@ -445,9 +445,19 @@ enum SleepDisorder: String, CaseIterable, Codable {
     }
 }
 
+enum Dose1ReconciliationChoice: String, CaseIterable, Identifiable {
+    case leaveAsIs = "Leave unrecorded"
+    case taken = "Took · pick time"
+    case takenUnknownTime = "Took · unsure of time"
+    case skipped = "No med tonight"
+
+    var id: String { rawValue }
+}
+
 enum Dose2ReconciliationChoice: String, CaseIterable, Identifiable {
     case leaveAsIs = "Leave as-is"
     case taken = "Taken"
+    case takenUnknownTime = "Took · unsure of time"
     case skipped = "Skipped"
 
     var id: String { rawValue }

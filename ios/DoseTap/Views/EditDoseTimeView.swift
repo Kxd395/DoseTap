@@ -27,6 +27,14 @@ struct HistoryRecordsEditor: View {
     @State private var initialized = false
     @FocusState private var notesFocused: Bool
     @State private var questionnaire: HistoryQuestionnaireKind?
+    @State private var showNightDosesEditor = false
+
+    private static let quickReasons = [
+        "Wrong time",
+        "Forgot to log",
+        "Logged Dose 2 as Dose 1",
+        "Mistap"
+    ]
 
     private var repo: SessionRepository { container.sessionRepository }
     private var isDose: Bool { HistoryDoseChange.doseTypes.contains(eventType) }
@@ -37,6 +45,7 @@ struct HistoryRecordsEditor: View {
     }
     private var choices: [String] {
         if let id = selectedDoseID, let original = review?.events.first(where: { $0.id == id }) {
+            if ["dose1", "dose1_skipped"].contains(original.eventType) { return ["dose1", "dose1_skipped"] }
             return ["dose2", "dose2_skipped"].contains(original.eventType) ? ["dose2", "dose2_skipped"] : [original.eventType]
         }
         return selectedSleep == nil ? HistoryDoseChange.doseTypes + EventType.historySleepTypes : EventType.historySleepTypes
@@ -67,21 +76,64 @@ struct HistoryRecordsEditor: View {
                     Section("Existing medication records — tap to correct") {
                         let rows = review.events.filter { HistoryDoseChange.doseTypes.contains($0.eventType) }.sorted { $0.timestamp < $1.timestamp }
                         if rows.isEmpty { Text("No medication records for this night").accessibilityIdentifier("history-no-doses") }
+                        Button("Edit / Switch Both Doses Together", systemImage: "arrow.left.arrow.right") {
+                            showNightDosesEditor = true
+                        }
+                        .accessibilityIdentifier("history-edit-both-doses")
+                        DoseOrderCorrectionButton(
+                            review: review,
+                            surface: "history_editor",
+                            source: "history_user_review",
+                            style: .bordered
+                        ) { message in
+                            feedback = message
+                            load()
+                            resetDraft()
+                            onCommitted()
+                        }
                         ForEach(rows) { row in
+                            let isSelected = selectedDoseID == row.id
                             Button { selectDose(row) } label: {
-                                VStack(alignment: .leading) {
-                                    Text(label(row.eventType))
-                                    Text(row.timestamp.formatted(date: .abbreviated, time: .shortened)).font(.caption)
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(label(row.eventType))
+                                            .fontWeight(isSelected ? .semibold : .regular)
+                                        Text(row.eventType == "dose1_skipped"
+                                            ? "Explicitly recorded (0 g)"
+                                            : (row.hasUnknownOccurrenceTime
+                                                ? "Time unknown"
+                                                : (row.hasApproximateOccurrence ? "Approx. " : "") + row.timestamp.formatted(date: .abbreviated, time: .shortened)))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if isSelected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(Color.accentColor)
+                                    }
                                 }
-                            }.accessibilityIdentifier("history-record-\(row.eventType)")
+                            }
+                            .accessibilityIdentifier("history-record-\(row.eventType)")
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
                         }
                     }
                     if !sleeps.isEmpty {
                         Section("Sleep events — tap to correct") {
                             ForEach(sleeps) { row in
+                                let isSelected = selectedSleep?.id == row.id
                                 Button { selectSleep(row) } label: {
-                                    Text("\(label(row.eventType)) · \(row.timestamp.formatted(date: .omitted, time: .shortened))")
-                                }.accessibilityIdentifier("history-sleep-\(EventType(row.eventType).canonicalString)")
+                                    HStack {
+                                        Text("\(label(row.eventType)) · \(row.timestamp.formatted(date: .omitted, time: .shortened))")
+                                            .fontWeight(isSelected ? .semibold : .regular)
+                                        Spacer()
+                                        if isSelected {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .foregroundStyle(Color.accentColor)
+                                        }
+                                    }
+                                }
+                                .accessibilityIdentifier("history-sleep-\(EventType(row.eventType).canonicalString)")
+                                .accessibilityAddTraits(isSelected ? .isSelected : [])
                             }
                         }
                     }
@@ -90,24 +142,51 @@ struct HistoryRecordsEditor: View {
                         Picker("Record type", selection: $eventType) {
                             ForEach(choices, id: \.self) { Text(label($0)).tag($0) }
                         }.accessibilityIdentifier("history-record-type")
-                        DatePicker(eventType == "dose2_skipped" ? "Outcome time" : "Actual occurrence", selection: $selectedTime,
+                        DatePicker(eventType == "dose2_skipped" || eventType == "dose1_skipped" ? "Outcome time" : "Actual occurrence", selection: $selectedTime,
                                    in: ...container.dateProvider.now(), displayedComponents: [.date, .hourAndMinute])
                             .accessibilityIdentifier("history-occurrence-time")
                         if !isEditing { Text("The initial time is a placeholder. Set the actual time you remember before confirming.").font(.footnote) }
-                        TextField(isDose ? "Why are you adding or correcting this?" : "Optional notes", text: $reason, axis: .vertical)
+                        if isDose {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(Self.quickReasons, id: \.self) { chip in
+                                        let picked = reason.trimmingCharacters(in: .whitespacesAndNewlines) == chip
+                                        Button(chip) {
+                                            notesFocused = false
+                                            reason = chip
+                                        }
+                                        .font(.caption.weight(.medium))
+                                        .buttonStyle(.borderedProminent)
+                                        .tint(picked ? .accentColor : Color(.systemGray5))
+                                        .foregroundStyle(picked ? .white : .primary)
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+                        TextField(isDose ? "Reason required (or tap a chip above)" : "Optional notes", text: $reason, axis: .vertical)
                             .focused($notesFocused)
                             .lineLimit(2...5).accessibilityIdentifier("history-record-reason")
                         if isDose, change.needsTimingWarning(existing: review.events) {
                             Text("This is an extra dose or timing outside the usual window. Confirm only that the record accurately describes what already happened.")
                                 .foregroundStyle(.orange)
                         }
-                        if let validation { Text(validation).font(.footnote).foregroundStyle(.secondary) }
+                        if let validation {
+                            Label(validation, systemImage: "info.circle")
+                                .font(.footnote)
+                                .foregroundStyle(.orange)
+                        }
                         Button("Review & Save") { notesFocused = false; removing = false; confirming = true }
                             .disabled(validation != nil || saving).accessibilityIdentifier("history-review-save")
                         if isEditing {
                             Button("Remove erroneous record", role: .destructive) { notesFocused = false; removing = true; confirming = true }
                                 .disabled(saving || (isDose && reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                                 .accessibilityIdentifier("history-remove-record")
+                            if isDose && reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Text("Tap a reason chip or enter a short reason above to enable Remove.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                     if review.events.contains(where: { $0.metadata?.contains("previous_events") == true }) {
@@ -152,6 +231,19 @@ struct HistoryRecordsEditor: View {
             .sheet(item: $questionnaire, onDismiss: { load(); onCommitted() }) { kind in
                 HistoryQuestionnaireEditor(sessionDate: sessionDate, kind: kind, onCommitted: onCommitted)
             }
+            .sheet(isPresented: $showNightDosesEditor) {
+                NightDosesEditorSheet(
+                    sessionDate: sessionDate,
+                    surface: "history_editor",
+                    source: "history_user_review"
+                ) { message in
+                    feedback = message
+                    load()
+                    resetDraft()
+                    onCommitted()
+                }
+                .nightModePresentation()
+            }
             .alert("Review History Change", isPresented: $confirming) {
                 Button("Cancel", role: .cancel) { removing = false }
                 Button(removing ? "Confirm Removal" : "Confirm Save", role: removing ? .destructive : nil) { save() }
@@ -189,7 +281,11 @@ struct HistoryRecordsEditor: View {
         } else { reason = notes == "manual" ? "" : notes }
     }
     private func label(_ type: String) -> String {
-        type == "dose2_skipped" ? "Dose 2 — missed / not taken" : EventType(type).displayName
+        switch type {
+        case "dose1_skipped": return "No medication tonight"
+        case "dose2_skipped": return "Dose 2 — missed / not taken"
+        default: return EventType(type).displayName
+        }
     }
     private func correctionSummary(_ row: DoseCore.StoredDoseEvent) -> String {
         guard let data = row.metadata?.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -336,196 +432,6 @@ struct HistoryQuestionnaireEditor: View {
         if result.isCommitted {
             preSleepDraft = nil; morningDraft = nil; saved = true; load(); onCommitted()
         } else { error = result.failure?.detail ?? "Questionnaire was not saved. Reopen history to review the current record." }
-    }
-}
-
-/// View for editing a dose time (Dose 1 or Dose 2)
-/// Respects safety constraints: ±30 min adjustment, 90-360 min interval for Dose 2
-struct EditDoseTimeView: View {
-    @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject var themeManager: ThemeManager
-    
-    let doseNumber: Int  // 1 or 2
-    let originalTime: Date
-    let dose1Time: Date?  // Required for Dose 2 validation
-    let sessionDate: String
-    let onSave: (Date) -> Void
-    
-    @State private var selectedTime: Date
-    @State private var errorMessage: String?
-    @State private var showConfirmation = false
-    
-    // Constants from spec
-    private let maxAdjustmentMinutes: Double = 720  // ±12 hours
-    private let minDose2IntervalMinutes: Double = 90
-    private let maxDose2IntervalMinutes: Double = 360
-    
-    init(doseNumber: Int, originalTime: Date, dose1Time: Date?, sessionDate: String, onSave: @escaping (Date) -> Void) {
-        self.doseNumber = doseNumber
-        self.originalTime = originalTime
-        self.dose1Time = dose1Time
-        self.sessionDate = sessionDate
-        self.onSave = onSave
-        _selectedTime = State(initialValue: originalTime)
-    }
-    
-    var body: some View {
-        NavigationView {
-            Form {
-                Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Session: \(formattedSessionDate)")
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                        
-                        HStack {
-                            Image(systemName: "\(doseNumber).circle.fill")
-                                .foregroundColor(.green)
-                            Text("Original: \(originalTime.formatted(date: .abbreviated, time: .shortened))")
-                        }
-                    }
-                }
-                
-                Section("Correct Date & Time") {
-                    DatePicker(
-                        "Date & Time",
-                        selection: $selectedTime,
-                        in: timeRange,
-                        displayedComponents: [.date, .hourAndMinute]
-                    )
-                    .datePickerStyle(.compact)
-                    .onChange(of: selectedTime) { _ in validateTime() }
-                    
-                    // Show adjustment delta
-                    if adjustmentMinutes != 0 {
-                        HStack {
-                            Image(systemName: adjustmentMinutes > 0 ? "plus.circle" : "minus.circle")
-                                .foregroundColor(isValidAdjustment ? .blue : .red)
-                            Text("\(abs(adjustmentMinutes)) minutes \(adjustmentMinutes > 0 ? "later" : "earlier")")
-                                .foregroundColor(isValidAdjustment ? .primary : .red)
-                        }
-                    }
-                    
-                    // Show interval for Dose 2
-                    if doseNumber == 2, let d1 = dose1Time {
-                        let interval = Int(selectedTime.timeIntervalSince(d1) / 60)
-                        HStack {
-                            Image(systemName: "timer")
-                                .foregroundColor(.purple)
-                            Text("Interval: \(interval) min")
-                            Spacer()
-                            if MedicationTiming.classify(elapsedSeconds: Double(interval) * 60) == .inWindow {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundColor(.green)
-                            } else if interval >= Int(minDose2IntervalMinutes) && interval <= Int(maxDose2IntervalMinutes) {
-                                Image(systemName: "exclamationmark.circle.fill")
-                                    .foregroundColor(.orange)
-                            } else {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundColor(.red)
-                            }
-                        }
-                    }
-                }
-                
-                if let error = errorMessage {
-                    Section {
-                        HStack {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundColor(.red)
-                            Text(error)
-                                .foregroundColor(.red)
-                                .font(.subheadline)
-                        }
-                    }
-                }
-                
-                Section {
-                    Text("Adjustments are limited to ±12 hours from the original time. Dose 2 interval constraints still apply.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-            }
-            .navigationTitle("Edit Dose \(doseNumber) Time")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { showConfirmation = true }
-                        .disabled(!canSave)
-                }
-            }
-            .alert("Confirm Time Change", isPresented: $showConfirmation) {
-                Button("Cancel", role: .cancel) { }
-                Button("Save") { 
-                    onSave(selectedTime)
-                    dismiss()
-                }
-            } message: {
-                Text("Change Dose \(doseNumber) from \(originalTime.formatted(date: .abbreviated, time: .shortened)) to \(selectedTime.formatted(date: .abbreviated, time: .shortened))?")
-            }
-        }
-    }
-    
-    // MARK: - Computed Properties
-    
-    private var formattedSessionDate: String {
-        // Parse session date string (YYYY-MM-DD format)
-        if let date = AppFormatters.sessionDate.date(from: sessionDate) {
-            return AppFormatters.weekdayMedium.string(from: date)
-        }
-        return sessionDate
-    }
-    
-    private var adjustmentMinutes: Int {
-        Int(selectedTime.timeIntervalSince(originalTime) / 60)
-    }
-    
-    private var isValidAdjustment: Bool {
-        abs(Double(adjustmentMinutes)) <= maxAdjustmentMinutes
-    }
-    
-    private var timeRange: ClosedRange<Date> {
-        let minTime = originalTime.addingTimeInterval(-maxAdjustmentMinutes * 60)
-        let maxTime = originalTime.addingTimeInterval(maxAdjustmentMinutes * 60)
-        return minTime...maxTime
-    }
-    
-    private var canSave: Bool {
-        guard isValidAdjustment else { return false }
-        guard adjustmentMinutes != 0 else { return false }  // No change
-        
-        // For Dose 2, validate interval
-        if doseNumber == 2, let d1 = dose1Time {
-            let interval = selectedTime.timeIntervalSince(d1) / 60
-            if interval < minDose2IntervalMinutes || interval > maxDose2IntervalMinutes {
-                return false
-            }
-        }
-        
-        return errorMessage == nil
-    }
-    
-    // MARK: - Methods
-    
-    private func validateTime() {
-        errorMessage = nil
-        
-        if !isValidAdjustment {
-            errorMessage = "Adjustment exceeds ±30 minute limit"
-            return
-        }
-        
-        if doseNumber == 2, let d1 = dose1Time {
-            let interval = selectedTime.timeIntervalSince(d1) / 60
-            if interval < minDose2IntervalMinutes {
-                errorMessage = "Dose 2 must be at least \(Int(minDose2IntervalMinutes)) min after Dose 1"
-            } else if interval > maxDose2IntervalMinutes {
-                errorMessage = "Dose 2 must be within \(Int(maxDose2IntervalMinutes)) min of Dose 1"
-            }
-        }
     }
 }
 
@@ -771,17 +677,3 @@ struct ManualEventLogView: View {
         return now.addingTimeInterval(-24 * 60 * 60)...now
     }
 }
-
-#if DEBUG
-struct EditDoseTimeView_Previews: PreviewProvider {
-    static var previews: some View {
-        EditDoseTimeView(
-            doseNumber: 2,
-            originalTime: Date(),
-            dose1Time: Date().addingTimeInterval(-180 * 60),
-            sessionDate: "2026-01-10",
-            onSave: { _ in }
-        )
-    }
-}
-#endif

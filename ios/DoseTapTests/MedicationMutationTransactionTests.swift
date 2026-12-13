@@ -749,6 +749,271 @@ final class MedicationMutationTransactionTests: XCTestCase {
         XCTAssertTrue(skip.metadata!.contains("4500"), "The original belongs in correction history only")
     }
 
+    func testMorningDoseOrderSavesEarlierEstimateAndPreservesOriginalAcrossReopen() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let storage = EventStorage(dbPath: url.path)
+        try seedDose1(in: storage)
+        let original = try XCTUnwrap(storage.fetchDoseEvents(sessionId: sessionId, sessionDate: sessionDate).first)
+        storage.updateDoseEventMetadata(eventId: original.id, metadata: "{\"amount_mg\":3200,\"time_precision\":\"approximate\"}")
+        let review = try storage.historySnapshot(sessionDate: sessionDate)
+        let first = oldDose1.addingTimeInterval(-3 * 3600), now = oldDose1.addingTimeInterval(5 * 3600)
+        func save() -> MedicationMutationResult {
+            storage.correctMorningDoseOrder(review: review, firstTime: first, bounds: first...now, recordedAt: now, outsideWindowConfirmed: false)
+        }
+        XCTAssertTrue(save().isCommitted)
+        XCTAssertFalse(save().isCommitted, "A stale review cannot duplicate either record")
+        let reopened = EventStorage(dbPath: url.path)
+        let rows = try reopened.historySnapshot(sessionDate: sessionDate).events
+        XCTAssertEqual(rows.count, 2)
+        let added = try XCTUnwrap(rows.first { $0.eventType == "dose1" })
+        let moved = try XCTUnwrap(rows.first { $0.eventType == "dose2" })
+        XCTAssertEqual(added.timestamp, first)
+        XCTAssertEqual(moved.timestamp, oldDose1)
+        XCTAssertTrue(added.hasApproximateOccurrence && moved.hasApproximateOccurrence)
+        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data((moved.metadata ?? "").utf8)) as? [String: Any])
+        XCTAssertEqual(json["amount_mg"] as? Int, 3200)
+        XCTAssertNil(MorningCheckInViewModel.parseDoseAmount(from: [added], eventType: "dose1"))
+        XCTAssertTrue(moved.metadata?.contains(original.id) == true)
+        XCTAssertEqual(reopened.loadCurrentSessionState().dose1Time, first)
+        XCTAssertEqual(reopened.loadCurrentSessionState().dose2Time, oldDose1)
+    }
+
+    func testMorningDoseOrderRejectsInvalidOrChangedRecordAndRollsBackBothWrites() throws {
+        let storage = EventStorage.inMemory()
+        try seedDose1(in: storage)
+        let review = try storage.historySnapshot(sessionDate: sessionDate)
+        let start = oldDose1.addingTimeInterval(-5 * 3600), now = oldDose1.addingTimeInterval(5 * 3600)
+        func save(_ first: Date?, confirmed: Bool = false) -> MedicationMutationResult {
+            storage.correctMorningDoseOrder(review: review, firstTime: first, bounds: start...now, recordedAt: now, outsideWindowConfirmed: confirmed)
+        }
+        XCTAssertFalse(save(oldDose1).isCommitted)
+        XCTAssertFalse(save(start.addingTimeInterval(-60), confirmed: true).isCommitted)
+        XCTAssertFalse(save(oldDose1.addingTimeInterval(-60)).isCommitted)
+        storage.medicationFaultInjector = { $0 == .insert ? .init(code: .diskFull, detail: "fixture") : nil }
+        XCTAssertFalse(save(nil).isCommitted)
+        XCTAssertEqual(try storage.historySnapshot(sessionDate: sessionDate).events, review.events)
+        XCTAssertNil(storage.loadCurrentSessionState().dose2Time)
+        storage.medicationFaultInjector = nil
+        XCTAssertTrue(save(nil).isCommitted)
+        let rows = try storage.historySnapshot(sessionDate: sessionDate).events
+        XCTAssertTrue(try XCTUnwrap(rows.first { $0.eventType == "dose1" }).hasUnknownOccurrenceTime)
+        XCTAssertFalse(save(nil).isCommitted)
+        XCTAssertNil(try storage.historySnapshot(sessionDate: sessionDate).firstDoseToMove)
+    }
+
+    func testMorningCorrectionAcrossMidnightKeepsAnotherActiveNightIntact() throws {
+        let db = EventStorage.inMemory()
+        let iso = ISO8601DateFormatter()
+        let first = try XCTUnwrap(iso.date(from: "2026-09-01T23:15:00-04:00"))
+        let second = try XCTUnwrap(iso.date(from: "2026-09-02T02:15:00-04:00"))
+        let date = "2026-09-01"
+        XCTAssertTrue(db.saveDose1(timestamp: second, sessionId: "earlier-night", sessionDateOverride: date, sessionStart: second).isCommitted)
+        let review = try db.historySnapshot(sessionDate: date)
+        let next = second.addingTimeInterval(24 * 3600)
+        XCTAssertTrue(db.saveDose1(timestamp: next, sessionId: "next-night", sessionDateOverride: "2026-09-02", sessionStart: next).isCommitted)
+        let repo = SessionRepository(storage: db, notificationScheduler: FakeNotificationScheduler(), clock: { next },
+                                     timeZoneProvider: { TimeZone(identifier: "America/New_York")! })
+        XCTAssertTrue(repo.correctMorningDoseOrder(review: review, firstTime: first, outsideWindowConfirmed: false).isCommitted)
+        XCTAssertEqual(db.loadCurrentSessionState().sessionId, "next-night")
+        XCTAssertNil(db.loadCurrentSessionState().dose2Time)
+        let rows = try db.historySnapshot(sessionDate: date).events
+        XCTAssertEqual(rows.first { $0.eventType == "dose1" }?.timestamp, first)
+        XCTAssertEqual(rows.first { $0.eventType == "dose2" }?.timestamp, second)
+    }
+
+    func testNightDoseEditPlanSwapsBothDosesAndPreservesAuditTrail() throws {
+        let db = EventStorage.inMemory()
+        let iso = ISO8601DateFormatter()
+        let wrongD1 = try XCTUnwrap(iso.date(from: "2026-09-02T02:15:00-04:00"))
+        let wrongD2 = try XCTUnwrap(iso.date(from: "2026-09-02T03:00:00-04:00"))
+        let fixedD1 = try XCTUnwrap(iso.date(from: "2026-09-01T23:15:00-04:00"))
+        let fixedD2 = try XCTUnwrap(iso.date(from: "2026-09-02T02:15:00-04:00"))
+        let morning = try XCTUnwrap(iso.date(from: "2026-09-02T08:00:00-04:00"))
+        let date = "2026-09-01"
+        let sid = "swap-session"
+        XCTAssertTrue(db.saveDose1(timestamp: wrongD1, sessionId: sid, sessionDateOverride: date, sessionStart: wrongD1).isCommitted)
+        XCTAssertTrue(db.saveDose2(timestamp: wrongD2, sessionId: sid, sessionDateOverride: date).isCommitted)
+        let repo = SessionRepository(storage: db, notificationScheduler: FakeNotificationScheduler(), clock: { morning },
+                                     timeZoneProvider: { TimeZone(identifier: "America/New_York")! })
+        let review = try db.historySnapshot(sessionDate: date)
+        XCTAssertNil(review.firstDoseToMove, "Two outcomes hide single-dose move, requiring unified night editor")
+
+        let plan = NightDoseEditPlan(
+            dose1: .taken(at: fixedD1, approximate: false, amountMg: 4500),
+            dose2: .taken(at: fixedD2, approximate: false, amountMg: 4500),
+            reason: "Swapped Dose 1 & Dose 2",
+            outsideWindowConfirmed: false
+        )
+        let result = repo.saveNightDoseEditPlan(plan, review: review, surface: "history_editor", source: "history_user_review")
+        XCTAssertTrue(result.isCommitted, "Unified plan failed: \(result.failure?.detail ?? "none")")
+
+        let rows = try db.historySnapshot(sessionDate: date).events
+        let d1 = try XCTUnwrap(rows.first { $0.eventType == "dose1" })
+        let d2 = try XCTUnwrap(rows.first { $0.eventType == "dose2" })
+        XCTAssertEqual(d1.timestamp, fixedD1)
+        XCTAssertEqual(d2.timestamp, fixedD2)
+        XCTAssertFalse(d1.hasUnknownOccurrenceTime)
+        XCTAssertFalse(d2.hasUnknownOccurrenceTime)
+        XCTAssertTrue(d1.metadata?.contains("previous_events") == true, "Original rows must be preserved in audit history")
+        XCTAssertEqual(db.loadCurrentSessionState().dose1Time, fixedD1)
+        XCTAssertEqual(db.loadCurrentSessionState().dose2Time, fixedD2)
+    }
+
+    func testHistoryDoseChangeClearsStaleUnknownTimePrecision() throws {
+        let db = EventStorage.inMemory()
+        let iso = ISO8601DateFormatter()
+        let morning = try XCTUnwrap(iso.date(from: "2026-09-02T08:00:00-04:00"))
+        let exactD1 = try XCTUnwrap(iso.date(from: "2026-09-01T22:30:00-04:00"))
+        let date = "2026-09-01"
+        let repo = SessionRepository(storage: db, notificationScheduler: FakeNotificationScheduler(), clock: { morning },
+                                     timeZoneProvider: { TimeZone(identifier: "America/New_York")! })
+        XCTAssertTrue(repo.reconcileDose1UnknownTime(sessionDate: date, amountMg: nil).isCommitted)
+        let before = try db.historySnapshot(sessionDate: date)
+        let unknownRow = try XCTUnwrap(before.events.first { $0.eventType == "dose1" })
+        XCTAssertTrue(unknownRow.hasUnknownOccurrenceTime)
+
+        let edit = HistoryDoseChange(eventType: "dose1", timestamp: exactD1, replacingEventID: unknownRow.id, remove: false, reason: "Remembered exact time")
+        let saved = repo.applyHistoryDoseChange(edit, review: before, confirmed: true, warningConfirmed: true)
+        XCTAssertTrue(saved.isCommitted, "History edit failed: \(saved.failure?.detail ?? "none")")
+        let updated = try XCTUnwrap(try db.historySnapshot(sessionDate: date).events.first { $0.eventType == "dose1" })
+        XCTAssertEqual(updated.timestamp, exactD1)
+        XCTAssertFalse(updated.hasUnknownOccurrenceTime, "Editing to an exact time must clear time_precision=unknown")
+        XCTAssertFalse(updated.hasApproximateOccurrence)
+    }
+
+    func testUnknownDose1AnchorStaysInSessionNightAndSummaryHidesFakeInterval() throws {
+        let ny = TimeZone(identifier: "America/New_York")!
+        let db = EventStorage.inMemory()
+        db.timeZoneProvider = { ny }
+        let iso = ISO8601DateFormatter()
+        let second = try XCTUnwrap(iso.date(from: "2026-09-02T04:15:00-04:00"))
+        let morning = try XCTUnwrap(iso.date(from: "2026-09-02T08:00:00-04:00"))
+        let date = "2026-09-01"
+        XCTAssertTrue(db.saveDose1(timestamp: second, sessionId: "anchor-night", sessionDateOverride: date, sessionStart: second).isCommitted)
+        let repo = SessionRepository(storage: db, notificationScheduler: FakeNotificationScheduler(), clock: { morning },
+                                     timeZoneProvider: { ny })
+        let review = try db.historySnapshot(sessionDate: date)
+        XCTAssertTrue(repo.correctMorningDoseOrder(review: review, firstTime: nil, outsideWindowConfirmed: false, surface: "history_editor", source: "history_user_review").isCommitted)
+
+        let rows = try db.historySnapshot(sessionDate: date).events
+        let d1 = try XCTUnwrap(rows.first { $0.eventType == "dose1" })
+        XCTAssertTrue(d1.hasUnknownOccurrenceTime)
+        XCTAssertLessThan(d1.timestamp, second)
+        XCTAssertEqual(db.sessionDateString(for: d1.timestamp), date, "Unknown-time anchor must stay inside the treatment night, never 4:00 PM pre-rollover")
+        XCTAssertTrue(d1.metadata?.contains("\"surface\":\"history_editor\"") == true)
+
+        let summary = try XCTUnwrap(db.fetchRecentSessionsLocal(days: 30).first { $0.sessionDate == date })
+        XCTAssertTrue(summary.dose1UnknownTime)
+        XCTAssertNil(summary.intervalMinutes, "SessionSummary must not expose a fake interval for unknown-time doses")
+    }
+
+    @MainActor
+    func testMorningUnknownFirstAndEstimatedSecondPreserveBothReportsWithoutTiming() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-02T05:00:00Z"))
+        let repo = SessionRepository(storage: .inMemory(), notificationScheduler: FakeNotificationScheduler(),
+            clock: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+        let (id, date) = repo.ensureActiveSession(for: now, reason: "morning")
+        let model = MorningCheckInViewModel(sessionId: id, sessionDate: date, loadRememberedSettings: false)
+        model.loggedDose1Time = nil
+        model.loggedDose2Time = nil
+        model.dose1Reconciliation = .takenUnknownTime
+        model.dose2Reconciliation = .taken
+        // Earlier than the default 22:00 sorting timestamp.
+        let second = now.addingTimeInterval(-8 * 3600)
+        model.reconcileDose2Time = second
+        let result = model.applyDoseReconciliation(using: repo)
+        XCTAssertEqual(result?.isCommitted, true, result?.failure?.detail ?? "No report saved")
+        repo.reload()
+        let rows = try repo.historySnapshot(sessionDate: date).events
+        let first = try XCTUnwrap(rows.first { $0.eventType == "dose1" })
+        XCTAssertTrue(first.hasUnknownOccurrenceTime)
+        let saved = try XCTUnwrap(rows.first { $0.eventType == "dose2" })
+        XCTAssertEqual(saved.timestamp, second)
+        XCTAssertTrue(saved.hasApproximateOccurrence)
+        XCTAssertFalse(saved.metadata?.contains("is_early") == true)
+        XCTAssertFalse(saved.metadata?.contains("is_late") == true)
+        XCTAssertNil(model.dose2Timing)
+        XCTAssertLessThan(first.timestamp, second)
+        let summary = try XCTUnwrap(repo.storage.fetchRecentSessionsLocal(days: 30).first { $0.sessionDate == date })
+        XCTAssertNil(summary.intervalMinutes)
+    }
+
+    @MainActor
+    func testMorningTimedSecondRequiresFirstReportAndKeepsAnExistingUnknownTime() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-02T05:00:00Z"))
+        let repo = SessionRepository(storage: .inMemory(), notificationScheduler: FakeNotificationScheduler(),
+            clock: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+        let (id, date) = repo.ensureActiveSession(for: now, reason: "morning")
+        let model = MorningCheckInViewModel(sessionId: id, sessionDate: date, loadRememberedSettings: false)
+        let second = now.addingTimeInterval(-8 * 3600)
+        model.configureDoseReconciliationState(using: repo)
+        model.dose2Reconciliation = .taken
+        model.reconcileDose2Time = second
+        XCTAssertEqual(model.applyDoseReconciliation(using: repo)?.isCommitted, false)
+        XCTAssertNil(repo.dose2Time)
+
+        let first = repo.reconcileDose1UnknownTime(sessionDate: date, amountMg: nil, missingForSessionId: id)
+        XCTAssertTrue(first.isCommitted)
+        repo.reload()
+        model.configureDoseReconciliationState(using: repo)
+        XCTAssertTrue(model.loggedDose1UnknownTime)
+        model.dose2Reconciliation = .taken
+        model.reconcileDose2Time = second
+        XCTAssertFalse(model.isDose2EstimateBeforeDose1)
+        XCTAssertNil(model.dose2Timing)
+        let result = model.applyDoseReconciliation(using: repo)
+        XCTAssertEqual(result?.isCommitted, true, result?.failure?.detail ?? "No report saved")
+        repo.reload()
+        XCTAssertEqual(repo.dose2Time, second)
+        XCTAssertNil(repo.dose1TimeForReminders)
+        let rows = try repo.historySnapshot(sessionDate: date).events
+        XCTAssertEqual(rows.filter { $0.eventType == "dose1" && $0.hasUnknownOccurrenceTime }.count, 1)
+        XCTAssertEqual(rows.filter { $0.eventType == "dose2" && $0.hasApproximateOccurrence }.count, 1)
+    }
+
+    @MainActor
+    func testMorningCheckInBlocksSilentDropOfUnconfirmedEstimateDraft() throws {
+        let db = EventStorage.inMemory()
+        let iso = ISO8601DateFormatter()
+        let dose1 = try XCTUnwrap(iso.date(from: "2026-09-01T23:00:00-04:00"))
+        let morning = try XCTUnwrap(iso.date(from: "2026-09-02T08:00:00-04:00"))
+        let date = "2026-09-01"
+        XCTAssertTrue(db.saveDose1(timestamp: dose1, sessionId: "draft-guard", sessionDateOverride: date, sessionStart: dose1).isCommitted)
+        let repo = SessionRepository(storage: db, notificationScheduler: FakeNotificationScheduler(), clock: { morning },
+                                     timeZoneProvider: { TimeZone(identifier: "America/New_York")! })
+        let vm = MorningCheckInViewModel(sessionId: "draft-guard", sessionDate: date, loadRememberedSettings: false)
+        vm.configureDoseReconciliationState(using: repo)
+        vm.dose2Reconciliation = .taken
+        vm.hasUnconfirmedDose2Draft = true
+
+        let result = vm.applyDoseReconciliation(using: repo)
+        XCTAssertNotNil(result, "Must not silently drop an unconfirmed estimate draft")
+        XCTAssertEqual(result?.isCommitted, false)
+        XCTAssertTrue(result?.failure?.detail.contains("Use this estimate") == true)
+    }
+
+    func testMorningDoseOrderAllowsAdjustingDose2TimeTogether() throws {
+        let ny = TimeZone(identifier: "America/New_York")!
+        let db = EventStorage.inMemory()
+        db.timeZoneProvider = { ny }
+        let iso = ISO8601DateFormatter()
+        let wrongSaved = try XCTUnwrap(iso.date(from: "2026-09-02T04:15:00-04:00"))
+        let adjustedD2 = try XCTUnwrap(iso.date(from: "2026-09-02T03:45:00-04:00"))
+        let actualD1 = try XCTUnwrap(iso.date(from: "2026-09-02T00:45:00-04:00"))
+        let morning = try XCTUnwrap(iso.date(from: "2026-09-02T08:00:00-04:00"))
+        let date = "2026-09-01"
+        XCTAssertTrue(db.saveDose1(timestamp: wrongSaved, sessionId: "adjust-d2", sessionDateOverride: date, sessionStart: wrongSaved).isCommitted)
+        let repo = SessionRepository(storage: db, notificationScheduler: FakeNotificationScheduler(), clock: { morning },
+                                     timeZoneProvider: { ny })
+        let review = try db.historySnapshot(sessionDate: date)
+        let res = repo.correctMorningDoseOrder(review: review, firstTime: actualD1, outsideWindowConfirmed: false, secondTime: adjustedD2)
+        XCTAssertTrue(res.isCommitted, "Expected commit: \(res.failure?.detail ?? "none")")
+        let rows = try db.historySnapshot(sessionDate: date).events
+        XCTAssertEqual(rows.first { $0.eventType == "dose1" }?.timestamp, actualD1)
+        XCTAssertEqual(rows.first { $0.eventType == "dose2" }?.timestamp, adjustedD2)
+    }
+
     private let sessionId = "transaction-session"
     private let sessionDate = "2026-08-31"
     private let oldDose1 = Date(timeIntervalSince1970: 1_788_200_000)

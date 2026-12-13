@@ -88,4 +88,29 @@ final class StudioWorkbookSupplyTests: XCTestCase {
         root.removeValue(forKey: "supplyStateJSON")
         XCTAssertThrowsError(try StudioWorkbookProjection.sheets(bundleData: JSONSerialization.data(withJSONObject: root), inventoryCSV: ""))
     }
+
+    func testV4ShelfCheckPlanLossAndRefillWorkflowExportLosslessly() throws {
+        let time = Date(timeIntervalSince1970: 1_800_000_000)
+        var supply = SupplyBackup()
+        try supply.recordShelfCheck(
+            SupplyShelfCheck(checkedAt: time, checkedDay: "2027-01-15", recordedAt: time, sealedBottleCount: 2, openBottle: .half),
+            plan: SupplyDosePlanEntry(dose1Mg: 4_500, dose2Mg: 4_500, effectiveDay: "2027-01-15", recordedAt: time),
+            now: time
+        )
+        try supply.recordLoss(
+            SupplyLossEntry(kind: .bottleSpill, amountMg: 4_500, reason: "Spilled while measuring",
+                            occurredAt: time.addingTimeInterval(60), occurredDay: "2027-01-15", recordedAt: time.addingTimeInterval(60)),
+            now: time.addingTimeInterval(60)
+        )
+        try supply.markPharmacyCalled(at: time.addingTimeInterval(120), expectedDeliveryDay: "2027-01-20", now: time.addingTimeInterval(120))
+        let input = try bundle(supply), finalized = try StudioDoseTimingExport.prepare(bundleData: input)
+        XCTAssertEqual(try StudioWorkbookData(bundleData: finalized.bundleData, inventoryCSV: "").supplyState, supply)
+        let sheets = try StudioWorkbookProjection.sheets(bundleData: finalized.bundleData, inventoryCSV: "")
+        let sheet = try XCTUnwrap(sheets.first { $0.name == "Bottle & Supply" })
+        XCTAssertTrue(sheet.rows.contains { $0.contains(.text("Shelf check")) })
+        XCTAssertTrue(sheet.rows.contains { $0.contains(.text("Dose plan")) })
+        XCTAssertTrue(sheet.rows.contains { $0.contains(.text("Loss: bottleSpill")) })
+        XCTAssertTrue(sheet.rows.contains { $0.contains(.text("Refill workflow: called_with_expected_delivery")) })
+        XCTAssertTrue(sheet.rows.allSatisfy { $0.count == sheet.columns.count })
+    }
 }

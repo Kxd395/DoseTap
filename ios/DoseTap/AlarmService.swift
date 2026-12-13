@@ -902,15 +902,15 @@ public class AlarmService: NSObject, ObservableObject {
     func prepareAlarmsForDataReset() {
         cancelAllAlarms()
         clearDose2AlarmState()
-        notificationClient.removePendingRequests(withIdentifiers: [SupplyReminderService.requestID])
-        notificationClient.removeDeliveredNotifications(withIdentifiers: [SupplyReminderService.requestID])
+        notificationClient.removePendingRequests(withIdentifiers: SupplyReminderService.allRequestIDs)
+        notificationClient.removeDeliveredNotifications(withIdentifiers: SupplyReminderService.allRequestIDs)
     }
 
     func verifyDataResetAlarmCancellation() async -> Bool {
         #if DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--uitesting-reset-cleanup-warning") { return false }
         #endif
-        return await verifyAlarmCancellation(additionalIDs: [SupplyReminderService.requestID])
+        return await verifyAlarmCancellation(additionalIDs: SupplyReminderService.allRequestIDs)
     }
 
     private func verifyAlarmCancellation(additionalIDs: [String]) async -> Bool {
@@ -1457,9 +1457,11 @@ public class AlarmService: NSObject, ObservableObject {
         }
         do {
             guard repository.storage.databaseInitializationFailure == nil else { throw EventStorage.AlarmHandoffError.unreadableChoice }
-            guard let dose1 = repository.dose1Time, repository.dose2Time == nil, !repository.dose2Skipped,
+            let reminderTime = repository.dose1TimeForReminders
+            let missingTime = repository.dose1Time != nil && reminderTime == nil
+            guard let dose1 = reminderTime, repository.dose2Time == nil, !repository.dose2Skipped,
                   repository.activeSessionEnd == nil, !repository.checkInCompleted else {
-                if targetWakeTime != nil || persistedSchedule != nil || repository.dose2Time != nil || repository.dose2Skipped {
+                if missingTime || targetWakeTime != nil || persistedSchedule != nil || repository.dose2Time != nil || repository.dose2Skipped {
                     cancelAllAlarms()
                     clearDose2AlarmState()
                     let generations = scheduleGenerations
@@ -1960,7 +1962,7 @@ extension AlarmService: UNUserNotificationCenterDelegate {
         // Show notification even when app is in foreground.
         // Respect live sound toggle changes.
         var options: UNNotificationPresentationOptions = [.banner, .badge]
-        if notificationId == SupplyReminderService.requestID || UserSettingsManager.shared.soundEnabled {
+        if SupplyReminderService.owns(notificationId) || UserSettingsManager.shared.soundEnabled {
             options.insert(.sound)
         }
         completionHandler(options)
@@ -2010,7 +2012,7 @@ extension AlarmService: UNUserNotificationCenterDelegate {
                 // active until the user explicitly logs Dose 2 or a skip.
                 self.startRinging()
             } else if actionId == UNNotificationDefaultActionIdentifier {
-                if notificationId == SupplyReminderService.requestID {
+                if SupplyReminderService.owns(notificationId) {
                     URLRouter.shared.showingSupplyReminder = true
                 }
                 if notificationId == NotificationID.dose2Alarm || notificationId.hasPrefix(NotificationID.followUp) {

@@ -58,8 +58,15 @@ struct DashboardNightAggregate: Identifiable {
 
     var id: String { stableID ?? "legacy:\(sessionDate)" }
 
+    var hasNonExactDoseTiming: Bool {
+        doseEvents.contains { event in
+            let canonical = CanonicalDoseEventType(canonicalizing: event.eventType)
+            return (canonical == .dose1 || canonical == .dose2) && event.hasNonExactOccurrenceTime
+        }
+    }
+
     var exactIntervalMinutes: Double? {
-        guard !identityNeedsReview, let dose1Time, let dose2Time else { return nil }
+        guard !identityNeedsReview, !hasNonExactDoseTiming, let dose1Time, let dose2Time else { return nil }
         let seconds = dose2Time.timeIntervalSince(dose1Time)
         return seconds.isFinite && seconds > 0 ? seconds / 60 : nil
     }
@@ -90,6 +97,20 @@ struct DashboardNightAggregate: Identifiable {
 
     var ttfwMinutes: Double? { healthSummary?.ttfwMinutes }
     var wakeCount: Int? { healthSummary?.wakeCount }
+    var appleHealthCoreMinutes: Double? { healthSummary?.coreSleepMinutes }
+    var appleHealthDeepMinutes: Double? { healthSummary?.deepSleepMinutes }
+    var appleHealthREMMinutes: Double? { healthSummary?.remSleepMinutes }
+    var appleHealthAwakeMinutes: Double? { healthSummary?.awakeMinutes }
+    var appleHealthSleepEfficiency: Double? { healthSummary?.sleepEfficiency }
+    var appleHealthAverageHR: Double? { healthSummary?.biometrics?.averageHeartRate }
+    var appleHealthMinHR: Double? { healthSummary?.biometrics?.minHeartRate }
+    var appleHealthRestingHR: Double? { healthSummary?.biometrics?.restingHeartRate }
+    var appleHealthHRVSDNN: Double? { healthSummary?.biometrics?.hrvSDNNMs }
+    var appleHealthRespiratoryRate: Double? { healthSummary?.biometrics?.respiratoryRate }
+    var appleHealthSpO2: Double? { healthSummary?.biometrics?.oxygenSaturationPercent }
+    var appleHealthMinSpO2: Double? { healthSummary?.biometrics?.minOxygenSaturationPercent }
+    var appleHealthWristTempCelsius: Double? { healthSummary?.biometrics?.sleepingWristTemperatureCelsius }
+    var appleHealthBreathingDisturbances: Double? { healthSummary?.biometrics?.breathingDisturbances }
     var whoopRecoveryScore: Double? { whoopSummary?.recoveryScore }
     var whoopHRV: Double? { whoopSummary?.hrvMs }
     var whoopSleepEfficiency: Double? { whoopSummary?.sleepEfficiency }

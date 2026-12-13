@@ -102,7 +102,7 @@ struct PreSleepLogView: View {
                 // Card content
                 TabView(selection: $currentCard) {
                     // Card 1: Timing + Stress
-                    Card1TimingStress(answers: $answers) {
+                    Card1TimingStress(answers: $answers, isHistoryMode: historyNight != nil) {
                         if historyNight == nil && !sleepPlanStore.scheduleLoadFailed {
                             if let plan = planSummary { PlanInlineHint(plan: plan) }
                             SleepPlanOverrideCard(

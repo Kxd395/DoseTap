@@ -48,7 +48,7 @@ extension DashboardAnalyticsModel {
     var sleepSampleCount: Int { populatedNights.compactMap { sleepMinutes(for: $0) }.count }
     var recordedPairCount: Int { dosingNights.compactMap(\.exactIntervalMinutes).count }
     var invalidIntervalCount: Int {
-        dosingNights.filter { $0.dose1Time != nil && $0.dose2Time != nil && $0.exactIntervalMinutes == nil }.count
+        dosingNights.filter { $0.dose1Time != nil && $0.dose2Time != nil && !$0.hasNonExactDoseTiming && $0.exactIntervalMinutes == nil }.count
     }
     var skippedDose2Count: Int { dosingNights.filter { $0.dose2Skipped && $0.dose2Time == nil }.count }
     var bathroomLogCount: Int { populatedNights.reduce(0) { $0 + $1.bathroomEventCount } }

@@ -7,6 +7,7 @@ import os.log
 
 enum CanonicalDoseEventType: String, CaseIterable {
     case dose1 = "dose1"
+    case dose1Skipped = "dose1_skipped"
     case dose2 = "dose2"
     case extraDose = "extra_dose"
     case dose2Skipped = "dose2_skipped"
@@ -24,6 +25,8 @@ enum CanonicalDoseEventType: String, CaseIterable {
         case "history_correction": self = .historyCorrection
         case "dose1", "dose_1", "dose1_taken", "dose_1_taken":
             self = .dose1
+        case "dose1_skipped", "dose_1_skipped", "no_medication", "no_medication_tonight":
+            self = .dose1Skipped
         case "dose2", "dose_2", "dose2_taken", "dose_2_taken",
              "dose2_early", "dose_2_early", "dose2_late", "dose_2_late",
              "dose_2_(early)", "dose_2_(late)":
@@ -43,7 +46,7 @@ enum CanonicalDoseEventType: String, CaseIterable {
         switch self {
         case .dose1, .dose2, .extraDose:
             return true
-        case .dose2Skipped, .snooze, .historyCorrection:
+        case .dose1Skipped, .dose2Skipped, .snooze, .historyCorrection:
             return false
         }
     }
@@ -54,6 +57,18 @@ struct HistoryRecordSnapshot {
     let sessionDate: String
     let events: [DoseCore.StoredDoseEvent]
     let isNew: Bool
+
+    /// A single timed administration can be relabeled without replacing a second outcome.
+    var firstDoseToMove: DoseCore.StoredDoseEvent? {
+        let outcomes = events.filter {
+            let type = CanonicalDoseEventType(canonicalizing: $0.eventType)
+            return type != .snooze && type != .historyCorrection
+        }
+        guard outcomes.count == 1, let row = outcomes.first,
+              CanonicalDoseEventType(canonicalizing: row.eventType) == .dose1,
+              !row.hasUnknownOccurrenceTime else { return nil }
+        return row
+    }
 }
 
 extension EventStorage {
@@ -144,7 +159,8 @@ extension EventStorage {
     }
 
     func saveHistoryDoseChange(_ change: HistoryDoseChange, review: HistoryRecordSnapshot,
-                               confirmed: Bool, warningConfirmed: Bool, recordedAt: Date) -> MedicationMutationResult {
+                               confirmed: Bool, warningConfirmed: Bool, recordedAt: Date,
+                               bounds: ClosedRange<Date>? = nil) -> MedicationMutationResult {
         performMedicationTransaction(operation: .reconcileDoseState, sessionId: review.sessionId,
                                      sessionDate: review.sessionDate, timestamp: change.timestamp) {
             let current = try historySnapshot(sessionDate: review.sessionDate)
@@ -158,8 +174,10 @@ extension EventStorage {
             guard warningConfirmed || !change.needsTimingWarning(existing: current.events) else {
                 throw MedicationStorageInjectedFailure(code: .precondition, detail: "Confirm that this unusual timing accurately records an occurrence already taken.")
             }
+            let dose1InNight = sessionDateString(for: change.timestamp) == review.sessionDate
+                || (bounds?.contains(change.timestamp) == true)
             guard review.sessionDate <= sessionDateString(for: recordedAt),
-                  change.remove || change.eventType != "dose1" || sessionDateString(for: change.timestamp) == review.sessionDate else {
+                  change.remove || change.eventType != "dose1" || dose1InNight else {
                 throw MedicationStorageInjectedFailure(code: .precondition, detail: "Select the treatment night containing the actual Dose 1 time.")
             }
             if review.isNew {
@@ -184,8 +202,12 @@ extension EventStorage {
             metadata["reason_notes"] = change.reason
             metadata["removed_from_effective_record"] = change.remove
             metadata.removeValue(forKey: "reason")
-            if change.remove || change.eventType == "dose2_skipped" {
-                for key in ["amount_mg", "dose_mg", "is_early", "is_late"] { metadata.removeValue(forKey: key) }
+            if !change.remove, ["dose1", "dose2", "extra_dose"].contains(change.eventType) {
+                // An explicitly entered History time supersedes any prior "unknown" or "approximate" marker.
+                metadata.removeValue(forKey: "time_precision")
+            }
+            if change.remove || change.eventType == "dose2_skipped" || change.eventType == "dose1_skipped" {
+                for key in ["amount_mg", "dose_mg", "is_early", "is_late", "time_precision"] { metadata.removeValue(forKey: key) }
             }
             let raw = String(decoding: try JSONSerialization.data(withJSONObject: metadata), as: UTF8.self)
             let original = current.events.first { $0.id == change.replacingEventID }
@@ -206,10 +228,10 @@ extension EventStorage {
                 sqlite3_bind_text(s, 6, preserved, -1, SQLITE_TRANSIENT)
             }
             let rows = fetchDoseEvents(sessionId: review.sessionId, sessionDate: review.sessionDate)
-            let first = rows.first { $0.eventType == "dose1" }?.timestamp
+            let first = rows.first { $0.eventType == "dose1" }
             let second = rows.first { $0.eventType == "dose2" }
-            if let first, let second {
-                let timing = MedicationTiming.classify(dose1: first, dose2: second.timestamp)
+            if let first, let second, !first.hasUnknownOccurrenceTime, !second.hasUnknownOccurrenceTime {
+                let timing = MedicationTiming.classify(dose1: first.timestamp, dose2: second.timestamp)
                 try executeMedicationStatement("UPDATE dose_events SET metadata = json_set(COALESCE(metadata, '{}'), '$.is_early', json(?), '$.is_late', json(?)) WHERE id = ?", at: .update) { s in
                     sqlite3_bind_text(s, 1, timing == .early ? "true" : "false", -1, SQLITE_TRANSIENT)
                     sqlite3_bind_text(s, 2, timing == .late ? "true" : "false", -1, SQLITE_TRANSIENT)
@@ -217,9 +239,286 @@ extension EventStorage {
                 }
             }
             try executeMedicationStatement("UPDATE current_session SET pending_alarm_event_id = NULL, dose1_time = ?, dose2_time = ?, dose2_skipped = ?, updated_at = CURRENT_TIMESTAMP WHERE session_id = ?", at: .update) { s in
-                if let first { sqlite3_bind_text(s, 1, isoFormatter.string(from: first), -1, SQLITE_TRANSIENT) } else { sqlite3_bind_null(s, 1) }
+                if let first { sqlite3_bind_text(s, 1, isoFormatter.string(from: first.timestamp), -1, SQLITE_TRANSIENT) } else { sqlite3_bind_null(s, 1) }
                 if let second { sqlite3_bind_text(s, 2, isoFormatter.string(from: second.timestamp), -1, SQLITE_TRANSIENT) } else { sqlite3_bind_null(s, 2) }
                 sqlite3_bind_int(s, 3, rows.contains { $0.eventType == "dose2_skipped" } ? 1 : 0)
+                sqlite3_bind_text(s, 4, review.sessionId, -1, SQLITE_TRANSIENT)
+            }
+        }
+    }
+
+    /// Sort anchor for an unknown-time Dose 1 that stays inside the treatment night
+    /// (defaulting to 22:00 local, never pre-rollover 16:00 unless Dose 2 itself is earlier).
+    func unknownDose1Anchor(sessionDate: String, before upper: Date?, bounds: ClosedRange<Date>) -> Date {
+        let preferred = bounds.lowerBound.addingTimeInterval(6 * 3600) // 22:00 on sessionDate
+        var candidate = min(bounds.upperBound, preferred)
+        if let upper {
+            candidate = min(candidate, upper.addingTimeInterval(-60))
+        }
+        return max(bounds.lowerBound, candidate)
+    }
+
+    /// Both administrations and the live snapshot change in one reviewed transaction.
+    func correctMorningDoseOrder(review: HistoryRecordSnapshot, firstTime: Date?, bounds: ClosedRange<Date>,
+                                 recordedAt: Date, outsideWindowConfirmed: Bool,
+                                 secondTime: Date? = nil,
+                                 surface: String = "morning_check_in",
+                                 source: String = "morning_reconciliation") -> MedicationMutationResult {
+        performMedicationTransaction(operation: .reconcileDoseState, sessionId: review.sessionId,
+                                     sessionDate: review.sessionDate, timestamp: recordedAt) {
+            let current = try historySnapshot(sessionDate: review.sessionDate)
+            guard current.sessionId == review.sessionId, current.events == review.events,
+                  let original = current.firstDoseToMove else {
+                throw MedicationStorageInjectedFailure(code: .precondition, detail: "The dose records changed. Close this correction and review the night again.")
+            }
+            let snapshot = loadCurrentSessionState()
+            if snapshot.sessionId == review.sessionId, snapshot.sessionEnd == nil {
+                guard snapshot.sessionDate == review.sessionDate, snapshot.dose1Time == original.timestamp,
+                      snapshot.dose2Time == nil, !snapshot.dose2Skipped else {
+                    throw MedicationStorageInjectedFailure(code: .precondition, detail: "Tonight’s dose record differs from this review. Reopen the night before correcting it.")
+                }
+            }
+            let second = secondTime ?? original.timestamp
+            guard recordedAt.timeIntervalSince1970.isFinite, second.timeIntervalSince1970.isFinite,
+                  second <= recordedAt, second >= bounds.lowerBound else {
+                throw MedicationStorageInjectedFailure(code: .precondition, detail: "Check the saved dose time and treatment night.")
+            }
+            if let secondTime, !bounds.contains(secondTime) {
+                throw MedicationStorageInjectedFailure(code: .precondition, detail: "Choose a Dose 2 time within this treatment night.")
+            }
+            var metadata: [String: Any] = [:]
+            if let raw = original.metadata {
+                guard let object = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] else {
+                    throw MedicationStorageInjectedFailure(code: .precondition, detail: "Cannot read the original dose details.")
+                }
+                metadata = object
+            }
+            if let firstTime {
+                guard bounds.contains(firstTime), firstTime < second, firstTime <= recordedAt else {
+                    throw MedicationStorageInjectedFailure(code: .precondition, detail: "Choose a Dose 1 time in this treatment night before Dose 2.")
+                }
+                let timing = MedicationTiming.classify(dose1: firstTime, dose2: second)
+                guard timing == .inWindow || outsideWindowConfirmed else {
+                    throw MedicationStorageInjectedFailure(code: .precondition, detail: "Confirm the times outside the usual window.")
+                }
+                metadata["is_early"] = timing == .early
+                metadata["is_late"] = timing == .late
+            } else {
+                metadata.removeValue(forKey: "is_early")
+                metadata.removeValue(forKey: "is_late")
+            }
+            metadata["correction_reason"] = "Recorded Dose 2 as Dose 1"
+            let raw = String(decoding: try JSONSerialization.data(withJSONObject: metadata), as: UTF8.self)
+            let replacement = try correctionMetadata(raw, sessionId: review.sessionId, sessionDate: review.sessionDate,
+                                                     eventTypes: "''", eventID: original.id, correctedAt: recordedAt)
+            // Preserve the original occurrence, amount and creation time. Publish a new sync identity.
+            try enqueueCloudKitTombstoneOrThrow(recordType: "DoseTapDoseEvent", recordName: original.id)
+            try executeMedicationStatement("UPDATE dose_events SET id = ?, event_type = 'dose2', timestamp = ?, metadata = ? WHERE id = ?", at: .update, requireChanges: true) { s in
+                sqlite3_bind_text(s, 1, UUID().uuidString, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_text(s, 2, isoFormatter.string(from: second), -1, SQLITE_TRANSIENT)
+                sqlite3_bind_text(s, 3, replacement, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_text(s, 4, original.id, -1, SQLITE_TRANSIENT)
+            }
+            // Unknown occurrences use a sort anchor strictly inside the treatment night and before Dose 2.
+            let firstDate = firstTime ?? unknownDose1Anchor(sessionDate: review.sessionDate, before: second, bounds: bounds)
+            let first = isoFormatter.string(from: firstDate)
+            let firstDetails = ["source": source, "surface": surface,
+                                "entry_mode": "retrospective", "recorded_at_utc": isoFormatter.string(from: recordedAt),
+                                "time_precision": firstTime == nil ? "unknown" : "approximate"]
+            let firstJSON = String(decoding: try JSONSerialization.data(withJSONObject: firstDetails), as: UTF8.self)
+            try executeMedicationStatement("INSERT INTO dose_events (id,event_type,timestamp,session_date,session_id,metadata) VALUES (?,'dose1',?,?,?,?)", at: .insert) { s in
+                for (offset, value) in [UUID().uuidString, first, review.sessionDate, review.sessionId, firstJSON].enumerated() {
+                    sqlite3_bind_text(s, Int32(offset + 1), value, -1, SQLITE_TRANSIENT)
+                }
+            }
+            try executeMedicationStatement("UPDATE current_session SET pending_alarm_event_id = NULL, dose1_time = ?, dose2_time = ?, dose2_skipped = 0, updated_at = CURRENT_TIMESTAMP WHERE session_id = ?", at: .update) { s in
+                sqlite3_bind_text(s, 1, first, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_text(s, 2, isoFormatter.string(from: second), -1, SQLITE_TRANSIENT)
+                sqlite3_bind_text(s, 3, review.sessionId, -1, SQLITE_TRANSIENT)
+            }
+        }
+    }
+
+    /// Atomically reconcile a night's Dose 1 and Dose 2 state together (edits, swaps,
+    /// Dose 1 → Dose 2 moves, unknown times, or skips) while preserving prior records in correction history.
+    func saveNightDoseEditPlan(
+        _ plan: NightDoseEditPlan,
+        review: HistoryRecordSnapshot,
+        bounds: ClosedRange<Date>,
+        recordedAt: Date,
+        surface: String,
+        source: String,
+        targetMinutes: Int = 165
+    ) -> MedicationMutationResult {
+        performMedicationTransaction(operation: .reconcileDoseState, sessionId: review.sessionId,
+                                     sessionDate: review.sessionDate, timestamp: recordedAt) {
+            let current = try historySnapshot(sessionDate: review.sessionDate)
+            guard current.events == review.events,
+                  (current.sessionId == review.sessionId || (current.isNew && review.isNew)) else {
+                throw MedicationStorageInjectedFailure(code: .precondition, detail: "This night's dose records changed. Close and reopen the editor to review the latest state.")
+            }
+            if let error = plan.validationError(existing: current.events, bounds: bounds, now: recordedAt) {
+                throw MedicationStorageInjectedFailure(code: .precondition, detail: error)
+            }
+            guard review.sessionDate <= sessionDateString(for: recordedAt) else {
+                throw MedicationStorageInjectedFailure(code: .precondition, detail: "Cannot record doses for a future treatment night.")
+            }
+
+            let managedTypes = Set(["dose1", "dose1_skipped", "dose2", "dose2_skipped"])
+            let existingManaged = current.events.filter { managedTypes.contains($0.eventType) }
+            let trimmedReason = plan.reason.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if review.isNew, (plan.dose1 != .unrecorded || plan.dose2 != .unrecorded) {
+                let startTime = plan.dose1.concreteTime ?? plan.dose2.concreteTime ?? unknownDose1Anchor(sessionDate: review.sessionDate, before: nil, bounds: bounds)
+                try executeMedicationStatement("INSERT INTO sleep_sessions (session_id, session_date, start_utc, end_utc, terminal_state) VALUES (?, ?, ?, ?, 'history_manual')", at: .insert) { s in
+                    sqlite3_bind_text(s, 1, review.sessionId, -1, SQLITE_TRANSIENT)
+                    sqlite3_bind_text(s, 2, review.sessionDate, -1, SQLITE_TRANSIENT)
+                    sqlite3_bind_text(s, 3, isoFormatter.string(from: startTime), -1, SQLITE_TRANSIENT)
+                    sqlite3_bind_text(s, 4, isoFormatter.string(from: recordedAt), -1, SQLITE_TRANSIENT)
+                }
+            }
+
+            // Capture full prior managed rows into audit metadata before deleting them.
+            let managedSQLTypes = "'dose1','dose1_skipped','dose2','dose2_skipped'"
+            let recordedAtISO = isoFormatter.string(from: recordedAt)
+
+            var newRows: [(eventType: String, timestamp: Date, metadata: [String: Any])] = []
+            var resolvedDose1Time: Date?
+            var resolvedDose2Time: Date?
+            var resolvedDose2Skipped = false
+
+            let baseMeta: () -> [String: Any] = {
+                [
+                    "entry_mode": "retrospective",
+                    "recorded_at_utc": recordedAtISO,
+                    "source": source,
+                    "surface": surface,
+                    "reason_notes": trimmedReason,
+                    "correction_reason": trimmedReason
+                ]
+            }
+
+            // Carry only the reviewed alarm choice forward. Amounts and timing precision
+            // come from the new report, and the original row stays in the audit trail.
+            func dose1Metadata() throws -> [String: Any] {
+                var metadata = baseMeta()
+                let originals = existingManaged.filter { $0.eventType == "dose1" }
+                if originals.count == 1, let raw = originals[0].metadata {
+                    guard let original = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] else {
+                        throw MedicationStorageInjectedFailure(code: .precondition, detail: "Original reminder choice could not be read.")
+                    }
+                    for key in ["reminder_interval_minutes", "dose2_reminder_enabled"] {
+                        metadata[key] = original[key]
+                    }
+                }
+                return metadata
+            }
+
+            switch plan.dose1 {
+            case .unrecorded:
+                break
+            case .skipped:
+                var meta = baseMeta()
+                meta["removed_from_effective_record"] = false
+                newRows.append(("dose1_skipped", recordedAt, meta))
+            case .taken(let date, let approximate, let amountMg):
+                resolvedDose1Time = date
+                var meta = try dose1Metadata()
+                if approximate { meta["time_precision"] = "approximate" }
+                if let amountMg {
+                    meta["amount_mg"] = amountMg
+                    meta["amount_source"] = "user_entered"
+                }
+                newRows.append(("dose1", date, meta))
+            case .takenUnknownTime(let amountMg):
+                let anchor = unknownDose1Anchor(sessionDate: review.sessionDate, before: plan.dose2.concreteTime, bounds: bounds)
+                resolvedDose1Time = anchor
+                var meta = try dose1Metadata()
+                meta["time_precision"] = "unknown"
+                if let amountMg {
+                    meta["amount_mg"] = amountMg
+                    meta["amount_source"] = "user_entered"
+                }
+                newRows.append(("dose1", anchor, meta))
+            }
+
+            switch plan.dose2 {
+            case .unrecorded:
+                break
+            case .skipped:
+                resolvedDose2Skipped = true
+                let skipAnchor = resolvedDose1Time.map { min(recordedAt, $0.addingTimeInterval(Double(targetMinutes) * 60)) } ?? recordedAt
+                newRows.append(("dose2_skipped", skipAnchor, baseMeta()))
+            case .taken(let date, let approximate, let amountMg):
+                resolvedDose2Time = date
+                var meta = baseMeta()
+                if approximate { meta["time_precision"] = "approximate" }
+                if let amountMg {
+                    meta["amount_mg"] = amountMg
+                    meta["amount_source"] = "user_entered"
+                }
+                if let firstConcrete = plan.dose1.concreteTime {
+                    let timing = MedicationTiming.classify(dose1: firstConcrete, dose2: date)
+                    meta["is_early"] = timing == .early
+                    meta["is_late"] = timing == .late
+                }
+                newRows.append(("dose2", date, meta))
+            case .takenUnknownTime(let amountMg):
+                let baseFirst = resolvedDose1Time ?? bounds.lowerBound
+                let anchor = min(bounds.upperBound, max(baseFirst.addingTimeInterval(60), baseFirst.addingTimeInterval(Double(targetMinutes) * 60)))
+                resolvedDose2Time = anchor
+                var meta = baseMeta()
+                meta["time_precision"] = "unknown"
+                if let amountMg {
+                    meta["amount_mg"] = amountMg
+                    meta["amount_source"] = "user_entered"
+                }
+                newRows.append(("dose2", anchor, meta))
+            }
+
+            // If every managed dose was removed, write a history_correction tombstone record so audit history stays intact.
+            if newRows.isEmpty && !existingManaged.isEmpty {
+                var meta = baseMeta()
+                meta["removed_from_effective_record"] = true
+                newRows.append(("history_correction", recordedAt, meta))
+            }
+
+            // Attach previous_events snapshot to the first inserted row (reading BEFORE delete).
+            var serializedRows: [(eventType: String, timestamp: Date, metadataJSON: String)] = []
+            for (index, item) in newRows.enumerated() {
+                let raw = String(decoding: try JSONSerialization.data(withJSONObject: item.metadata, options: [.sortedKeys]), as: UTF8.self)
+                let finalJSON: String
+                if index == 0 && !existingManaged.isEmpty {
+                    finalJSON = try correctionMetadata(raw, sessionId: review.sessionId, sessionDate: review.sessionDate,
+                                                       eventTypes: managedSQLTypes, correctedAt: recordedAt)
+                } else {
+                    finalJSON = raw
+                }
+                serializedRows.append((item.eventType, item.timestamp, finalJSON))
+            }
+
+            for old in existingManaged {
+                try enqueueCloudKitTombstoneOrThrow(recordType: "DoseTapDoseEvent", recordName: old.id)
+                try executeMedicationStatement("DELETE FROM dose_events WHERE id = ?", at: .delete, requireChanges: true) { s in
+                    sqlite3_bind_text(s, 1, old.id, -1, SQLITE_TRANSIENT)
+                }
+            }
+
+            for row in serializedRows {
+                try executeMedicationStatement("INSERT INTO dose_events (id, event_type, timestamp, session_date, session_id, metadata) VALUES (?, ?, ?, ?, ?, ?)", at: .insert) { s in
+                    sqlite3_bind_text(s, 1, UUID().uuidString, -1, SQLITE_TRANSIENT)
+                    sqlite3_bind_text(s, 2, row.eventType, -1, SQLITE_TRANSIENT)
+                    sqlite3_bind_text(s, 3, isoFormatter.string(from: row.timestamp), -1, SQLITE_TRANSIENT)
+                    sqlite3_bind_text(s, 4, review.sessionDate, -1, SQLITE_TRANSIENT)
+                    sqlite3_bind_text(s, 5, review.sessionId, -1, SQLITE_TRANSIENT)
+                    sqlite3_bind_text(s, 6, row.metadataJSON, -1, SQLITE_TRANSIENT)
+                }
+            }
+
+            try executeMedicationStatement("UPDATE current_session SET pending_alarm_event_id = NULL, dose1_time = ?, dose2_time = ?, dose2_skipped = ?, updated_at = CURRENT_TIMESTAMP WHERE session_id = ?", at: .update) { s in
+                if let resolvedDose1Time { sqlite3_bind_text(s, 1, isoFormatter.string(from: resolvedDose1Time), -1, SQLITE_TRANSIENT) } else { sqlite3_bind_null(s, 1) }
+                if let resolvedDose2Time { sqlite3_bind_text(s, 2, isoFormatter.string(from: resolvedDose2Time), -1, SQLITE_TRANSIENT) } else { sqlite3_bind_null(s, 2) }
+                sqlite3_bind_int(s, 3, resolvedDose2Skipped ? 1 : 0)
                 sqlite3_bind_text(s, 4, review.sessionId, -1, SQLITE_TRANSIENT)
             }
         }
@@ -476,8 +775,8 @@ extension EventStorage {
     }
 
     private func correctionMetadata(_ metadata: String?, sessionId: String, sessionDate: String, eventTypes: String, eventID: String? = nil,
-                                    requireMissing: Bool = false) throws -> String {
-        let sql = "SELECT id, event_type, timestamp, session_date, session_id, metadata, created_at FROM dose_events WHERE (session_id = ?1 OR ((session_id IS NULL OR session_id = session_date) AND session_date = ?2)) AND event_type IN (\(eventTypes)) AND (?3 IS NULL OR id = ?3) ORDER BY timestamp, id"
+                                    requireMissing: Bool = false, correctedAt: Date? = nil) throws -> String {
+        let sql = "SELECT id, event_type, timestamp, session_date, session_id, metadata, created_at FROM dose_events WHERE (session_id = ?1 OR ((session_id IS NULL OR session_id = session_date) AND session_date = ?2)) AND ((?3 IS NULL AND event_type IN (\(eventTypes))) OR id = ?3) ORDER BY timestamp, id"
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
             throw MedicationStorageInjectedFailure(code: .statement, detail: "Cannot preserve the original medication record. Retry without changing history.")
@@ -513,8 +812,8 @@ extension EventStorage {
         if !previous.isEmpty {
             object["correction"] = [
                 "previous_events": previous,
-                "corrected_at_utc": object["recorded_at_utc"] ?? isoFormatter.string(from: nowProvider()),
-                "source": object["source"] ?? object["surface"] ?? "user_record_correction"
+                "corrected_at_utc": correctedAt.map(isoFormatter.string(from:)) ?? object["recorded_at_utc"] ?? isoFormatter.string(from: nowProvider()),
+                "source": correctedAt != nil ? "morning_dose_order" : (object["source"] ?? object["surface"] ?? "user_record_correction")
             ]
         }
         return String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
@@ -1175,18 +1474,19 @@ extension EventStorage {
         sessionId: String? = nil,
         metadata: String?,
         expectedDose1Time: Date? = nil,
+        expectedDose1UnknownTime: Bool? = nil,
         onlyIfDose2Missing: Bool = false,
         onlyIfMorningOutcomeMissing: Bool = false,
         workWarning: WorkWakeWarning? = nil,
         wakeMethod: Dose2WakeKind? = nil,
         recordedAt: Date? = nil
     ) -> MedicationMutationResult {
-        guard eventType == .dose1 || eventType == .dose2 || eventType == .dose2Skipped else {
+        guard eventType == .dose1 || eventType == .dose1Skipped || eventType == .dose2 || eventType == .dose2Skipped else {
             return .failed(MedicationMutationFailure(
                 operation: .reconcileDoseState,
                 code: .precondition,
                 stage: .preflight,
-                detail: "Morning reconciliation supports Dose 1, Dose 2, or a Dose 2 skip."
+                detail: "Morning reconciliation supports Dose 1, Dose 1 skip, Dose 2, or a Dose 2 skip."
             ))
         }
 
@@ -1225,14 +1525,17 @@ extension EventStorage {
             }
             if let expectedDose1Time {
                 let originals = fetchDoseEvents(sessionId: resolvedSessionId, sessionDate: sessionDate).filter { $0.eventType == "dose1" }
-                guard originals.count == 1, originals.first?.timestamp == expectedDose1Time else {
+                guard originals.count == 1, originals.first?.timestamp == expectedDose1Time,
+                      expectedDose1UnknownTime == nil || originals.first?.hasUnknownOccurrenceTime == expectedDose1UnknownTime else {
                     throw MedicationStorageInjectedFailure(code: .precondition, detail: "Dose 1 changed. Reload before correcting this session.")
                 }
             }
             let eventTypesToReplace: String
             switch eventType {
             case .dose1:
-                eventTypesToReplace = "'dose1'"
+                eventTypesToReplace = "'dose1','dose1_skipped'"
+            case .dose1Skipped:
+                eventTypesToReplace = "'dose1','dose1_skipped','dose2','dose2_skipped'"
             case .dose2, .dose2Skipped:
                 eventTypesToReplace = "'dose2','dose2_skipped'"
             case .extraDose, .snooze, .historyCorrection:
@@ -1271,6 +1574,13 @@ extension EventStorage {
                 ) { statement in
                     sqlite3_bind_text(statement, 1, timestampString, -1, SQLITE_TRANSIENT)
                     sqlite3_bind_text(statement, 2, resolvedSessionId, -1, SQLITE_TRANSIENT)
+                }
+            case .dose1Skipped:
+                try executeMedicationStatement(
+                    "UPDATE current_session SET pending_alarm_event_id = NULL, dose1_time = NULL, dose2_time = NULL, dose2_skipped = 0, updated_at = CURRENT_TIMESTAMP WHERE session_id = ?",
+                    at: .update
+                ) { statement in
+                    sqlite3_bind_text(statement, 1, resolvedSessionId, -1, SQLITE_TRANSIENT)
                 }
             case .dose2:
                 try recordDose2WakeInCurrentTransaction(wakeMethod, sessionId: resolvedSessionId,

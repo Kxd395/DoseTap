@@ -126,8 +126,23 @@ public class URLRouter: ObservableObject {
     /// same Record Dose 2 review that a tap on the Tonight button starts. It never
     /// records a dose by itself (DOSETAP-90).
     @Published private(set) var dose2ReviewRequest: UUID?
+    @Published private(set) var skipReviewRequest: (id: UUID, surface: RegistrationSurface)?
 
     private var dose2ReviewRequestedAt: Date?
+    private var skipReviewRequestedAt: Date?
+
+    func requestSkipReview(surface: RegistrationSurface, now: Date = Date()) {
+        selectedTab = .tonight
+        skipReviewRequestedAt = now
+        skipReviewRequest = (UUID(), surface)
+    }
+
+    func takeSkipReviewRequest(now: Date = Date()) -> RegistrationSurface? {
+        guard let request = skipReviewRequest, let requestedAt = skipReviewRequestedAt else { return nil }
+        skipReviewRequest = nil
+        skipReviewRequestedAt = nil
+        return now.timeIntervalSince(requestedAt) <= 10 ? request.surface : nil
+    }
 
     func requestDose2Review(now: Date = Date()) {
         selectedTab = .tonight
@@ -302,11 +317,8 @@ public class URLRouter: ObservableObject {
         lastAction = .skip
         guard let coordinator = resolveCoordinator() else { return false }
         
-        // Set immediate feedback to avoid race with async task
-        showFeedback("Skipping Dose 2…")
-        
         enqueueAction { [self] in
-            let result = await coordinator.skipDose(surface: .deepLink)
+            let result = await coordinator.skipDose(surface: .deepLink, confirmed: false)
             self.showFeedback(for: result)
         }
         return true
@@ -438,6 +450,9 @@ public class URLRouter: ObservableObject {
                 showFeedback("After skip - open app to confirm")
             case .extraDose:
                 showFeedback("Extra dose - open app to confirm")
+            case .skipDose(let surface):
+                requestSkipReview(surface: surface)
+                showFeedback("Skip Dose 2 is not recorded. Confirm in DoseTap.")
             }
         }
     }

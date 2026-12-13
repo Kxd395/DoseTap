@@ -96,6 +96,7 @@ struct BottleQuantityView: View {
             .onChange(of: service.backup) { _ in model.refresh() }
             .sheet(item: $route, onDismiss: { model.refresh() }) { route in
                 BottleQuantityEntrySheet(kind: route.kind, preparation: route.preparation)
+                    .nightModePresentation()
             }
             .confirmationDialog("Correct an erroneous quantity entry?", isPresented: $confirmUndo, titleVisibility: .visible) {
                 Button("Undo quantity entry", role: .destructive) {
@@ -180,7 +181,8 @@ private struct BottleQuantityEntrySheet: View {
                     do {
                         source = try SessionRepository.shared.loadSupply()
                         if kind == .preparation, grams.isEmpty {
-                            grams = String(Double(SupplyQuantity.referenceDoseMg) / 1000)
+                            let defaultDoseMg = source?.currentDosePlan?.dose1Mg ?? SupplyQuantity.referenceDoseMg
+                            grams = String(Double(defaultDoseMg) / 1000)
                         }
                         if kind == .doseLink, let preparation {
                             let used = Set((source?.quantityEntries ?? []).filter { $0.voidedAt == nil }.compactMap { $0.dose?.eventID })

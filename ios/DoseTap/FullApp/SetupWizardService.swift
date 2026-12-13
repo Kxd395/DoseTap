@@ -28,10 +28,10 @@ struct SleepScheduleConfig: Codable {
 
 struct WizardMedicationConfig: Codable {
     var medicationName: String = "XYWAV"
-    var doseMgDose1: Int = 450
-    var doseMgDose2: Int = 225
-    var dosesPerBottle: Int = 60
-    var bottleMgTotal: Int = 9000
+    var doseMgDose1: Int = 4500
+    var doseMgDose2: Int = 4500
+    var dosesPerBottle: Int = 20
+    var bottleMgTotal: Int = 90000
 }
 
 struct DoseWindowConfig: Codable {
@@ -130,24 +130,8 @@ class SetupWizardService: ObservableObject {
     }
     
     private func validateMedicationProfile() {
-        if userConfig.medicationProfile.medicationName.isEmpty {
+        if userConfig.medicationProfile.medicationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             validationErrors.append("Medication name is required")
-        }
-        
-        if userConfig.medicationProfile.doseMgDose1 <= 0 {
-            validationErrors.append("Dose 1 amount must be positive")
-        }
-        
-        if userConfig.medicationProfile.doseMgDose2 <= 0 {
-            validationErrors.append("Dose 2 amount must be positive")
-        }
-        
-        if userConfig.medicationProfile.doseMgDose2 > userConfig.medicationProfile.doseMgDose1 {
-            validationWarnings.append("Dose 2 is typically smaller than Dose 1")
-        }
-        
-        if userConfig.medicationProfile.dosesPerBottle <= 0 {
-            validationErrors.append("Doses per bottle must be positive")
         }
     }
     

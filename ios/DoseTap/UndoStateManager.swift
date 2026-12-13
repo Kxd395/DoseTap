@@ -13,9 +13,12 @@ class UndoStateManager: ObservableObject {
     @Published var currentAction: UndoableAction?
     @Published var remainingTime: TimeInterval = 0
     @Published var isVisible: Bool = false
+    @Published var failureBannerMessage: String?
+    @Published private(set) var activeTotalTime: TimeInterval = 5.0
     
     private var undoManager: DoseUndoManager?
     private var countdownTimer: Timer?
+    private var failureDismissTask: Task<Void, Never>?
     private var totalTime: TimeInterval = 5.0
     
     var onCommit: ((UndoableAction) -> Void)?
@@ -25,6 +28,7 @@ class UndoStateManager: ObservableObject {
         // Use user's configured undo window
         let windowSeconds = UserSettingsManager.shared.undoWindowSeconds
         self.totalTime = windowSeconds
+        self.activeTotalTime = windowSeconds
         
         // Create undo manager with configured window
         self.undoManager = DoseUndoManager(windowSeconds: windowSeconds)
@@ -52,13 +56,16 @@ class UndoStateManager: ObservableObject {
     
     func register(_ action: UndoableAction) {
         Task {
-            // Update window from settings each time
-            totalTime = UserSettingsManager.shared.undoWindowSeconds
+            // Update window from settings each time and pass it through to DoseUndoManager
+            let windowSeconds = UserSettingsManager.shared.undoWindowSeconds
+            totalTime = windowSeconds
+            activeTotalTime = windowSeconds
+            clearFailureBanner()
             
             if let manager = undoManager {
                 await MainActor.run {
                     currentAction = action
-                    remainingTime = totalTime
+                    remainingTime = windowSeconds
                     isVisible = true
                     startCountdown()
                     
@@ -70,15 +77,34 @@ class UndoStateManager: ObservableObject {
                     }
                 }
                 
-                await manager.register(action)
+                await manager.register(action, windowSeconds: windowSeconds)
             }
         }
     }
     
     func performUndo() {
         Task {
-            _ = await performUndoResult()
+            let result = await performUndoResult()
+            if case .expired = result {
+                reportFailure("Undo window expired — edit tonight's doses in History.")
+            }
         }
+    }
+
+    func reportFailure(_ message: String) {
+        failureDismissTask?.cancel()
+        failureBannerMessage = message
+        failureDismissTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.failureBannerMessage = nil
+        }
+    }
+
+    func clearFailureBanner() {
+        failureDismissTask?.cancel()
+        failureDismissTask = nil
+        failureBannerMessage = nil
     }
 
     @discardableResult
