@@ -129,6 +129,12 @@ while retaining lossless reading and export of versions 1–3 and rejecting vers
   bottle has more than 2 nights left. **Report a loss** (`SupplyLossEntry`) covers damaged
   sealed bottles, bottle spills, and discarded mixed doses with chip reasons and voidable
   history.
+- An opening-based estimate uses the current confirmed bottle balance, which already
+  includes preparations. For each treatment night, deduct only use above the amount
+  already prepared from that bottle. A linked preparation follows the reported dose
+  night. An unlinked preparation counts against its preparation night for estimation
+  only. Discarded preparations do not offset other use. A later balance confirmation
+  starts a new calculation. No estimate changes inventory or medication records.
 - **Conservative nights-left & call-by estimate (`SupplyEstimateEngine`):** Starts from the
   latest known anchor (shelf check or confirmed opening) and counts night by night: logged
   doses subtract their logged grams or active plan grams, explicit skips subtract `0`, and

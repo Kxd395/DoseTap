@@ -5,6 +5,81 @@ final class SupplyEstimatorTests: XCTestCase {
     private let utc = TimeZone(secondsFromGMT: 0)!
     private let iso = ISO8601DateFormatter()
 
+    func testOpeningDoesNotChargeBothPreparationAndOverlappingNightlyUse() throws {
+        let start = try XCTUnwrap(iso.date(from: "2026-07-01T22:00:00Z"))
+        let prepTime = start.addingTimeInterval(60), doseTime = start.addingTimeInterval(120)
+        let bottle = UUID(), receipt = UUID()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = utc
+        var supply = SupplyBackup()
+        try supply.receiveBottles(id: receipt, count: 1, receivedAt: start, recordedAt: start, now: start)
+        try supply.startFullXYWAVBottle(id: bottle, receiptID: receipt, openedAt: start,
+            recordedAt: start, now: start, calendar: calendar)
+        let prep = SupplyQuantityEntry(id: UUID(), bottleID: bottle, kind: .preparation, amountMg: 4500,
+            occurredAt: prepTime, recordedAt: prepTime, reason: "Prepared", preparationID: nil, dose: nil)
+        try supply.recordQuantity(prep, now: prepTime)
+        let one = SupplyNightDoseRecord(sessionDay: "2026-07-01", dose1Taken: true,
+            dose1AmountMg: 4500, dose1OccurredAt: doseTime)
+        func remaining(_ records: [SupplyNightDoseRecord], nextDay: Bool = false) -> Int {
+            SupplyEstimateEngine.estimate(supply: supply, nightRecords: records,
+                todayDay: nextDay ? "2026-07-02" : "2026-07-01",
+                now: doseTime.addingTimeInterval(nextDay ? 86400 : 0), timeZone: utc).estimatedTotalMg
+        }
+        XCTAssertEqual(remaining([]), 85_500)
+        XCTAssertEqual(remaining([one]), 85_500)
+        XCTAssertEqual(remaining([], nextDay: true), 81_000)
+        let dose = SupplyDoseEvidence(eventID: "dose-1", sessionID: "night", eventType: "dose1", occurredAt: doseTime)
+        let link = SupplyQuantityEntry(id: UUID(), bottleID: bottle, kind: .doseLink, amountMg: 0,
+            occurredAt: doseTime, recordedAt: doseTime, reason: "Linked", preparationID: prep.id, dose: dose)
+        try supply.recordQuantity(link, now: doseTime)
+        XCTAssertEqual(remaining([one]), 85_500)
+        XCTAssertEqual(remaining([one], nextDay: true), 81_000)
+        try supply.voidQuantity(id: link.id, at: doseTime, now: doseTime)
+        let discarded = SupplyQuantityEntry(id: UUID(), bottleID: bottle, kind: .discard, amountMg: 0,
+            occurredAt: doseTime, recordedAt: doseTime, reason: "Discarded", preparationID: prep.id, dose: nil)
+        try supply.recordQuantity(discarded, now: doseTime)
+        XCTAssertEqual(remaining([one]), 81_000, "A discarded preparation cannot cover a recorded dose")
+        XCTAssertEqual(supply.remainingBottleMg(bottle), 85_500)
+
+        try supply.voidQuantity(id: discarded.id, at: doseTime, now: doseTime)
+        try supply.voidQuantity(id: prep.id, at: doseTime, now: doseTime)
+        XCTAssertEqual(remaining([]), 90_000)
+        XCTAssertEqual(remaining([one]), 85_500)
+    }
+
+    func testPreparationCannotOffsetOtherNightsAndBalanceCorrectionsResetEstimate() throws {
+        let start = try XCTUnwrap(iso.date(from: "2026-07-01T22:00:00Z"))
+        let next = start.addingTimeInterval(86400)
+        let bottle = UUID(), receipt = UUID()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = utc
+        var supply = SupplyBackup()
+        try supply.receiveBottles(id: receipt, count: 1, receivedAt: start, recordedAt: start, now: start)
+        try supply.startFullXYWAVBottle(id: bottle, receiptID: receipt, openedAt: start,
+            recordedAt: start, now: start, calendar: calendar)
+        let prep = SupplyQuantityEntry(id: UUID(), bottleID: bottle, kind: .preparation, amountMg: 4500,
+            occurredAt: start, recordedAt: start, reason: "Prepared", preparationID: nil, dose: nil)
+        try supply.recordQuantity(prep, now: start)
+        let skipped = SupplyNightDoseRecord(sessionDay: "2026-07-01", dose1Skipped: true)
+        let taken = SupplyNightDoseRecord(sessionDay: "2026-07-02", dose1Taken: true,
+            dose1AmountMg: 4500, dose1OccurredAt: next)
+        func remaining() -> Int {
+            SupplyEstimateEngine.estimate(supply: supply, nightRecords: [skipped, taken],
+                todayDay: "2026-07-02", now: next.addingTimeInterval(60), timeZone: utc).estimatedTotalMg
+        }
+        XCTAssertEqual(remaining(), 81_000)
+        let dose = SupplyDoseEvidence(eventID: "dose-1", sessionID: "next", eventType: "dose1", occurredAt: next)
+        let link = SupplyQuantityEntry(id: UUID(), bottleID: bottle, kind: .doseLink, amountMg: 0,
+            occurredAt: next, recordedAt: next, reason: "Linked", preparationID: prep.id, dose: dose)
+        try supply.recordQuantity(link, now: next)
+        XCTAssertEqual(remaining(), 85_500)
+        let check = SupplyQuantityEntry(id: UUID(), bottleID: bottle, kind: .baseline, amountMg: 70_000,
+            occurredAt: next.addingTimeInterval(60), recordedAt: next.addingTimeInterval(60),
+            reason: "Balance confirmed", preparationID: nil, dose: nil)
+        try supply.recordQuantity(check, now: check.recordedAt)
+        XCTAssertEqual(remaining(), 70_000)
+    }
+
     func testHeroExampleOneBottleZeroSealedAt9gNight() throws {
         let jul1 = iso.date(from: "2026-07-01T14:00:00Z")!
         var supply = SupplyBackup()

@@ -170,6 +170,7 @@ public enum SupplyEstimateEngine {
         var openMg: Int?
         var hasOpenBottle: Bool
         var openIsNotSure = false
+        var balanceBottleID: UUID?
 
         switch anchor {
         case .shelfCheck(let check):
@@ -189,6 +190,7 @@ public enum SupplyEstimateEngine {
             sealedCount = supply.effectiveSealedBottleCount
             hasOpenBottle = true
             openMg = startingMg
+            balanceBottleID = opening.id
             openIsNotSure = (opening.startingLevel == .notSure)
         case .sealedOnly(let count, let recDate, let day):
             anchorDay = day
@@ -222,7 +224,9 @@ public enum SupplyEstimateEngine {
                     openMg = level.knownMg
                     openIsNotSure = (level == .notSure)
                 } else {
-                    openMg = supply.remainingBottleMg(newerOpening.id) ?? SupplyQuantity.xywavBottleMg
+                    let balance = supply.remainingBottleMg(newerOpening.id)
+                    openMg = balance ?? SupplyQuantity.xywavBottleMg
+                    if balance != nil { balanceBottleID = newerOpening.id }
                     openIsNotSure = false
                 }
                 anchorDay = SupplyCivilDay.dosingNightDay(for: newerOpening.openedAt, in: timeZone)
@@ -265,6 +269,34 @@ public enum SupplyEstimateEngine {
             )
         }
 
+        // The confirmed balance already excludes prepared amounts. Subtract
+        // only additional usage for each night when estimating supply.
+        var preparedByNight: [String: Int] = [:]
+        if let balanceBottleID {
+            let entries = (supply.quantityEntries ?? []).filter { $0.bottleID == balanceBottleID && $0.voidedAt == nil }
+            if let index = entries.lastIndex(where: { $0.kind == .baseline }) {
+                let baseline = entries[index]
+                if baseline.occurredAt > anchorDate {
+                    anchorDate = baseline.occurredAt
+                    anchorRecordedAt = baseline.recordedAt
+                    anchorDay = SupplyCivilDay.dosingNightDay(for: anchorDate, in: timeZone)
+                    anchorDescription = "Balance confirmed on \(anchorDay)"
+                }
+                let subsequent = entries.dropFirst(index + 1)
+                var resolutions: [UUID: SupplyQuantityEntry] = [:]
+                for entry in subsequent {
+                    if let preparationID = entry.preparationID { resolutions[preparationID] = entry }
+                }
+                for prep in subsequent where prep.kind == .preparation {
+                    let resolution = resolutions[prep.id]
+                    guard resolution?.kind != .discard else { continue }
+                    let occurrence = resolution?.dose?.occurredAt ?? prep.occurredAt
+                    let night = SupplyCivilDay.dosingNightDay(for: occurrence, in: timeZone)
+                    preparedByNight[night, default: 0] += prep.amountMg
+                }
+            }
+        }
+
         // Subtract non-sealed losses recorded after anchor (or on/after anchorDay), once.
         let spillLossesMg = supply.activeLosses
             .filter { $0.kind != .damagedSealedBottle && $0.recordedAt > anchorRecordedAt }
@@ -286,6 +318,7 @@ public enum SupplyEstimateEngine {
             let d1Plan = dayPlan?.dose1Mg ?? planD1
             let d2Plan = dayPlan?.dose2Mg ?? planD2
 
+            var nightUsageMg = 0
             if let record = recordsByDay[day], record.hasAnyRecord {
                 loggedNights += 1
                 // On the anchor day itself, only deduct doses that occurred at or after the anchor instant
@@ -293,25 +326,26 @@ public enum SupplyEstimateEngine {
                 let isAnchorDay = (day == anchorDay)
                 if record.dose1Taken {
                     let countsForAnchor = !isAnchorDay || record.dose1OccurredAt.map { $0 >= anchorDate } ?? true
-                    if countsForAnchor { consumedMg += record.dose1AmountMg ?? d1Plan }
+                    if countsForAnchor { nightUsageMg += record.dose1AmountMg ?? d1Plan }
                 }
                 if record.dose2Taken {
                     let countsForAnchor = !isAnchorDay || record.dose2OccurredAt.map { $0 >= anchorDate } ?? true
-                    if countsForAnchor { consumedMg += record.dose2AmountMg ?? d2Plan }
+                    if countsForAnchor { nightUsageMg += record.dose2AmountMg ?? d2Plan }
                 } else if !record.dose2Skipped && !record.dose1Skipped && day < todayDay && d2Plan > 0 {
                     // S3: completed past night with Dose 1 logged and Dose 2 unresolved -> assume Dose 2 used (errs early).
-                    consumedMg += d2Plan
+                    nightUsageMg += d2Plan
                     unresolvedPartialNights += 1
                 }
                 // Explicit dose1Skipped / dose2Skipped subtracts 0 mg.
                 for extra in record.extraDosesMg {
-                    consumedMg += extra ?? d1Plan
+                    nightUsageMg += extra ?? d1Plan
                 }
             } else if day < todayDay {
                 // D1: completed night with no record at all -> assume planned doses used (errs early).
-                consumedMg += (d1Plan + d2Plan)
+                nightUsageMg += (d1Plan + d2Plan)
                 unloggedNights += 1
             }
+            consumedMg += max(0, nightUsageMg - (preparedByNight[day] ?? 0))
         }
         if unresolvedPartialNights > 0 {
             missingNotes.append("\(unresolvedPartialNights) past night(s) had an unlogged Dose 2 (assumed used)")
