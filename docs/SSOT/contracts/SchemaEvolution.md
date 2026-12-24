@@ -12,3 +12,7 @@ Add `daytime_checkins` through idempotent `CREATE TABLE IF NOT EXISTS`. Each row
 
 Additive daytime payload fields (`sourceLinks`) decode as absent for existing observations. Link schema version 1 validates explicit source evidence; unknown versions fail closed. No new table, no backfilled source associations and no conversion of legacy night ratings.
 Add `daytime_prompt_state(id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL)` idempotently. One validated ledger holds schedule versions and prompt history; an atomic upsert preserves either the old or new whole ledger. Clear All Data includes this table; dose/session deletions do not.
+
+## Watch companion command receipt ledger (2026-12-24, DOSETAP-115)
+
+Add `watch_command_receipts` and index `idx_watch_receipts_received` idempotently through `CREATE TABLE IF NOT EXISTS` during standard schema bootstrap. Existing dose and sleep tables are not modified or migrated. The ledger provides idempotent command replay, out-of-order sleep-event undo tombstones, startup recovery for interrupted `in_flight` rows, and watch attribution for `sleep_events`. Clear All Data clears the ledger.

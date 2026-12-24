@@ -458,3 +458,7 @@ Optional `daytime_checkins.payload.sourceLinks` preserves explicitly selected ex
 ## Independent reviewed naps
 
 `nap_diary` is an additive singleton table (`id INTEGER PRIMARY KEY CHECK(id=1)`, `payload TEXT NOT NULL`). The version1 NapDiaryDocument JSON stores append-only reviewed episodes/day reviews and an optimistic document revision. Dates use Foundation numeric seconds since2001-01-01 UTC; calendar dates and timezones are explicit. Exact SQLite TEXT bytes are decoded and validated; stale writes, replaced history and corrupt payloads fail visibly. No medication/session/alarm rows are created. Clear All Data includes the ledger; `.daytimeDiary` nearby snapshots preserve its original payload and source table without inventing a nightly association. Provider coverage remains transient and is not stored here.
+
+## Watch companion command receipts (DOSETAP-115)
+
+`watch_command_receipts` is an additive local-only table keyed by `command_id` (`TEXT PRIMARY KEY`). It tracks watch command kind, transport (`live`/`queued`), watch `issued_at_utc`, optional `occurred_at_utc`, phone `received_at_utc`, `expected_session_id`, `status` (`in_flight`/`final`), serialized `ack_json`, `result_event_id`, `result_session_id`, and `updated_at_utc`, indexed by `idx_watch_receipts_received`. It guarantees idempotent replay of `DoseTapWatch` commands, preserves tombstone receipts when an undo arrives before a queued sleep event, and provides watch source attribution by joining on `sleep_events.id` without modifying existing tables. Clear All Data clears the ledger.

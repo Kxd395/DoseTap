@@ -264,7 +264,8 @@ Code references:
 Sleep events are stored as free-form strings in `sleep_events.event_type`. The Quick Log buttons are the only authoritative source of event names for the app UI.
 
 - Storage: `sleep_events` table with `session_id` and `session_date`.
-- Inserted via `SessionRepository.insertSleepEvent(...)` (used by `EventLogger.logEvent(...)` in `ios/DoseTap/EventLogger.swift`).
+- Inserted via `SessionRepository.insertSleepEvent(...)` (used by `EventLogger.logEvent(...)` in `ios/DoseTap/EventLogger.swift`) or via `SessionRepository.recordWatchSleepEvent(...)` for watch-originated events (`bathroom`, `water`, `wake_temp`, `lights_out`).
+- Watch-originated sleep events use the watch `command_id` as `sleep_events.id`, check for existing rows before writing so duplicate deliveries never overwrite later user edits, and record watch attribution in the additive `watch_command_receipts` table without altering `sleep_events` columns.
 - There is no enforced canonical enum for UI event strings in the app target; `InputValidator` provides a whitelist for deep links only.
 
 Current Quick Log event names (from `UserSettingsManager.allAvailableEvents`):
@@ -568,6 +569,7 @@ changing appearance must not transfer a navigation item between tab controllers.
 - Cross-midnight rule: events after midnight remain in the open session until it is closed by morning check-in or fallback cutoff.
 - Interval math uses absolute timestamps with a single midnight rollover allowance. See `TimeIntervalMath.minutesBetween(start:end:)` in `ios/Core/TimeIntervalMath.swift`.
 - Timezone changes: `SessionRepository` listens for time change notifications and reloads state via `updateSessionKeyIfNeeded(reason:)`.
+- Late watch sleep-event delivery: offline bathroom and quick-log events from `DoseTapWatch` preserve their original watch `occurredAt` timestamp and are evaluated against the iPhone's current timezone and 18:00 rollover key through `WatchSleepEventSessionPolicy` (attaching to the matching active session, closed session within `[start - 1 h, end + 5 min]`, or rejecting cleanly for iPhone History review). See [Watch companion contract](contracts/watch-companion.md).
 
 ---
 
@@ -950,6 +952,7 @@ Entry surfaces:
 1. **Tonight UI**: `CompactDoseButton` and `SessionSupportViews`
 2. **Deep link**: `URLRouter`, for example `dosetap://dose1` and `dosetap://dose2`
 3. **Hardware button**: `FlicButtonService`
+4. **Apple Watch** (device candidate, DOSETAP-115): `WatchCommandRouter` -> `DoseActionCoordinator` (`surface: .watch`); live-only, now-only, two-step confirmation; early/extra/outside-window overrides are never sent from the watch. See [Watch companion contract](contracts/watch-companion.md).
 
 `DoseActionCoordinator` is the single action entry point. It applies `DoseRegistrationPolicy`, commits through `SessionRepository`, records outcome-accurate diagnostics, and then performs the applicable notification work. A committed medication event with a failed notification side effect returns `attentionRequired`; a persistence failure returns retry guidance and must not publish success.
 
@@ -968,6 +971,8 @@ Code references:
 - `ios/DoseTap/Views/SessionSupportViews.swift`
 - `ios/DoseTap/URLRouter.swift`
 - `ios/DoseTap/FlicButtonService.swift`
+- `ios/DoseTap/Watch/WatchCommandRouter.swift`
+- `ios/DoseTap/DoseActionCoordinator+Watch.swift`
 - `ios/DoseTap/DoseActionCoordinator.swift`
 
 ---

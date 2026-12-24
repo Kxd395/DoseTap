@@ -99,6 +99,22 @@ swift test --package-path macos/DoseTapStudio
 
 Studio fixtures cover clean, shift-work, missing-data, duplicate-event, and contradictory-data imports. Passing fixtures prove the encoded cases only; they do not prove an owner export is complete or source-correct.
 
+## Apple Watch companion (`DoseTapWatch`)
+
+Build the watchOS target and verify embedding into the iPhone app bundle (without requiring signing):
+
+```bash
+xcodebuild build \
+  -project ios/DoseTap.xcodeproj \
+  -scheme DoseTapWatch \
+  -destination 'generic/platform=watchOS Simulator' \
+  CODE_SIGNING_ALLOWED=NO
+
+bash tools/check_watch_embedding.sh <built-DoseTap.app> <built-DoseTapStaging.app>
+```
+
+Core watch protocol, presentation, validator, session-boundary, cooldown, and queue logic are covered in `Tests/DoseCoreTests/` (`swift test` across default, UTC, and `America/New_York` timezones). iPhone WatchConnectivity routing, idempotency, snapshot building, and channel parity are covered in `ios/DoseTapTests/`. watchOS Simulator UI execution and paired physical watch/iPhone acceptance remain separate runtime and physical gates.
+
 ## Documentation and repository guards
 
 ```bash

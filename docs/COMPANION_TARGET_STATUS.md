@@ -1,49 +1,47 @@
 # Companion Target Status
 
 Status: Current companion-target authority
-Last verified: 2026-09-02
+Last verified: 2026-12-24
 Authority: `docs/SSOT/contracts/companion-targets.json`
 
 ## Current product status
 
-DoseTap ships one supported application target: the iPhone app. No watchOS app, watch complication, Home Screen widget, or Lock Screen widget is currently supported or included as a companion target.
+DoseTap ships the iPhone app. A watchOS companion (`DoseTapWatch`, bundle identifier `com.dosetap.ios.watchkitapp`, embedded in `DoseTap`) is a **device candidate with acceptance open** tracked under DOSETAP-115. It is built and verified for embedding in CI, but is not supported or released until all acceptance gates in `docs/SSOT/contracts/companion-targets.json` close.
 
-The repository previously contained product-shaped watchOS and WidgetKit source without the targets, schemes, App Group entitlements, signing configuration, CI builds, or physical acceptance evidence required to ship it. The widget files were compiled as inert source in the phone app rather than as a Widget Extension. That state was neither a working companion feature nor an honest deferred proposal.
+Widgets (Home Screen, Lock Screen) and watchOS complications/Smart Stack extensions remain **proposal-only** and deferred.
 
-On 2026-09-01, the source was moved out of the shipping trees and Xcode project into:
+Historical design-reference sources remain archived outside the shipping target trees under:
 
 - `proposals/companions/watchos/DoseTapWatch`
 - `proposals/companions/widget`
 
-The proposal source is retained for design reference only. It is not compiled, packaged, installed, or covered by product support. Core package support for the watchOS platform does not create a watch app target.
+Proposal sources are retained for reference only. They are never compiled, packaged, installed, or linked into the shipping Xcode project.
 
 ## CI contract
 
-`tools/check_companion_targets.sh` reads the SSOT manifest and enforces all of the following:
+`tools/check_companion_targets.sh` reads `docs/SSOT/contracts/companion-targets.json` (schema version 2) and enforces all of the following:
 
-- `supported_targets` is empty while status is `proposal_only`;
-- no companion source exists under `watchos/DoseTapWatch` or `ios/DoseTap/Widget`;
-- proposal source remains available outside the shipping tree;
-- the Xcode project has no watch, widget, or complication target/scheme and no proposal file references;
-- the iPhone source tree does not import companion-only frameworks.
+- `support_status` is explicitly declared (`watch_candidate_acceptance_open` for the promoted `DoseTapWatch` candidate);
+- only `DoseTapWatch` is listed in `supported_targets`, with bundle ID `com.dosetap.ios.watchkitapp`, companion `com.dosetap.ios`, zero entitlements, no App Group, and `complications: "deferred"`;
+- `watchos/DoseTapWatch/DoseTapWatchApp.swift`, the shared `DoseTapWatch` scheme, and `.github/workflows/ci-watch.yml` (with watchOS Simulator build and `tools/check_watch_embedding.sh`) are present;
+- no widget source exists under `ios/DoseTap/Widget`, no proposal symbols (`DoseTapWidgets`, `SharedDoseState`, `WatchComplications`, `WatchDoseViewModel`) or extension product types are referenced in `ios/DoseTap.xcodeproj`, and `WidgetKit` is absent from shipping targets;
+- the Xcode embedding graph embeds `DoseTapWatch.app` in `DoseTap` (`$(CONTENTS_FOLDER_PATH)/Watch`) and does not embed it in `DoseTapStaging`;
+- `WatchConnectivity` / `WCSession` usage in the iPhone tree is confined to `ios/DoseTap/Watch/`;
+- `watchos/` never references iPhone persistence or dose mutation APIs (`SessionRepository`, `EventStorage`, `setDose1Time`, `setDose2Time`, `saveDose`, `skipDose2`), and `transferUserInfo` is confined to `watchos/DoseTapWatch/Connectivity/WatchCommandSender.swift`.
 
-CI therefore builds every supported companion target: there are currently zero. Adding a name to the manifest deliberately fails the guard until a reviewed CI build matrix and acceptance plan are implemented.
+## Promotion requirements (`DoseTapWatch`)
 
-## Promotion requirements
+1. Dedicated watchOS Xcode application target (`DoseTapWatch`) and shared scheme (`DoseTapWatch.xcscheme`) embedded in `DoseTap`: active under DOSETAP-115.
+2. Explicit bundle identifier (`com.dosetap.ios.watchkitapp`), companion bundle ID (`com.dosetap.ios`), no App Group or entitlements in v1, deployment target `watchOS 10.0`, `PrivacyInfo.xcprivacy`, and version parity guard: active under DOSETAP-115.
+3. One canonical read model (`WatchSessionSnapshot`) projected strictly from committed iPhone state: active under DOSETAP-115.
+4. No independent watch medication state machine: active under DOSETAP-115.
+5. All medication actions routed through the iPhone's `DoseActionCoordinator` (`surface: .watch`) with explicit confirmation, live-only transport, idempotency ledger (`watch_command_receipts`), and offline bathroom session-boundary policy: active under DOSETAP-115.
+6. Automated SwiftPM (`DoseCoreTests`) and XCTest (`DoseTapTests`) characterization coverage for 150-minute/240-minute inclusive boundaries, skip/snooze, stale state, timezone changes, restart, offline bathroom replay, idempotency, and unavailable-phone behavior: active under DOSETAP-115.
+7. CI workflow (`.github/workflows/ci-watch.yml`) building `DoseTapWatch` for `generic/platform=watchOS Simulator` and verifying bundle embedding via `tools/check_watch_embedding.sh`: active under DOSETAP-115.
+8. Owner-observed installation, state parity, offline bathroom replay, locked-phone behavior, dark-room readability, accessibility, haptics, and privacy/release acceptance on real Apple Watch and iPhone hardware: **open**.
 
-Promoting either proposal to supported product work requires a new bounded Plane item and architecture review. It must include:
-
-1. dedicated Xcode application/extension targets and shared schemes;
-2. explicit bundle identifiers, App Group scope, entitlements, signing, deployment targets, and privacy disclosure;
-3. one canonical read model derived from committed phone state;
-4. no independent watch/widget medication state machine;
-5. all medication actions routed back through the phone's `DoseActionCoordinator`, with denial, offline, idempotency, and conflict behavior defined;
-6. characterization tests for the 150-minute and 240-minute boundaries, skip/snooze, stale state, timezone changes, restart, and unavailable-phone behavior;
-7. CI builds/tests for every promoted target and verifies the archive contains the intended extensions;
-8. owner-observed installation, timeline refresh, state parity, accessibility, and offline behavior on a real supported watch/device.
-
-Until those gates are met, roadmap and release notes must use “proposal-only” or “deferred,” never “implemented,” “resolved,” or “shipped.”
+Until gate 8 closes, release notes and planning docs must describe `DoseTapWatch` as a device candidate with acceptance open — never “shipped” or “released.” Widgets and watch complications remain “proposal-only” or “deferred.”
 
 ## Rollback
 
-The source move can be reversed by moving the proposal trees back and restoring the removed project references. Doing only that would recreate the orphaned state and is not a valid feature activation. A rollback that restores shipping references must also reopen DOSETAP-18.
+Remove the `DoseTapWatch` target, Embed Watch Content build phase, `DoseTapWatch.xcscheme`, `watchos/DoseTapWatch/`, `ios/DoseTap/Watch/`, `ios/DoseTap/DoseActionCoordinator+Watch.swift`, `ios/DoseTap/Storage/SessionRepositoryWatch.swift`, `ios/DoseTap/Storage/EventStorage+WatchCommands.swift`, `.github/workflows/ci-watch.yml`, and revert `docs/SSOT/contracts/companion-targets.json` to schema version 1 (`proposal_only`). The additive `watch_command_receipts` table does not modify existing tables and may remain safely.
