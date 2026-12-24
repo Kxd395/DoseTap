@@ -158,6 +158,9 @@ jobs:
             "TimeCorrectnessTests"
             "OfflineQueueTests"
             "APIErrorsTests"
+            "WatchNightPresentationTests"
+            "WatchCommandValidatorTests"
+            "WatchSleepEventSessionPolicyTests"
           )
           echo "Verifying critical SwiftPM test suites executed..."
           for SUITE in "${CRITICAL_SUITES[@]}"; do
@@ -367,6 +370,8 @@ jobs:
             "UIStateTests"
             "E2EIntegrationTests"
             "NavigationFlowTests"
+            "WatchCommandRouterTests"
+            "WatchSnapshotBuilderTests"
           )
           echo "Verifying required test suites executed..."
           MISSING=0
