@@ -100,6 +100,7 @@ final class AppContainer: ObservableObject {
         doseCoordinator.sessionRepo = sessionRepository
         urlRouter.configure(core: core, eventLogger: eventLogger, coordinator: doseCoordinator)
         flicButtonService.configure(coordinator: doseCoordinator, undoState: undoState)
+        WatchConnectivityBridge.shared.configure(container: self)
         alarmService.configureNotificationSnoozeHandler { [weak doseCoordinator] in
             guard let doseCoordinator else { return false }
             if case .success = await doseCoordinator.snooze(surface: .notificationAction) {

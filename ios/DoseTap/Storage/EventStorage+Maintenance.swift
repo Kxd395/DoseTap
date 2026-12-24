@@ -58,7 +58,7 @@ extension EventStorage {
         "morning_checkins", "checkin_submissions", "medication_events", "inventory_snapshots", "body_map_points",
         "physician_review_records", "symptom_locations", "symptom_events", "symptom_command_log", "symptom_summaries",
         "dashboard_provider_associations", "work_wake_schedule", "work_block_context", "supply_state",
-        "daytime_prompt_state"
+        "daytime_prompt_state", "watch_command_receipts"
     ]
     /// Migration receipts and sync tombstones are owned by this schema and retained during reset.
     static let nativeStorageTables = Set(resetTables + ["schema_migrations", "cloudkit_tombstones"])

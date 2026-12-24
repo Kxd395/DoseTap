@@ -33,13 +33,15 @@ private enum ReleaseArtifactSmokeMarker {
 
 @main
 struct DoseTapApp: App {
+    @UIApplicationDelegateAdaptor(DoseTapAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var urlRouter = URLRouter.shared
     @StateObject private var settings = UserSettingsManager.shared
     @StateObject private var themeManager = ThemeManager.shared
-    @StateObject private var container = AppContainer()
     @AppStorage(SetupWizardService.setupCompletedKey) private var isSetupComplete: Bool = false
     @AppStorage(DataResetPresentation.warningKey) private var resetCleanupWarning = ""
+
+    private var container: AppContainer { appDelegate.container }
     
     /// Track when app went to background for duration logging
     @State private var backgroundedAt: Date?

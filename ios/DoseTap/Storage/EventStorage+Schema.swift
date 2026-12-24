@@ -362,6 +362,21 @@ extension EventStorage {
             rebuilt_at TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS watch_command_receipts (
+            command_id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            transport TEXT NOT NULL,
+            issued_at_utc TEXT NOT NULL,
+            occurred_at_utc TEXT,
+            received_at_utc TEXT NOT NULL,
+            expected_session_id TEXT,
+            status TEXT NOT NULL CHECK (status IN ('in_flight', 'final')),
+            ack_json TEXT,
+            result_event_id TEXT,
+            result_session_id TEXT,
+            updated_at_utc TEXT NOT NULL
+        );
+
         """
 
         let indexSQL = """
@@ -396,6 +411,7 @@ extension EventStorage {
         CREATE INDEX IF NOT EXISTS idx_body_map_points_location ON body_map_points(location_id);
         CREATE INDEX IF NOT EXISTS idx_symptom_command_log_status ON symptom_command_log(status);
         CREATE INDEX IF NOT EXISTS idx_symptom_command_log_source_record ON symptom_command_log(source, source_record_id);
+        CREATE INDEX IF NOT EXISTS idx_watch_receipts_received ON watch_command_receipts(received_at_utc);
         """
         var began = false
         do {
