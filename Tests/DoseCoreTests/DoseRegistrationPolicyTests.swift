@@ -564,5 +564,6 @@ private extension RegistrationSurface {
         .flic,
         .historyButton,
         .notificationAction,
+        .watch,
     ]
 }

@@ -26,6 +26,7 @@ public enum RegistrationSurface: String, Sendable, Equatable {
     case flic = "flic"
     case historyButton = "history_button"
     case notificationAction = "notification_action"
+    case watch = "watch"
 }
 
 // MARK: - Registration Decision

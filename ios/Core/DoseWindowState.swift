@@ -44,7 +44,7 @@ public enum MedicationTiming: Equatable, Sendable {
     }
 }
 
-public enum DoseActionPrimaryCTA: Equatable {
+public enum DoseActionPrimaryCTA: Equatable, Sendable {
     case takeNow
     case takeBeforeWindowEnds(remaining: TimeInterval)
     case waitingUntilEarliest(remaining: TimeInterval)
@@ -54,7 +54,7 @@ public enum DoseActionPrimaryCTA: Equatable {
     case disabled(String)
 }
 
-public enum DoseSecondaryActionState: Equatable {
+public enum DoseSecondaryActionState: Equatable, Sendable {
     case snoozeEnabled(remaining: TimeInterval)
     case snoozeDisabled(reason: String)
     case skipEnabled
@@ -71,9 +71,9 @@ public enum DoseWindowPhase: Equatable, Sendable {
     case finalizing  // User pressed Wake Up, awaiting morning check-in
 }
 
-public enum DoseWindowError: Equatable, Error { case windowExceeded, dose1Required, snoozeLimitReached }
+public enum DoseWindowError: Equatable, Error, Sendable { case windowExceeded, dose1Required, snoozeLimitReached }
 
-public struct DoseWindowContext: Equatable {
+public struct DoseWindowContext: Equatable, Sendable {
     public let phase: DoseWindowPhase
     public let primary: DoseActionPrimaryCTA
     public let snooze: DoseSecondaryActionState
