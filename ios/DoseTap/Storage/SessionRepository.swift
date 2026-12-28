@@ -145,22 +145,18 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
     
     // MARK: - Load / Reload
     
-    /// Reload active session state from storage
+    /// True when the latest reload encountered a database initialization or read failure (P0-03).
+    public private(set) var lastStorageReadFailed: Bool = false
+
+    /// Reload active session state from storage without destructively deleting acknowledged doses (P0-02).
     public func reload() {
         var state = storage.loadCurrentSessionState()
+        lastStorageReadFailed = state.readFailed || storage.databaseInitializationFailure != nil
 
         if let d1 = state.dose1Time, let d2 = state.dose2Time {
             let delta = d2.timeIntervalSince(d1)
-            if (delta < 0 || delta > 12 * 60 * 60), let sessionDate = state.sessionDate {
-                let events = loadDoseEvents(sessionId: state.sessionId, sessionDate: sessionDate)
-                let hasUnknownTime = events.contains {
-                    ($0.eventType == "dose1" || $0.eventType == "dose2") && $0.hasUnknownOccurrenceTime
-                }
-                if !hasUnknownTime {
-                    repoLogger.warning("SessionRepo: Clearing stale dose2 time for session \(sessionDate)")
-                    storage.clearDose2(sessionDateOverride: sessionDate, sessionId: state.sessionId)
-                    state = storage.loadCurrentSessionState()
-                }
+            if delta < 0 || delta > 12 * 60 * 60 {
+                repoLogger.warning("SessionRepo: Preserving atypical dose1/dose2 interval during reload (deltaSeconds=\(Int(delta), privacy: .private))")
             }
         }
 

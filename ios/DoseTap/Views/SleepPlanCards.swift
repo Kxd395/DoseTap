@@ -392,7 +392,13 @@ struct AlarmIndicatorView: View {
     
     var body: some View {
         if let d1 = dose1Time {
-            if let session = sessionRepo.activeSessionId, alarmService.dose2RemindersDisabled(sessionId: session) {
+            if sessionRepo.isDose1TimeUnknown {
+                Label("No Dose 2 alarm — Dose 1 time is unconfirmed. Edit tonight's doses to add a time.", systemImage: "bell.slash")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("tonight-alarm-unconfirmed-dose1")
+            } else if let session = sessionRepo.activeSessionId, alarmService.dose2RemindersDisabled(sessionId: session) {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("No alarm selected for this session", systemImage: "bell.slash")
                         .font(.caption).foregroundStyle(.secondary)

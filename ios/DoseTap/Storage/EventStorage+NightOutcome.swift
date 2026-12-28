@@ -7,6 +7,15 @@ extension SessionRepository {
                                providerFinalWake: Date? = nil,
                                windowAssessment: ReviewedWindowAssessment? = nil) throws -> CollectedNightSummary {
         let dose = fetchDoseLog(forSession: key)
+        let doseEvents = fetchDoseEvents(forSessionDate: key)
+        let dose1HasUnknownTime = doseEvents.contains {
+            CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 && $0.hasUnknownOccurrenceTime
+        }
+        let dose2HasUnknownTime = doseEvents.contains {
+            CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2 && $0.hasUnknownOccurrenceTime
+        }
+        let measurableDose1Time = dose1HasUnknownTime ? nil : dose?.dose1Time
+        let measurableDose2Time = dose2HasUnknownTime ? nil : dose?.dose2Time
         let food = fetchPreSleepLog(forSessionDate: key)?.answers?.lastFood
         let record = try nightOutcomeSnapshot(sessionDate: key).record
         var result = CollectedNightSummary()
@@ -14,8 +23,8 @@ extension SessionRepository {
         result.lastFoodKind = food?.kind?.rawValue
         result.lastFoodHighFat = food?.highFat
         result.lastFoodNotes = food?.notes
-        result.lastFoodToDose1Minutes = CollectedNightSummary.minutes(from: food?.finishedAt, to: dose?.dose1Time)
-        result.lastFoodToDose2Minutes = CollectedNightSummary.minutes(from: food?.finishedAt, to: dose?.dose2Time)
+        result.lastFoodToDose1Minutes = CollectedNightSummary.minutes(from: food?.finishedAt, to: measurableDose1Time)
+        result.lastFoodToDose2Minutes = CollectedNightSummary.minutes(from: food?.finishedAt, to: measurableDose2Time)
         result.dose2WakeMethod = record?.answers.wakeMethod.rawValue
         result.backupAlarmSet = record?.answers.backupAlarmSet
         result.followingDayType = record?.answers.dayType.rawValue
@@ -25,7 +34,7 @@ extension SessionRepository {
         result.outcomeRecordedAt = record?.recordedAt
         result.reviewedSleepWindow = record?.answers.reviewedSleepWindow
         result.reviewedWindowAssessment = windowAssessment ?? reviewedWindowAssessment(sessionDate: key)
-        result.estimateSleep(dose2: dose?.dose2Time, finalWake: result.finalWakeAt ?? providerFinalWake, intervals: intervals)
+        result.estimateSleep(dose2: measurableDose2Time, finalWake: result.finalWakeAt ?? providerFinalWake, intervals: intervals)
         return result
     }
 }

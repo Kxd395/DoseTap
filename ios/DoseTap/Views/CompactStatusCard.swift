@@ -64,6 +64,10 @@ struct CompactStatusCard: View {
     private let windowOpenMinutes: TimeInterval = 150
     private let windowCloseMinutes: TimeInterval = 240
     
+    private var hasUnconfirmedDose1Only: Bool {
+        core.isDose1TimeUnknown && core.dose2Time == nil && !core.isSkipped
+    }
+
     var body: some View {
         VStack(spacing: 8) {
             // Status with icon
@@ -78,8 +82,15 @@ struct CompactStatusCard: View {
                     .foregroundColor(.primary)
             }
             
+            // P0-01: Never fabricate countdown rings or window times from an unknown Dose 1 anchor.
+            if hasUnconfirmedDose1Only {
+                Text(statusDescription)
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+            }
             // Timer (waiting for window to open)
-            if core.currentStatus == .beforeWindow, core.dose1Time != nil {
+            else if core.currentStatus == .beforeWindow, core.dose1Time != nil {
                 // P3-10: Progress ring countdown
                 ZStack {
                     // Background track
@@ -187,6 +198,9 @@ struct CompactStatusCard: View {
     }
     
     private var accessibilityStatusLabel: String {
+        if hasUnconfirmedDose1Only {
+            return "Dose 1 time unconfirmed. Dose 2 window timing cannot be calculated until a Dose 1 time is confirmed."
+        }
         switch core.currentStatus {
         case .noDose1: 
             return "Ready for Dose 1. Tap the button below to take your first dose."
@@ -239,6 +253,7 @@ struct CompactStatusCard: View {
     }
     
     private var statusIcon: String {
+        if hasUnconfirmedDose1Only { return "questionmark.circle" }
         switch core.currentStatus {
         case .noDose1: return "1.circle"
         case .beforeWindow: return "clock"
@@ -251,6 +266,7 @@ struct CompactStatusCard: View {
     }
     
     private var statusTitle: String {
+        if hasUnconfirmedDose1Only { return "Dose 1 Time Unconfirmed" }
         switch core.currentStatus {
         case .noDose1: return "Ready for Dose 1"
         case .beforeWindow: return "Waiting for Window"
@@ -263,6 +279,9 @@ struct CompactStatusCard: View {
     }
     
     private var statusDescription: String {
+        if hasUnconfirmedDose1Only {
+            return "Dose 1 was logged without a time. Use Edit tonight's doses to confirm a time or record Dose 2."
+        }
         switch core.currentStatus {
         case .noDose1: return "Tap below to start"
         case .beforeWindow: return "Wait for optimal timing"
@@ -278,6 +297,7 @@ struct CompactStatusCard: View {
     
     private var statusColor: Color {
         let theme = themeManager.currentTheme
+        if hasUnconfirmedDose1Only { return theme == .night ? theme.warningColor : .orange }
         switch core.currentStatus {
         case .noDose1: return theme == .night ? theme.accentColor : .blue
         case .beforeWindow: return theme == .night ? theme.warningColor : .orange

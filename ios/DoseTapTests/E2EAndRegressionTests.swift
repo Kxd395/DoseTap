@@ -1044,4 +1044,173 @@ final class Wave1P0RegressionTests: XCTestCase {
         XCTAssertEqual(plan.days.count, 7)
         XCTAssertTrue(plan.days.allSatisfy { $0.targetIntervalMinutes == 210 }, "Baseline fallback without TTFW must respect user's configured target (210m).")
     }
+
+    // MARK: Wave 2C (v0.5.1) — P0-01, P0-02, P0-03, P1-01, P1-04
+
+    func test_unknownDose1Time_blocksProspectiveDose2Guidance_andMarksCoreUnknown() async throws {
+        let dbPath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dosetap-p0-01-\(UUID().uuidString).sqlite").path
+        defer {
+            try? FileManager.default.removeItem(atPath: dbPath)
+            try? FileManager.default.removeItem(atPath: dbPath + "-wal")
+            try? FileManager.default.removeItem(atPath: dbPath + "-shm")
+        }
+
+        let base = Date(timeIntervalSince1970: 1_766_900_000)
+        let now = base.addingTimeInterval(180 * 60)
+        let storage = EventStorage(dbPath: dbPath)
+        let repo = SessionRepository(storage: storage, clock: { now })
+        let core = DoseTapCore()
+        core.setSessionRepository(repo)
+
+        let sessionDate = repo.currentSessionKey
+        let sessionId = UUID().uuidString
+        storage.insertDoseEvent(
+            eventType: "dose1",
+            timestamp: base,
+            sessionDate: sessionDate,
+            sessionId: sessionId,
+            metadata: "{\"time_precision\":\"unknown\"}"
+        )
+        storage.updateCurrentSession(
+            sessionDate: sessionDate,
+            sessionId: sessionId,
+            dose1Time: base,
+            dose2Time: nil,
+            snoozeCount: 0,
+            dose2Skipped: false
+        )
+        repo.reload()
+
+        XCTAssertTrue(repo.isDose1TimeUnknown, "Unknown-time Dose 1 must set isDose1TimeUnknown=true.")
+        XCTAssertTrue(core.isDose1TimeUnknown, "DoseTapCore must propagate isDose1TimeUnknown.")
+
+        let coordinator = DoseActionCoordinator(
+            core: core,
+            alarmService: AlarmService.shared,
+            dateProvider: FixedDateProvider(date: now),
+            sessionRepo: repo
+        )
+        let result = await coordinator.takeDose2()
+        if case .blocked(let reason) = result {
+            XCTAssertTrue(reason.localizedCaseInsensitiveContains("confirmed time"), "Unexpected block reason: \(reason)")
+        } else {
+            XCTFail("Prospective takeDose2() must block when Dose 1 time is unknown, got: \(result)")
+        }
+    }
+
+    func test_sessionReload_preservesAcknowledgedLongIntervalDose2WithoutDeleting() throws {
+        let dbPath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dosetap-p0-02-\(UUID().uuidString).sqlite").path
+        defer {
+            try? FileManager.default.removeItem(atPath: dbPath)
+            try? FileManager.default.removeItem(atPath: dbPath + "-wal")
+            try? FileManager.default.removeItem(atPath: dbPath + "-shm")
+        }
+
+        // 1) Reversed timestamps (d2 < d1) within active window: reload must NOT delete Dose 2 from dose_events.
+        let d1 = Date(timeIntervalSince1970: 1_766_900_000)
+        let d2Reversed = d1.addingTimeInterval(-30 * 60)
+        let now = d1.addingTimeInterval(15 * 60)
+        let storage = EventStorage(dbPath: dbPath)
+        let repo = SessionRepository(storage: storage, clock: { now })
+
+        let sessionDate = repo.currentSessionKey
+        let sessionId = UUID().uuidString
+        storage.insertDoseEvent(eventType: "dose1", timestamp: d1, sessionDate: sessionDate, sessionId: sessionId, metadata: nil)
+        storage.insertDoseEvent(eventType: "dose2", timestamp: d2Reversed, sessionDate: sessionDate, sessionId: sessionId, metadata: "{\"is_early\":true}")
+        storage.updateCurrentSession(
+            sessionDate: sessionDate,
+            sessionId: sessionId,
+            dose1Time: d1,
+            dose2Time: d2Reversed,
+            snoozeCount: 0,
+            dose2Skipped: false
+        )
+
+        repo.reload()
+        XCTAssertEqual(storage.fetchDoseEvents(sessionKey: sessionDate).filter { $0.eventType == "dose2" }.count, 1, "Reload must preserve reversed-timestamp Dose 2 evidence in dose_events.")
+        XCTAssertEqual(repo.dose2Time?.timeIntervalSince1970 ?? 0, d2Reversed.timeIntervalSince1970, accuracy: 1.0, "Reload must keep active reversed-timestamp Dose 2 intact until explicitly corrected.")
+
+        // 2) >12h confirmed late interval: reload must preserve the Dose 2 row in dose_events (never call clearDose2).
+        let dbPath2 = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dosetap-p0-02-long-\(UUID().uuidString).sqlite").path
+        defer {
+            try? FileManager.default.removeItem(atPath: dbPath2)
+            try? FileManager.default.removeItem(atPath: dbPath2 + "-wal")
+            try? FileManager.default.removeItem(atPath: dbPath2 + "-shm")
+        }
+        let d2Long = d1.addingTimeInterval(13 * 60 * 60)
+        let storage2 = EventStorage(dbPath: dbPath2)
+        let repo2 = SessionRepository(storage: storage2, clock: { d2Long.addingTimeInterval(600) })
+        let key2 = repo2.currentSessionKey
+        let sid2 = UUID().uuidString
+        storage2.insertDoseEvent(eventType: "dose1", timestamp: d1, sessionDate: key2, sessionId: sid2, metadata: nil)
+        storage2.insertDoseEvent(eventType: "dose2", timestamp: d2Long, sessionDate: key2, sessionId: sid2, metadata: "{\"is_late\":true}")
+        storage2.updateCurrentSession(sessionDate: key2, sessionId: sid2, dose1Time: d1, dose2Time: d2Long, snoozeCount: 0, dose2Skipped: false)
+        repo2.reload()
+        XCTAssertEqual(storage2.fetchDoseEvents(sessionKey: key2).filter { $0.eventType == "dose2" }.count, 1, "Reload must preserve acknowledged >12h Dose 2 evidence in dose_events.")
+    }
+
+    func test_siriDoseStatus_handlesStorageUnavailableAndPartialNonExactFinalizing() {
+        let base = Date(timeIntervalSince1970: 1_766_900_000)
+
+        let unreadableSnap = DoseStatusIntentSnapshot(
+            dose1Time: nil,
+            dose2Time: nil,
+            dose2Skipped: false,
+            snoozeCount: 0,
+            wakeFinalTime: nil,
+            checkInCompleted: false,
+            dose1NonExact: false,
+            dose2NonExact: false,
+            storageUnavailable: true
+        )
+        let unreadableMsg = DoseStatusIntentFormatter.dialog(for: unreadableSnap, now: base)
+        XCTAssertTrue(unreadableMsg.localizedCaseInsensitiveContains("cannot read"), "Storage failure must not report empty session: \(unreadableMsg)")
+        XCTAssertFalse(unreadableMsg.localizedCaseInsensitiveContains("No dose logged"), "Storage failure must not claim no dose logged: \(unreadableMsg)")
+
+        // Non-exact Dose 1 ONLY + wakeFinalTime triggers .finalizing; Siri must NOT claim both doses were logged!
+        let partialFinalizingSnap = DoseStatusIntentSnapshot(
+            dose1Time: base,
+            dose2Time: nil,
+            dose2Skipped: false,
+            snoozeCount: 0,
+            wakeFinalTime: base.addingTimeInterval(420 * 60),
+            checkInCompleted: false,
+            dose1NonExact: true,
+            dose2NonExact: false,
+            storageUnavailable: false
+        )
+        let partialMsg = DoseStatusIntentFormatter.dialog(for: partialFinalizingSnap, now: base.addingTimeInterval(450 * 60))
+        XCTAssertFalse(partialMsg.localizedCaseInsensitiveContains("Both doses"), "Partial Dose 1 only finalizing must NEVER claim both doses logged: \(partialMsg)")
+        XCTAssertTrue(partialMsg.localizedCaseInsensitiveContains("Dose 2 has not been recorded"), "Partial finalizing should disclose missing Dose 2: \(partialMsg)")
+    }
+
+    func test_collectedNightSummary_omitsUnknownDoseTimeFromFoodAndSleepDurations() throws {
+        let dbPath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dosetap-p1-01-\(UUID().uuidString).sqlite").path
+        defer {
+            try? FileManager.default.removeItem(atPath: dbPath)
+            try? FileManager.default.removeItem(atPath: dbPath + "-wal")
+            try? FileManager.default.removeItem(atPath: dbPath + "-shm")
+        }
+
+        let base = Date(timeIntervalSince1970: 1_766_900_000)
+        let storage = EventStorage(dbPath: dbPath)
+        let repo = SessionRepository(storage: storage, clock: { base })
+        let key = "2026-12-26"
+        let sid = UUID().uuidString
+
+        var preAnswers = DoseTap.PreSleepLogAnswers()
+        preAnswers.lastFood = .init(finishedAt: base.addingTimeInterval(-3600), kind: .meal, highFat: false, notes: nil)
+        storage.savePreSleepLog(sessionId: key, answers: preAnswers, completionState: "complete")
+
+        storage.insertDoseEvent(eventType: "dose1", timestamp: base, sessionDate: key, sessionId: sid, metadata: "{\"time_precision\":\"unknown\"}")
+        storage.insertDoseEvent(eventType: "dose2", timestamp: base.addingTimeInterval(165 * 60), sessionDate: key, sessionId: sid, metadata: "{\"time_precision\":\"unknown\"}")
+
+        let summary = try repo.collectedNightSummary(for: key)
+        XCTAssertNil(summary.lastFoodToDose1Minutes, "Unknown Dose 1 time must not generate food-to-dose1 duration.")
+        XCTAssertNil(summary.lastFoodToDose2Minutes, "Unknown Dose 2 time must not generate food-to-dose2 duration.")
+    }
 }

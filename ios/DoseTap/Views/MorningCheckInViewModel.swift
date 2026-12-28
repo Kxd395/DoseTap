@@ -32,6 +32,9 @@ class MorningCheckInViewModel: ObservableObject {
 
     /// Core morning question IDs explicitly touched or confirmed by the user (DOSETAP-127).
     @Published private(set) var explicitlyAnsweredFields: Set<String> = []
+    /// False for legacy morning check-ins loaded without explicit-field metadata so re-saving
+    /// them preserves unknown provenance rather than fabricating explicit confirmation (P1-04).
+    private var tracksExplicitAnswerProvenance: Bool = true
 
     @Published var sleepQuality: Double = 3 {
         didSet { recordExplicitAnswer("sleep.quality") }
@@ -257,8 +260,10 @@ class MorningCheckInViewModel: ObservableObject {
         hydrateTimingContextState(from: originalTimingContext)
         if let savedExplicit = originalTimingContext["explicitlyAnsweredFields"] as? [String] {
             self.explicitlyAnsweredFields = Set(savedExplicit)
+            self.tracksExplicitAnswerProvenance = true
         } else {
-            self.explicitlyAnsweredFields = Set(Self.trackedDefaultedQuestionIDs)
+            self.explicitlyAnsweredFields = []
+            self.tracksExplicitAnswerProvenance = false
         }
         if existing.usedSleepTherapy {
             self.showSleepTherapySection = true
@@ -571,7 +576,11 @@ class MorningCheckInViewModel: ObservableObject {
         let submittedReasonNotes = isHistory ? normalizedDose2ReasonNotes : selectedDose2ReasonNotes
         var timingContextJson: String? = nil
         var dict = originalTimingContext
-        dict["explicitlyAnsweredFields"] = Array(explicitlyAnsweredFields).sorted()
+        if tracksExplicitAnswerProvenance {
+            dict["explicitlyAnsweredFields"] = Array(explicitlyAnsweredFields).sorted()
+        } else {
+            dict.removeValue(forKey: "explicitlyAnsweredFields")
+        }
         let hasExtraTimingContext = nightType != .unsure
             || firstNightOffAfterWorkBlock
             || wakeType != .unsure
@@ -655,7 +664,7 @@ class MorningCheckInViewModel: ObservableObject {
                 ].forEach { dict.removeValue(forKey: $0) }
             }
         }
-        if let data = try? JSONSerialization.data(withJSONObject: dict) {
+        if !dict.isEmpty, let data = try? JSONSerialization.data(withJSONObject: dict) {
             timingContextJson = String(data: data, encoding: .utf8)
         }
 

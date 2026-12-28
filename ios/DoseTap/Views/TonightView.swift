@@ -570,7 +570,13 @@ struct LegacyTonightView: View {
             NightDosesEditorSheet(
                 sessionDate: sessionRepo.activeSessionDate ?? sessionRepo.currentSessionKey,
                 surface: "tonight_editor",
-                source: "tonight_user_review"
+                source: "tonight_user_review",
+                onSaved: { message in
+                    let isAttention = message.localizedCaseInsensitiveContains("cannot be scheduled")
+                        || message.localizedCaseInsensitiveContains("could not")
+                        || message.localizedCaseInsensitiveContains("check")
+                    handleOverrideActionResult(isAttention ? .attentionRequired(message: message) : .success(message: message))
+                }
             )
             .nightModePresentation()
         }

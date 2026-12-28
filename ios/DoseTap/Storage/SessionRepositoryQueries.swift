@@ -199,6 +199,16 @@ public extension SessionRepository {
         return dose1Time
     }
 
+    /// True when the active session's Dose 1 record has unknown occurrence time so prospective
+    /// countdowns, window-open guidance, and fallback alarm targets are suppressed (DOSETAP-124).
+    public var isDose1TimeUnknown: Bool {
+        guard dose1Time != nil, activeSessionId != nil else { return false }
+        let first = fetchDoseEventsForActiveSession().filter {
+            CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1
+        }
+        return first.contains { $0.hasUnknownOccurrenceTime }
+    }
+
     /// The confirmed treatment target is distinct from a later snoozed alarm.
     var activeDoseTargetMinutes: Int {
         confirmedDoseTargetMinutes(in: fetchDoseEventsForActiveSession())

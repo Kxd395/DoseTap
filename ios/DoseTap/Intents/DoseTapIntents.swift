@@ -18,6 +18,29 @@ struct DoseStatusIntentSnapshot: Sendable {
     let checkInCompleted: Bool
     let dose1NonExact: Bool
     let dose2NonExact: Bool
+    let storageUnavailable: Bool
+
+    init(
+        dose1Time: Date?,
+        dose2Time: Date?,
+        dose2Skipped: Bool,
+        snoozeCount: Int,
+        wakeFinalTime: Date?,
+        checkInCompleted: Bool,
+        dose1NonExact: Bool,
+        dose2NonExact: Bool,
+        storageUnavailable: Bool = false
+    ) {
+        self.dose1Time = dose1Time
+        self.dose2Time = dose2Time
+        self.dose2Skipped = dose2Skipped
+        self.snoozeCount = snoozeCount
+        self.wakeFinalTime = wakeFinalTime
+        self.checkInCompleted = checkInCompleted
+        self.dose1NonExact = dose1NonExact
+        self.dose2NonExact = dose2NonExact
+        self.storageUnavailable = storageUnavailable
+    }
 }
 
 enum DoseStatusIntentFormatter {
@@ -26,6 +49,10 @@ enum DoseStatusIntentFormatter {
         now: Date,
         config: DoseCore.DoseWindowConfig = DoseCore.DoseWindowConfig()
     ) -> String {
+        if snapshot.storageUnavailable {
+            return "DoseTap cannot read your medication log right now. Open DoseTap to check tonight's status."
+        }
+
         let context = DoseWindowCalculator(config: config, now: { now }).context(
             dose1At: snapshot.dose1Time,
             dose2TakenAt: snapshot.dose2Time,
@@ -75,27 +102,37 @@ enum DoseStatusIntentFormatter {
             if snapshot.dose2Skipped {
                 return "Dose 1 logged and Dose 2 marked skipped. Tonight's session is ready for morning check-in."
             }
+            guard let d1 = snapshot.dose1Time, let d2 = snapshot.dose2Time else {
+                if snapshot.dose1Time != nil {
+                    return snapshot.dose1NonExact
+                        ? "Dose 1 is logged with an unconfirmed time and Dose 2 has not been recorded. Open DoseTap to review tonight's doses."
+                        : "Dose 1 is logged and Dose 2 has not been recorded. Open DoseTap to review tonight's doses."
+                }
+                return "No doses are recorded for tonight. Open DoseTap to review or complete morning check-in."
+            }
             if snapshot.dose1NonExact || snapshot.dose2NonExact {
                 return "Both doses are logged for tonight with an unconfirmed time. Ready for morning check-in."
             }
-            if let d1 = snapshot.dose1Time, let d2 = snapshot.dose2Time {
-                let interval = TimeIntervalMath.minutesBetween(start: d1, end: d2)
-                return "Both doses logged with a \(interval)-minute interval. Ready for morning check-in."
-            }
-            return "Tonight's dosing is ready for morning check-in."
+            let interval = TimeIntervalMath.minutesBetween(start: d1, end: d2)
+            return "Both doses logged with a \(interval)-minute interval. Ready for morning check-in."
 
         case .completed:
             if snapshot.dose2Skipped {
                 return "Dose 1 logged and Dose 2 marked skipped for tonight."
             }
+            guard let d1 = snapshot.dose1Time, let d2 = snapshot.dose2Time else {
+                if snapshot.dose1Time != nil {
+                    return snapshot.dose1NonExact
+                        ? "Dose 1 is logged with an unconfirmed time and Dose 2 has not been recorded. Open DoseTap to review tonight's record."
+                        : "Dose 1 is logged and Dose 2 has not been recorded. Open DoseTap to review tonight's record."
+                }
+                return "Tonight's session is complete."
+            }
             if snapshot.dose1NonExact || snapshot.dose2NonExact {
                 return "Both doses are logged for tonight. Exact interval is unavailable because a dose time was unconfirmed."
             }
-            if let d1 = snapshot.dose1Time, let d2 = snapshot.dose2Time {
-                let interval = TimeIntervalMath.minutesBetween(start: d1, end: d2)
-                return "Both doses logged for tonight. Interval was \(interval) minutes."
-            }
-            return "Tonight's session is complete."
+            let interval = TimeIntervalMath.minutesBetween(start: d1, end: d2)
+            return "Both doses logged for tonight. Interval was \(interval) minutes."
         }
     }
 }
@@ -126,7 +163,8 @@ struct CheckDoseStatusIntent: AppIntent {
             wakeFinalTime: repo.wakeFinalTime,
             checkInCompleted: repo.checkInCompleted,
             dose1NonExact: dose1NonExact,
-            dose2NonExact: dose2NonExact
+            dose2NonExact: dose2NonExact,
+            storageUnavailable: repo.lastStorageReadFailed
         )
         let config = DoseCore.DoseWindowConfig(maxSnoozes: UserSettingsManager.shared.maxSnoozes)
         let message = DoseStatusIntentFormatter.dialog(for: snapshot, now: repo.clock(), config: config)

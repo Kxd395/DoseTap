@@ -40,7 +40,13 @@ public protocol DoseTapSessionStateProviding: AnyObject {
     var dose2Skipped: Bool { get }
     var wakeFinalTime: Date? { get }
     var checkInCompleted: Bool { get }
+    var isDose1TimeUnknown: Bool { get }
     var sessionDidChange: PassthroughSubject<Void, Never> { get }
+}
+
+@available(iOS 13.0, macOS 10.15, watchOS 6.0, tvOS 13.0, *)
+public extension DoseTapSessionStateProviding {
+    var isDose1TimeUnknown: Bool { false }
 }
 
 // MARK: - Core Bridge Class
@@ -78,6 +84,11 @@ public class DoseTapCore: ObservableObject {
     /// Dose 1 time - computed from repository
     public var dose1Time: Date? {
         sessionRepository?.dose1Time
+    }
+
+    /// True when Dose 1 was logged without an exact/estimated time and only holds a synthetic ordering anchor (DOSETAP-124 / P0-01).
+    public var isDose1TimeUnknown: Bool {
+        sessionRepository?.isDose1TimeUnknown ?? false
     }
     
     /// Dose 2 time - computed from repository

@@ -634,8 +634,14 @@ final class DoseActionCoordinator: ObservableObject {
         let sig = DoseSignpost.begin(.takeDose2, "override=\(override),surface=\(surface.rawValue)")
         defer { DoseSignpost.end(.takeDose2, sig) }
 
-        guard sessionRepo != nil else {
+        guard let activeRepo = sessionRepo else {
             return .blocked(reason: "Session store unavailable")
+        }
+
+        // P0-01: An unknown-time Dose 1 carries only a synthetic ordering anchor and must never
+        // drive prospective window eligibility or one-tap in-window Dose 2 registration.
+        if activeRepo.isDose1TimeUnknown && activeRepo.dose2Time == nil && !activeRepo.dose2Skipped {
+            return .blocked(reason: "Dose 1 was logged without a confirmed time. Use Edit tonight's doses to review Dose 1 or record Dose 2.")
         }
 
         let decisionTime = dateProvider.now()

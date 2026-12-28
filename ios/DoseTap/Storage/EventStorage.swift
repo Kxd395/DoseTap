@@ -93,6 +93,31 @@ public class EventStorage {
         public let snoozeCount: Int
         public let dose2Skipped: Bool
         public let terminalState: String?
+        public let readFailed: Bool
+
+        public init(
+            sessionId: String?,
+            sessionDate: String?,
+            sessionStart: Date?,
+            sessionEnd: Date?,
+            dose1Time: Date?,
+            dose2Time: Date?,
+            snoozeCount: Int,
+            dose2Skipped: Bool,
+            terminalState: String?,
+            readFailed: Bool = false
+        ) {
+            self.sessionId = sessionId
+            self.sessionDate = sessionDate
+            self.sessionStart = sessionStart
+            self.sessionEnd = sessionEnd
+            self.dose1Time = dose1Time
+            self.dose2Time = dose2Time
+            self.snoozeCount = snoozeCount
+            self.dose2Skipped = dose2Skipped
+            self.terminalState = terminalState
+            self.readFailed = readFailed
+        }
     }
     
     public static let constantsVersion = "1.0.0"

@@ -308,8 +308,21 @@ struct CompactDoseButton: View {
         }
     }
 
+    private var hasUnconfirmedDose1Only: Bool {
+        core.isDose1TimeUnknown && core.dose2Time == nil && !core.isSkipped
+    }
+
     private var copy: DoseControlCopy.Primary {
-        DoseControlCopy.primary(
+        if hasUnconfirmedDose1Only {
+            return DoseControlCopy.Primary(
+                title: "Dose 1 Time Unconfirmed",
+                subtitle: "Use Edit tonight's doses to review or log Dose 2",
+                accessibilityLabel: "Dose 1 Time Unconfirmed. Use Edit tonight's doses to review or log Dose 2",
+                accessibilityValue: "Timing unconfirmed",
+                accessibilityHint: "Opens guidance to review or edit tonight's doses"
+            )
+        }
+        return DoseControlCopy.primary(
             status: core.currentStatus,
             isSkipped: core.isSkipped,
             hasDose2: core.dose2Time != nil
@@ -317,6 +330,7 @@ struct CompactDoseButton: View {
     }
 
     private var primaryButtonTextColor: Color {
+        if hasUnconfirmedDose1Only { return .primary }
         switch core.currentStatus {
         case .active, .nearClose, .finalizing:
             return .black
@@ -330,6 +344,7 @@ struct CompactDoseButton: View {
 
     private var primaryButtonColor: Color {
         let theme = themeManager.currentTheme
+        if hasUnconfirmedDose1Only { return Color(.systemGray4) }
         switch core.currentStatus {
         case .noDose1: return theme == .night ? theme.buttonBackground : .blue
         case .beforeWindow: return Color(.systemGray4)
@@ -344,7 +359,8 @@ struct CompactDoseButton: View {
     /// Minutes until the Dose 2 window opens, when <= 5 min remain and we're in pre-window.
     /// Returns nil outside the 5-min prepare zone so the banner hides.
     private var prepareNudgeMinutes: Int? {
-        guard core.currentStatus == .beforeWindow,
+        guard !hasUnconfirmedDose1Only,
+              core.currentStatus == .beforeWindow,
               let dose1Time = core.dose1Time else { return nil }
         let windowOpensAt = dose1Time.addingTimeInterval(windowOpenMinutes * 60)
         let remaining = windowOpensAt.timeIntervalSince(coordinator.dateProvider.now())
@@ -353,6 +369,7 @@ struct CompactDoseButton: View {
     }
 
     private var snoozeEnabled: Bool {
+        guard !hasUnconfirmedDose1Only else { return false }
         if case .snoozeEnabled = core.windowContext.snooze { return true }
         return false
     }

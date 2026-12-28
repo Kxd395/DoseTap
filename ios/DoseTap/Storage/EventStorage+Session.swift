@@ -336,7 +336,8 @@ extension EventStorage {
         """
         
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+        guard databaseInitializationFailure == nil, db != nil,
+              sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
             return CurrentSessionState(
                 sessionId: nil,
                 sessionDate: nil,
@@ -346,12 +347,14 @@ extension EventStorage {
                 dose2Time: nil,
                 snoozeCount: 0,
                 dose2Skipped: false,
-                terminalState: nil
+                terminalState: nil,
+                readFailed: true
             )
         }
         defer { sqlite3_finalize(stmt) }
         
-        if sqlite3_step(stmt) == SQLITE_ROW {
+        let stepRC = sqlite3_step(stmt)
+        if stepRC == SQLITE_ROW {
             let sessionId = sqlite3_column_text(stmt, 0).map { String(cString: $0) }
             let sessionDate = sqlite3_column_text(stmt, 1).map { String(cString: $0) }
             let sessionStart = sqlite3_column_text(stmt, 2).flatMap { isoFormatter.date(from: String(cString: $0)) }
@@ -373,7 +376,8 @@ extension EventStorage {
                 dose2Time: dose2Time,
                 snoozeCount: snoozeCount,
                 dose2Skipped: dose2Skipped,
-                terminalState: terminalState
+                terminalState: terminalState,
+                readFailed: false
             )
         }
         
@@ -386,7 +390,8 @@ extension EventStorage {
             dose2Time: nil,
             snoozeCount: 0,
             dose2Skipped: false,
-            terminalState: nil
+            terminalState: nil,
+            readFailed: stepRC != SQLITE_DONE
         )
     }
 
