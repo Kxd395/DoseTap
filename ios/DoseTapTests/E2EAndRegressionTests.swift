@@ -9,6 +9,7 @@
 import XCTest
 @testable import DoseTap
 import DoseCore
+import SQLite3
 @preconcurrency import UserNotifications
 
 @MainActor
@@ -685,5 +686,225 @@ final class AlarmAndSetupRegressionTests: XCTestCase {
         XCTAssertFalse(result.success, "Flic snooze should fail when no alarm is scheduled.")
         XCTAssertEqual(repo.snoozeCount, 0, "Failed Flic snooze must not consume session snooze count.")
         XCTAssertEqual(alarm.snoozeCount, 0, "Failed Flic snooze must not consume alarm snooze count.")
+    }
+}
+
+// MARK: - Wave 1 P0 Safety & Data-Integrity Regression Tests (DOSETAP-105, 91, 124, 125)
+
+@MainActor
+final class Wave1P0RegressionTests: XCTestCase {
+
+    // MARK: DOSETAP-105 — Siri CheckDoseStatusIntent expired/skipped/unknown-time parity
+
+    func test_siriDoseStatus_reportsClosedAfter240Minutes_neverOpen() {
+        let base = Date(timeIntervalSince1970: 1_766_900_000)
+        let expired241 = base.addingTimeInterval(241 * 60)
+        let expired300 = base.addingTimeInterval(300 * 60)
+
+        let snap = DoseStatusIntentSnapshot(
+            dose1Time: base,
+            dose2Time: nil,
+            dose2Skipped: false,
+            snoozeCount: 0,
+            wakeFinalTime: nil,
+            checkInCompleted: false,
+            dose1NonExact: false,
+            dose2NonExact: false
+        )
+
+        let msg241 = DoseStatusIntentFormatter.dialog(for: snap, now: expired241)
+        XCTAssertTrue(msg241.localizedCaseInsensitiveContains("closed"), "At 241m Siri must report closed, got: \(msg241)")
+        XCTAssertFalse(msg241.localizedCaseInsensitiveContains("open with"), "At 241m Siri must never say window is open, got: \(msg241)")
+
+        let msg300 = DoseStatusIntentFormatter.dialog(for: snap, now: expired300)
+        XCTAssertTrue(msg300.localizedCaseInsensitiveContains("closed"), "At 300m Siri must report closed, got: \(msg300)")
+        XCTAssertTrue(msg300.contains("300"), "At 300m Siri should reflect elapsed minutes, got: \(msg300)")
+    }
+
+    func test_siriDoseStatus_respectsSkippedAndUnknownTimeStates() {
+        let base = Date(timeIntervalSince1970: 1_766_900_000)
+
+        let skippedSnap = DoseStatusIntentSnapshot(
+            dose1Time: base,
+            dose2Time: nil,
+            dose2Skipped: true,
+            snoozeCount: 0,
+            wakeFinalTime: nil,
+            checkInCompleted: false,
+            dose1NonExact: false,
+            dose2NonExact: false
+        )
+        let skippedMsg = DoseStatusIntentFormatter.dialog(for: skippedSnap, now: base.addingTimeInterval(180 * 60))
+        XCTAssertTrue(skippedMsg.localizedCaseInsensitiveContains("skipped"), "Skipped Dose 2 must never report open window: \(skippedMsg)")
+
+        let unknownBothSnap = DoseStatusIntentSnapshot(
+            dose1Time: base,
+            dose2Time: base.addingTimeInterval(165 * 60),
+            dose2Skipped: false,
+            snoozeCount: 0,
+            wakeFinalTime: base.addingTimeInterval(420 * 60),
+            checkInCompleted: true,
+            dose1NonExact: false,
+            dose2NonExact: true
+        )
+        let unknownMsg = DoseStatusIntentFormatter.dialog(for: unknownBothSnap, now: base.addingTimeInterval(480 * 60))
+        XCTAssertFalse(unknownMsg.contains("165"), "Unknown-time Dose 2 must not announce a synthetic 165m interval: \(unknownMsg)")
+        XCTAssertTrue(unknownMsg.localizedCaseInsensitiveContains("unconfirmed"), "Unknown-time Dose 2 should disclose unconfirmed time: \(unknownMsg)")
+    }
+
+    // MARK: DOSETAP-91 — SetupWizard target & maxSnoozes match live command policy
+
+    func test_setupWizard_rejectsOffGridTargetsAndExcessSnoozes_acceptsAllValidOptions() {
+        let service = SetupWizardService()
+        service.currentStep = 3 // Dose Timing step
+
+        // Off-grid slider value (170m) must fail validation
+        service.userConfig.doseWindow.defaultTargetMinutes = 170
+        service.userConfig.doseWindow.maxSnoozes = 3
+        service.validateCurrentStep()
+        XCTAssertFalse(service.canProceed, "Off-grid target 170m must be rejected during setup.")
+
+        // Excess maxSnoozes (5) must fail validation
+        service.userConfig.doseWindow.defaultTargetMinutes = 165
+        service.userConfig.doseWindow.maxSnoozes = 5
+        service.validateCurrentStep()
+        XCTAssertFalse(service.canProceed, "maxSnoozes=5 must be rejected during setup.")
+
+        // Every canonical target option with maxSnoozes in 1...3 must pass
+        for target in UserSettingsManager.shared.validTargetOptions {
+            for maxSnooze in 1...3 {
+                service.userConfig.doseWindow.defaultTargetMinutes = target
+                service.userConfig.doseWindow.maxSnoozes = maxSnooze
+                service.validateCurrentStep()
+                XCTAssertTrue(service.canProceed, "Valid target \(target)m with maxSnoozes \(maxSnooze) must pass setup validation.")
+            }
+        }
+    }
+
+    // MARK: DOSETAP-124 — Unknown medication times excluded from exact intervals & supply timestamps
+
+    func test_supplyNightDoseRecords_omitsOccurredAtForUnknownTime_whileKeepingTakenFlag() throws {
+        let dbPath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dosetap-p0-124-\(UUID().uuidString).sqlite").path
+        defer { try? FileManager.default.removeItem(atPath: dbPath) }
+
+        let storage = EventStorage(dbPath: dbPath)
+        let sessionId = UUID().uuidString
+        let sessionDate = "2026-12-20"
+        let d1 = Date(timeIntervalSince1970: 1_766_270_000)
+        let d2Synthetic = d1.addingTimeInterval(165 * 60)
+
+        storage.insertDoseEvent(
+            eventType: "dose1",
+            timestamp: d1,
+            sessionDate: sessionDate,
+            sessionId: sessionId,
+            metadata: "{\"amount_mg\":4500}"
+        )
+        storage.insertDoseEvent(
+            eventType: "dose2",
+            timestamp: d2Synthetic,
+            sessionDate: sessionDate,
+            sessionId: sessionId,
+            metadata: "{\"amount_mg\":4500,\"time_precision\":\"unknown\"}"
+        )
+
+        let records = try storage.supplyNightDoseRecords()
+        let night = try XCTUnwrap(records.first { $0.sessionDay == sessionDate })
+        XCTAssertTrue(night.dose1Taken)
+        XCTAssertNotNil(night.dose1OccurredAt, "Exact Dose 1 should retain its occurrence timestamp.")
+        XCTAssertTrue(night.dose2Taken, "Unknown-time Dose 2 must still count as taken for supply.")
+        XCTAssertNil(night.dose2OccurredAt, "Unknown-time Dose 2 must NOT leak synthetic ordering timestamp into supplyOccurredAt.")
+    }
+
+    // MARK: DOSETAP-125 — Lossless legacy SQLite dedupe, checkin_submissions migration, and clearAllSleepEvents check
+
+    func test_legacyDeduplication_preservesDistinctSubsecondAndMetadataRows_andMigratesCheckinSubmissions() throws {
+        let dbPath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dosetap-p0-125-\(UUID().uuidString).sqlite").path
+        defer {
+            try? FileManager.default.removeItem(atPath: dbPath)
+            try? FileManager.default.removeItem(atPath: dbPath + "-wal")
+            try? FileManager.default.removeItem(atPath: dbPath + "-shm")
+        }
+
+        // Seed a legacy pre-migration SQLite DB reproducing Astra P0-3 (.121Z vs .129Z + distinct notes/metadata)
+        var rawDB: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbPath, &rawDB), SQLITE_OK)
+        let seedSQL = """
+        CREATE TABLE dose_events (
+            id TEXT PRIMARY KEY,
+            event_type TEXT NOT NULL,
+            timestamp TEXT NOT NULL,
+            session_date TEXT NOT NULL,
+            session_id TEXT,
+            metadata TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE sleep_events (
+            id TEXT PRIMARY KEY,
+            event_type TEXT NOT NULL,
+            timestamp TEXT NOT NULL,
+            session_date TEXT NOT NULL,
+            session_id TEXT,
+            color_hex TEXT,
+            notes TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE checkin_submissions (
+            id TEXT PRIMARY KEY,
+            source_record_id TEXT NOT NULL,
+            session_id TEXT,
+            session_date TEXT NOT NULL,
+            checkin_type TEXT NOT NULL,
+            questionnaire_version TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            submitted_at_utc TEXT NOT NULL,
+            local_offset_minutes INTEGER NOT NULL,
+            responses_json TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(source_record_id, checkin_type)
+        );
+        INSERT INTO dose_events (id, event_type, timestamp, session_date, session_id, metadata) VALUES
+            ('d-1', 'dose1', '2026-09-01T03:00:00.121Z', '2026-09-01', '2026-09-01', '{"amount_mg":3000}'),
+            ('d-2', 'dose1', '2026-09-01T03:00:00.129Z', '2026-09-01', '2026-09-01', '{"amount_mg":4500}'),
+            ('d-3', 'dose1', '2026-09-01T03:00:00.121Z', '2026-09-01', '2026-09-01', '{"amount_mg":3000}');
+        INSERT INTO sleep_events (id, event_type, timestamp, session_date, session_id, color_hex, notes) VALUES
+            ('s-1', 'bathroom', '2026-09-01T04:00:00.121Z', '2026-09-01', '2026-09-01', '#0000FF', 'first note'),
+            ('s-2', 'bathroom', '2026-09-01T04:00:00.129Z', '2026-09-01', '2026-09-01', '#0000FF', 'second note'),
+            ('s-3', 'bathroom', '2026-09-01T04:00:00.121Z', '2026-09-01', '2026-09-01', '#0000FF', 'first note');
+        INSERT INTO checkin_submissions (id, source_record_id, session_id, session_date, checkin_type, questionnaire_version, user_id, submitted_at_utc, local_offset_minutes, responses_json) VALUES
+            ('c-1', 'm-1', '2026-09-01', '2026-09-01', 'morning', 'v1', 'u1', '2026-09-01T12:00:00Z', -240, '{}');
+        """
+        XCTAssertEqual(sqlite3_exec(rawDB, seedSQL, nil, nil, nil), SQLITE_OK)
+        sqlite3_close(rawDB)
+
+        // Opening EventStorage triggers migrations (UUID backfill + lossless deduplication)
+        let storage = EventStorage(dbPath: dbPath)
+        XCTAssertNil(storage.databaseInitializationFailure, "Legacy DB migration must initialize cleanly without errors.")
+        let doseEvents = storage.fetchDoseEvents(sessionKey: "2026-09-01")
+        let sleepEvents = storage.fetchSleepEvents(forSession: "2026-09-01")
+
+        XCTAssertEqual(doseEvents.count, 2, "Distinct .121Z and .129Z dose events with different metadata must BOTH survive; only exact duplicate d-3 should be removed.")
+        XCTAssertEqual(sleepEvents.count, 2, "Distinct .121Z and .129Z sleep events with different notes must BOTH survive; only exact duplicate s-3 should be removed.")
+
+        // Verify checkin_submissions.session_id was migrated from legacy '2026-09-01' to UUID
+        var verifyDB: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbPath, &verifyDB), SQLITE_OK)
+        defer { sqlite3_close(verifyDB) }
+        var stmt: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(verifyDB, "SELECT session_id FROM checkin_submissions WHERE id = 'c-1'", -1, &stmt, nil), SQLITE_OK)
+        defer { sqlite3_finalize(stmt) }
+        XCTAssertEqual(sqlite3_step(stmt), SQLITE_ROW)
+        let migratedSessionId = String(cString: sqlite3_column_text(stmt, 0))
+        XCTAssertNotEqual(migratedSessionId, "2026-09-01", "checkin_submissions.session_id must migrate from legacy date string to deterministic UUID.")
+        XCTAssertNotNil(UUID(uuidString: migratedSessionId), "Migrated checkin_submissions.session_id must be a valid UUID.")
+
+        // Verify clearAllSleepEvents reports true on success and false when DB is unavailable
+        XCTAssertTrue(storage.clearAllSleepEvents())
+        XCTAssertEqual(storage.fetchSleepEvents(forSession: "2026-09-01").count, 0)
+
+        let brokenStorage = EventStorage(dbPath: "/nonexistent-readonly-dir-\(UUID().uuidString)/db.sqlite")
+        XCTAssertFalse(brokenStorage.clearAllSleepEvents(), "clearAllSleepEvents must return false when SQLite database is unavailable.")
     }
 }

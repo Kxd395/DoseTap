@@ -203,7 +203,7 @@ struct DataManagementView: View {
     }
     
     private func clearAllEvents() {
-        sessionRepo.clearAllSleepEvents()
+        if !sessionRepo.clearAllSleepEvents() { showHistoryChangeFailure = true }
         loadSessions()
     }
     

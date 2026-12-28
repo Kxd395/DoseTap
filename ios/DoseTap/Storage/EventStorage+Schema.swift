@@ -575,6 +575,7 @@ extension EventStorage {
                 try updateSessionId(in: "sleep_sessions", oldId: legacyId, newId: newId)
                 try updateSessionId(in: "current_session", oldId: legacyId, newId: newId)
                 try updateSessionId(in: "morning_checkins", oldId: legacyId, newId: newId)
+                try updateSessionId(in: "checkin_submissions", oldId: legacyId, newId: newId)
                 try updateSessionId(in: "pre_sleep_logs", oldId: legacyId, newId: newId)
                 try updateSessionId(in: "medication_events", oldId: legacyId, newId: newId)
                 try updateSessionId(in: "symptom_events", oldId: legacyId, newId: newId)
@@ -591,6 +592,7 @@ extension EventStorage {
         UNION SELECT DISTINCT session_id FROM sleep_sessions WHERE session_id IS NOT NULL
         UNION SELECT DISTINCT session_id FROM current_session WHERE session_id IS NOT NULL
         UNION SELECT DISTINCT session_id FROM morning_checkins WHERE session_id IS NOT NULL
+        UNION SELECT DISTINCT session_id FROM checkin_submissions WHERE session_id IS NOT NULL
         UNION SELECT DISTINCT session_id FROM pre_sleep_logs WHERE session_id IS NOT NULL
         UNION SELECT DISTINCT session_id FROM medication_events WHERE session_id IS NOT NULL
         UNION SELECT DISTINCT session_id FROM symptom_events WHERE session_id IS NOT NULL
@@ -643,17 +645,25 @@ extension EventStorage {
         guard sqlite3_step(stmt) == SQLITE_DONE else { throw schemaFailure() }
     }
 
-    // MARK: - Deduplication
+    // MARK: - Deduplication (DOSETAP-125: Lossless exact-content deduplication only)
 
     private func deduplicateLegacyEntriesIfNeeded() throws {
         try runSchemaMigration(id: "event_deduplication_v1") {
+            // Only remove strictly identical duplicate rows matching every semantic column
+            // (full timestamp, session_date, metadata/notes/color_hex). Never collapse distinct
+            // records that merely share a truncated timestamp prefix.
             let statements = [
                 """
                 DELETE FROM dose_events
                 WHERE rowid NOT IN (
                     SELECT MIN(rowid)
                     FROM dose_events
-                    GROUP BY event_type, session_id, SUBSTR(timestamp, 1, 22)
+                    GROUP BY
+                        event_type,
+                        COALESCE(session_id, ''),
+                        session_date,
+                        timestamp,
+                        COALESCE(metadata, '')
                 )
                 """,
                 """
@@ -661,7 +671,13 @@ extension EventStorage {
                 WHERE rowid NOT IN (
                     SELECT MIN(rowid)
                     FROM sleep_events
-                    GROUP BY event_type, session_id, SUBSTR(timestamp, 1, 22)
+                    GROUP BY
+                        event_type,
+                        COALESCE(session_id, ''),
+                        session_date,
+                        timestamp,
+                        COALESCE(color_hex, ''),
+                        COALESCE(notes, '')
                 )
                 """
             ]
@@ -670,7 +686,7 @@ extension EventStorage {
                 try executeSchemaMigration(sql)
             }
 
-            storageLog.info("EventStorage: Deduplicated legacy dose/sleep events")
+            storageLog.info("EventStorage: Deduplicated exact duplicate legacy dose/sleep events")
         }
     }
 

@@ -19,7 +19,7 @@ struct SupplyUsageSummary: Equatable {
 }
 
 private typealias SupplyDoseRow = (id: String, rawType: String, type: CanonicalDoseEventType?, time: Date, day: String,
-                                   session: String?, conflictingIdentity: Bool, amountMg: Int?)
+                                   session: String?, conflictingIdentity: Bool, amountMg: Int?, nonExactTime: Bool)
 
 extension EventStorage {
     /// Both supply projections use the same checked logical-date groups, including
@@ -64,11 +64,11 @@ extension EventStorage {
                 switch row.type {
                 case .dose1:
                     rec.dose1Taken = true
-                    rec.dose1OccurredAt = row.time
+                    rec.dose1OccurredAt = row.nonExactTime ? nil : row.time
                     if let mg = row.amountMg { rec.dose1AmountMg = mg }
                 case .dose2:
                     rec.dose2Taken = true
-                    rec.dose2OccurredAt = row.time
+                    rec.dose2OccurredAt = row.nonExactTime ? nil : row.time
                     if let mg = row.amountMg { rec.dose2AmountMg = mg }
                 case .dose1Skipped:
                     rec.dose1Skipped = true
@@ -126,15 +126,20 @@ extension EventStorage {
             else { let raw = try text(4, allowEmpty: true); session = raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : raw }
             guard sqlite3_column_type(stmt, 5) == SQLITE_INTEGER, sqlite3_column_type(stmt, 6) == SQLITE_INTEGER else { throw SupplyStorageError.invalid }
             var parsedMg: Int? = nil
+            var nonExactTime = false
             if sqlite3_column_type(stmt, 7) == SQLITE_TEXT, let rawMeta = try? text(7, allowEmpty: true),
                let data = rawMeta.data(using: .utf8),
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 if let mg = obj["amount_mg"] as? Int, mg > 0 { parsedMg = mg }
                 else if let mg = obj["dose_mg"] as? Int, mg > 0 { parsedMg = mg }
+                if let precision = obj["time_precision"] as? String,
+                   precision == "unknown" || precision == "approximate" {
+                    nonExactTime = true
+                }
             }
             return (id: id, rawType: type, type: CanonicalDoseEventType(canonicalizing: type), time: time, day: day, session: session,
                     conflictingIdentity: sqlite3_column_int64(stmt, 5) != 1 || sqlite3_column_int64(stmt, 6) != 1,
-                    amountMg: parsedMg)
+                    amountMg: parsedMg, nonExactTime: nonExactTime)
         }
         return Array(Dictionary(grouping: rows, by: \.day).values)
     }

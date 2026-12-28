@@ -57,10 +57,18 @@ extension DashboardAnalyticsModel {
                 state: .notApplicable, unit: "record", source: "Reported administration occurrences", version: DashboardDosePattern.version,
                 detail: detail, ids: pattern.evidenceIDs, review: night.identityNeedsReview || pattern.pattern == .needsReview, detailOnly: true)
             for event in night.doseEvents {
-                add("administration:" + event.id, at: event.timestamp, metric: "Reported dose event detail", value: nil,
+                let precisionNote: String
+                if event.hasUnknownOccurrenceTime {
+                    precisionNote = "Time precision: unknown (stored timestamp is an ordering anchor, not a measured administration time). "
+                } else if event.hasApproximateOccurrence {
+                    precisionNote = "Time precision: approximate (patient-estimated time). "
+                } else {
+                    precisionNote = ""
+                }
+                add("administration:" + event.id, at: event.hasUnknownOccurrenceTime ? at : event.timestamp, metric: "Reported dose event detail", value: nil,
                     state: .notApplicable, unit: "record", source: "Patient administration event ledger", version: "dose-event.v1",
-                    detail: "Type: \(event.eventType); session: \(event.sessionId ?? "unresolved"); treatment date: \(event.sessionDate). Actual amounts remain unknown unless explicitly recorded in the source metadata.\n" + (event.metadata ?? "No administration metadata recorded."),
-                    ids: [event.id], review: night.identityNeedsReview, detailOnly: true)
+                    detail: "\(precisionNote)Type: \(event.eventType); session: \(event.sessionId ?? "unresolved"); treatment date: \(event.sessionDate). Actual amounts remain unknown unless explicitly recorded in the source metadata.\n" + (event.metadata ?? "No administration metadata recorded."),
+                    ids: [event.id], review: night.identityNeedsReview || event.hasNonExactOccurrenceTime, detailOnly: true)
             }
             let replay = replaySnapshot(for: night)
             for preset in DashboardIntervalPreset.allCases where preset != .dose1ToDose2 {

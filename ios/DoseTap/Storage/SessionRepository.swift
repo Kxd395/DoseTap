@@ -1433,11 +1433,11 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
     }
     
     /// Clear all sleep events (preserves dose logs)
-    public func clearAllSleepEvents() {
-        storage.clearAllSleepEvents()
-        sessionDidChange.send()
+    @discardableResult
+    public func clearAllSleepEvents() -> Bool {
+        guard storage.clearAllSleepEvents() else { return false }
+        sessionDidChange.send(); return true
     }
-    
     /// Clear old data older than specified days
     @discardableResult
     public func clearOldData(olderThanDays days: Int) -> Bool {

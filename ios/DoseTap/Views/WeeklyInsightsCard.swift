@@ -66,12 +66,12 @@ struct WeeklyInsightsCard: View {
         return Double(completedCount) / Double(trackedCount)
     }
 
-    /// Average interval in minutes (Dose 1 → Dose 2) across completed sessions.
+    /// Average interval in minutes (Dose 1 → Dose 2) across sessions with exact dose times only (DOSETAP-124).
     private var averageInterval: Int? {
         let intervals = pastSessions.compactMap { session -> Double? in
-            guard let first = session.dose1Time, let second = session.dose2Time else { return nil }
-            let seconds = second.timeIntervalSince(first)
-            return seconds.isFinite && seconds >= 0 ? seconds / 60 : nil
+            guard !session.dose1UnknownTime, !session.dose2UnknownTime,
+                  let minutes = session.intervalMinutes, minutes >= 0 else { return nil }
+            return Double(minutes)
         }
         guard !intervals.isEmpty else { return nil }
         return Int((intervals.reduce(0, +) / Double(intervals.count)).rounded())

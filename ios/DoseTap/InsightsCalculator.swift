@@ -175,21 +175,27 @@ public class InsightsCalculator: ObservableObject {
             let resolvedDose2 = session.dose2Time ?? doseLog?.dose2Time ?? derivedDose.dose2Time
             let resolvedDose2Skipped = session.dose2Skipped || doseLog?.dose2Skipped == true || derivedDose.dose2Skipped
             let resolvedSnoozeCount = max(session.snoozeCount, doseLog?.snoozeCount ?? 0)
+            let hasNonExactTiming = session.dose1UnknownTime || session.dose2UnknownTime || doseEvents.contains { event in
+                let canonical = CanonicalDoseEventType(canonicalizing: event.eventType)
+                return (canonical == .dose1 || canonical == .dose2) && event.hasNonExactOccurrenceTime
+            }
             
-            // Calculate interval if both doses taken
+            // Calculate interval if both doses taken; exclude unknown/approximate times from exact interval metrics (DOSETAP-124)
             if let d1 = resolvedDose1, let d2 = resolvedDose2 {
-                let minutes = TimeIntervalMath.minutesBetween(start: d1, end: d2)
-                intervalMinutes = minutes
-                totalInterval += Double(minutes)
-                intervalsCount += 1
-                
-                // On-time if within 150-240 minute window
-                isOnTime = MedicationTiming.classify(dose1: d1, dose2: d2) == .inWindow
-                if isOnTime {
-                    onTimeSessions += 1
-                }
-                
                 completedCount += 1
+
+                if !hasNonExactTiming {
+                    let minutes = TimeIntervalMath.minutesBetween(start: d1, end: d2)
+                    intervalMinutes = minutes
+                    totalInterval += Double(minutes)
+                    intervalsCount += 1
+
+                    // On-time if within 150-240 minute window
+                    isOnTime = MedicationTiming.classify(dose1: d1, dose2: d2) == .inWindow
+                    if isOnTime {
+                        onTimeSessions += 1
+                    }
+                }
                 
                 if let diary = try? repository.nightOutcomeSnapshot(sessionDate: session.sessionDate),
                    diary.history.events.contains(where: { $0.eventType == "dose2" }) {
