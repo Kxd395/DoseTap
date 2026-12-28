@@ -388,4 +388,49 @@ final class DiagnosticLoggerTests: XCTestCase {
 
         try? FileManager.default.removeItem(at: eventsPath.deletingLastPathComponent())
     }
+
+    func test_pruneOldSessions_usesActualTimestampsForUUIDSessionsNotLexicographicalPrefix() async throws {
+        let logger = DiagnosticLogger.shared
+        await logger.updateSettings(isEnabled: true, tier2Enabled: true, tier3Enabled: false)
+
+        // Fresh UUID starting with "0" (lexicographically smaller than "2026-...") MUST NOT be pruned!
+        let freshZeroPrefixedUUID = "00000000-1111-4222-8333-\(String(UUID().uuidString.suffix(12)))"
+        // Expired UUID starting with "F" (lexicographically greater than "2026-...") MUST be pruned!
+        let expiredFPrefixedUUID = "FFFFFFFF-1111-4222-8333-\(String(UUID().uuidString.suffix(12)))"
+
+        let now = Date()
+        let twentyDaysAgo = Calendar.current.date(byAdding: .day, value: -20, to: now)!
+
+        await logger.logSessionStarted(sessionId: freshZeroPrefixedUUID)
+        await logger.logSessionStarted(sessionId: expiredFPrefixedUUID)
+
+        let freshDir = await logger.eventsFilePath(for: freshZeroPrefixedUUID).deletingLastPathComponent()
+        let expiredDir = await logger.eventsFilePath(for: expiredFPrefixedUUID).deletingLastPathComponent()
+        defer {
+            try? FileManager.default.removeItem(at: freshDir)
+            try? FileManager.default.removeItem(at: expiredDir)
+        }
+
+        // Backdate expired UUID's meta.json createdAt to 20 days ago (> 14-day retention)
+        let expiredMeta = SessionMetadata(
+            sessionId: expiredFPrefixedUUID,
+            createdAt: twentyDaysAgo,
+            appVersion: "0.5.0",
+            buildNumber: "118",
+            buildType: "debug",
+            deviceModel: "test",
+            osVersion: "18.0",
+            timezone: "UTC",
+            timezoneOffsetMinutes: 0,
+            constantsHash: nil
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(expiredMeta).write(to: expiredDir.appendingPathComponent("meta.json"))
+
+        let pruned = await logger.pruneOldSessions(referenceDate: now)
+        XCTAssertGreaterThanOrEqual(pruned, 1, "Expired F-prefixed UUID session must be pruned by timestamp age.")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: expiredDir.path), "Expired UUID directory should be removed.")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: freshDir.path), "Fresh 0-prefixed UUID directory must NOT be deleted by lexicographical date comparison.")
+    }
 }

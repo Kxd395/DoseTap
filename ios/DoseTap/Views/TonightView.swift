@@ -526,7 +526,7 @@ struct LegacyTonightView: View {
                 showOverrideConfirmation = true
             }
         } message: {
-            Text("The dose window hasn't opened yet.\n\n\(TimeIntervalMath.formatMinutes(earlyDoseMinutesRemaining)) remaining until window opens.\n\nTaking Dose 2 too early may reduce effectiveness.")
+            Text("The planned 150-minute window hasn't opened yet.\n\n\(TimeIntervalMath.formatMinutes(earlyDoseMinutesRemaining)) remaining until the window opens.\n\nFollow your prescriber's instructions before taking an early dose.")
         }
         .sheet(isPresented: $showOverrideConfirmation) {
             EarlyDoseOverrideSheet(

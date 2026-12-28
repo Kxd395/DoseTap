@@ -130,13 +130,7 @@ struct DoseTapApp: App {
         // P3-7: Register background export task
         AutoExportService.shared.registerBackgroundTask()
         
-        // Log app launch
-        Task { @MainActor in
-            let sessionId = SessionRepository.shared.currentSessionIdString()
-            await DiagnosticLogger.shared.logAppLaunched(sessionId: sessionId)
-        }
-        
-        // Sync diagnostic logging settings
+        // Apply saved diagnostic consent BEFORE pruning or emitting launch logs (DOSETAP-127)
         Task { @MainActor in
             let settings = UserSettingsManager.shared
             await DiagnosticLogger.shared.updateSettings(
@@ -144,6 +138,9 @@ struct DoseTapApp: App {
                 tier2Enabled: settings.diagnosticTier2Enabled,
                 tier3Enabled: settings.diagnosticTier3Enabled
             )
+            _ = await DiagnosticLogger.shared.pruneOldSessions()
+            let sessionId = SessionRepository.shared.currentSessionIdString()
+            await DiagnosticLogger.shared.logAppLaunched(sessionId: sessionId)
         }
         
         // Register for significant time change notifications

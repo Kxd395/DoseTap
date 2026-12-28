@@ -4,6 +4,8 @@ import DoseCore
 /// Detailed view for diagnostic logging settings
 struct DiagnosticLoggingSettingsView: View {
     @ObservedObject private var settings = UserSettingsManager.shared
+    @State private var showDeleteConfirmation = false
+    @State private var deleteFeedback: String?
     
     var body: some View {
         List {
@@ -118,9 +120,37 @@ struct DiagnosticLoggingSettingsView: View {
                 }
                 .padding(.vertical, 4)
             }
+
+            Section {
+                Button(role: .destructive) {
+                    showDeleteConfirmation = true
+                } label: {
+                    Label("Delete All Diagnostic Logs", systemImage: "trash")
+                }
+                if let deleteFeedback {
+                    Text(deleteFeedback)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            } footer: {
+                Text("Removes all stored diagnostic session folders from Documents/diagnostics/sessions/ without affecting your sleep or dose history.")
+            }
         }
         .navigationTitle("Diagnostic Logging")
         .navigationBarTitleDisplayMode(.inline)
+        .alert("Delete All Diagnostic Logs?", isPresented: $showDeleteConfirmation) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete Logs", role: .destructive) {
+                Task {
+                    let deleted = await DiagnosticLogger.shared.deleteAllSessions()
+                    deleteFeedback = deleted
+                        ? "All local diagnostic log folders were deleted."
+                        : "Could not delete all diagnostic logs. Please retry."
+                }
+            }
+        } message: {
+            Text("This deletes all troubleshooting log files in Documents/diagnostics/sessions/. Your dose history and check-ins are untouched.")
+        }
     }
 }
 

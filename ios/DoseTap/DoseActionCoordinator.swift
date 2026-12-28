@@ -323,7 +323,7 @@ final class DoseActionCoordinator: ObservableObject {
         // Confirm the saved medication independently of the reminder choice.
         playHaptic(.dose)
         playConfirmationSound()
-        coordinatorLog.info("Dose 1 logged via coordinator from \(surface.rawValue, privacy: .public)")
+        coordinatorLog.info("Dose 1 logged via coordinator from \(surface.rawValue, privacy: .private)")
 
         // Schedule alarms
         let selectedTarget = targetMinutes ?? UserSettingsManager.shared.targetIntervalMinutes
@@ -836,7 +836,7 @@ final class DoseActionCoordinator: ObservableObject {
 
         undoState?.register(.snooze(minutes: alarmService.snoozeDurationMinutes))
         let formatted = newTime.formatted(date: .omitted, time: .shortened)
-        coordinatorLog.info("Snoozed to \(formatted, privacy: .public) from \(surface.rawValue, privacy: .public)")
+        coordinatorLog.info("Snoozed to \(formatted, privacy: .private) from \(surface.rawValue, privacy: .private)")
         playHaptic(.action)
         return .success(message: "✓ Snoozed to \(formatted)")
     }
@@ -909,7 +909,7 @@ final class DoseActionCoordinator: ObservableObject {
         undoState?.register(.skipDose(sequence: 2, reason: reason))
         playHaptic(.action)
 
-        coordinatorLog.info("Dose 2 skipped via coordinator from \(surface.rawValue, privacy: .public)")
+        coordinatorLog.info("Dose 2 skipped via coordinator from \(surface.rawValue, privacy: .private)")
         if let warning = reminders.warning { return .attentionRequired(message: "Dose 2 skipped (not taken). \(warning)") }
         return .success(message: reminders == .cancelled ? "Dose 2 skipped. Dose reminders cancelled." : "Dose 2 skipped.")
     }
@@ -981,7 +981,7 @@ final class DoseActionCoordinator: ObservableObject {
         playHaptic(.dose)
         playConfirmationSound()
 
-        coordinatorLog.info("\(eventName, privacy: .public) logged via coordinator")
+        coordinatorLog.info("\(eventName, privacy: .private) logged via coordinator")
         if let warning = reminders.warning { return .attentionRequired(message: "\(eventName) recorded. \(warning) Do not log the dose again.") }
         return .success(message: reminders == .cancelled ? "\(eventName) recorded. Dose reminders cancelled." : "\(eventName) recorded.")
     }

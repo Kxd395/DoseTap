@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import DoseCore
 import UserNotifications
 import os.log
 
@@ -231,6 +232,17 @@ class SetupWizardService: ObservableObject {
 
         settings.notificationsEnabled = userConfig.notifications.notificationsAuthorized
         settings.analyticsEnabled = userConfig.privacy.analyticsEnabled
+        settings.diagnosticLoggingEnabled = userConfig.privacy.analyticsEnabled
+        let diagnosticsEnabled = userConfig.privacy.analyticsEnabled
+        let tier2Enabled = settings.diagnosticTier2Enabled
+        let tier3Enabled = settings.diagnosticTier3Enabled
+        Task {
+            await DiagnosticLogger.shared.updateSettings(
+                isEnabled: diagnosticsEnabled,
+                tier2Enabled: tier2Enabled,
+                tier3Enabled: tier3Enabled
+            )
+        }
     }
 
     private func minutesSinceMidnight(_ date: Date, calendar: Calendar) -> Int {
@@ -241,9 +253,8 @@ class SetupWizardService: ObservableObject {
     }
     
     private func scheduleInitialNotifications() async {
-        // Placeholder for notification scheduling
-        // Will be implemented with full notification system
-        setupLogger.info("Scheduling initial notifications")
+        // Dose 2 reminders are scheduled per treatment night after Dose 1 is recorded.
+        setupLogger.info("Notification permissions saved; reminders schedule after Dose 1")
     }
     
     func requestNotificationPermissions() async {
@@ -255,14 +266,8 @@ class SetupWizardService: ObservableObject {
             
             await MainActor.run {
                 userConfig.notifications.notificationsAuthorized = granted
-                
-                // Try to request critical alerts if basic notifications granted
-                if granted && userConfig.notifications.focusModeOverride {
-                    Task {
-                        await requestCriticalAlerts()
-                    }
-                }
-                
+                userConfig.notifications.focusModeOverride = false
+                userConfig.notifications.criticalAlertsAuthorized = false
                 isLoading = false
                 validateCurrentStep()
             }
@@ -272,12 +277,5 @@ class SetupWizardService: ObservableObject {
                 isLoading = false
             }
         }
-    }
-    
-    private func requestCriticalAlerts() async {
-        // Critical alerts require special entitlement
-        // For now, just mark as attempted
-        userConfig.notifications.criticalAlertsAuthorized = false
-        setupLogger.info("Critical alerts require entitlement - marking as not available")
     }
 }

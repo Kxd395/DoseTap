@@ -107,10 +107,10 @@ final class WeeklyPlanner: ObservableObject {
                 DayPlan(
                     dayOfWeek: day,
                     targetIntervalMinutes: target,
-                    reasoning: "Consistent \(target) min interval for stable sleep rhythm"
+                    reasoning: "Consistent \(target) min target aligned with your configured reminder setting"
                 )
             }
-            rationale = "Consistent timing helps establish a regular sleep pattern. Your body will adapt to waking at the same interval each night."
+            rationale = "Uses the same \(target)-minute planning target each night. Planning targets are informational and do not automatically override your Dose 1 review selection."
             
         case .weekendAdjusted:
             let weekdayTarget = nearestValidInterval(currentTarget)
@@ -121,11 +121,11 @@ final class WeeklyPlanner: ObservableObject {
                     dayOfWeek: day,
                     targetIntervalMinutes: isWeekend ? weekendTarget : weekdayTarget,
                     reasoning: isWeekend 
-                        ? "Extended \(weekendTarget) min for weekend sleep-in"
-                        : "Standard \(weekdayTarget) min for weekday schedule"
+                        ? "Later \(weekendTarget) min target for weekend schedule"
+                        : "Configured \(weekdayTarget) min target for weekday schedule"
                 )
             }
-            rationale = "Weekends allow for slightly longer sleep intervals while weekdays maintain your work schedule alignment."
+            rationale = "Uses your configured weekday target on workdays and a later target within 165–225 min on weekends. Confirm your chosen target during Dose 1 review."
             
         case .gradual:
             let target = nearestValidInterval(currentTarget)
@@ -136,11 +136,11 @@ final class WeeklyPlanner: ObservableObject {
                     dayOfWeek: day,
                     targetIntervalMinutes: stepTarget,
                     reasoning: day >= 3 && day <= 5 
-                        ? "Mid-week extension to \(stepTarget) min"
+                        ? "Mid-week step to \(stepTarget) min"
                         : "Start/end week at \(stepTarget) min"
                 )
             }
-            rationale = "Gradual adjustment through the week helps your body adapt without drastic changes."
+            rationale = "Steps planning targets in 15-minute increments within 165–225 min. Planning targets are for reference and do not automatically change your scheduled Dose 2 alarm."
             
         case .baseline:
             if let baseline = baseline {
@@ -154,21 +154,21 @@ final class WeeklyPlanner: ObservableObject {
                     return DayPlan(
                         dayOfWeek: day,
                         targetIntervalMinutes: target,
-                        reasoning: "Based on your \(Int(baseline)) min natural wake pattern"
+                        reasoning: "Aligned with your observed \(Int(baseline)) min Time to First Wake summary"
                             + (isWeekend ? " (+15 min weekend)" : "")
                     )
                 }
-                rationale = "Plan optimized for your natural \(Int(baseline))-minute Time to First Wake (TTFW) baseline from sleep data."
+                rationale = "Informational plan based on your observed \(Int(baseline))-minute Time to First Wake (TTFW) summary from Apple Health. Confirm your actual target during Dose 1 review."
             } else {
-                // No baseline - use default with gentle progression
+                let fallbackTarget = nearestValidInterval(currentTarget)
                 days = (1...7).map { day in
                     DayPlan(
                         dayOfWeek: day,
-                        targetIntervalMinutes: 165,
-                        reasoning: "Default 165 min - track sleep to personalize"
+                        targetIntervalMinutes: fallbackTarget,
+                        reasoning: "Configured \(fallbackTarget) min target — connect Apple Health to compare TTFW"
                     )
                 }
-                rationale = "Default plan using 165-minute interval. Connect Apple Health to get personalized recommendations based on your sleep patterns."
+                rationale = "Uses your configured \(fallbackTarget)-minute target. Connect Apple Health if you want to compare against your recorded Time to First Wake (TTFW) summary."
             }
         }
         
@@ -233,6 +233,7 @@ final class WeeklyPlanner: ObservableObject {
 struct WeeklyPlannerView: View {
     @StateObject private var planner = WeeklyPlanner.shared
     @StateObject private var healthKit = HealthKitService.shared
+    @ObservedObject private var settings = UserSettingsManager.shared
     @State private var selectedStrategy: WeeklyPlanner.PlanStrategy = .baseline
     @State private var showingStrategyPicker = false
     
@@ -319,7 +320,7 @@ struct WeeklyPlannerView: View {
                         }
                     }
                     
-                    Text("Intervals are aligned with XYWAV's 150-240 min window")
+                    Text("Intervals stay within the 165–225 min reminder targets inside the 150–240 min window. Planning targets are informational and do not change your active alarm automatically.")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                 }
@@ -332,16 +333,32 @@ struct WeeklyPlannerView: View {
         }
         .confirmationDialog("Choose Strategy", isPresented: $showingStrategyPicker) {
             Button("Match Sleep Pattern") {
-                _ = planner.generatePlan(baseline: healthKit.ttfwBaseline, strategy: .baseline)
+                _ = planner.generatePlan(
+                    baseline: healthKit.ttfwBaseline,
+                    strategy: .baseline,
+                    currentTarget: settings.targetIntervalMinutes
+                )
             }
             Button("Consistent Daily") {
-                _ = planner.generatePlan(baseline: healthKit.ttfwBaseline, strategy: .consistent)
+                _ = planner.generatePlan(
+                    baseline: healthKit.ttfwBaseline,
+                    strategy: .consistent,
+                    currentTarget: settings.targetIntervalMinutes
+                )
             }
             Button("Weekend Adjusted") {
-                _ = planner.generatePlan(baseline: healthKit.ttfwBaseline, strategy: .weekendAdjusted)
+                _ = planner.generatePlan(
+                    baseline: healthKit.ttfwBaseline,
+                    strategy: .weekendAdjusted,
+                    currentTarget: settings.targetIntervalMinutes
+                )
             }
             Button("Gradual Mid-Week") {
-                _ = planner.generatePlan(baseline: healthKit.ttfwBaseline, strategy: .gradual)
+                _ = planner.generatePlan(
+                    baseline: healthKit.ttfwBaseline,
+                    strategy: .gradual,
+                    currentTarget: settings.targetIntervalMinutes
+                )
             }
             Button("Cancel", role: .cancel) {}
         }

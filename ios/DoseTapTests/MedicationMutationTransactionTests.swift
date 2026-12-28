@@ -1384,6 +1384,10 @@ final class MedicationMutationTransactionTests: XCTestCase {
             undoState: undo,
             sessionRepo: repository
         )
+        let previousDiagnosticsEnabled = await DiagnosticLogger.shared.isEnabled
+        let previousTier2Enabled = await DiagnosticLogger.shared.tier2Enabled
+        let previousTier3Enabled = await DiagnosticLogger.shared.tier3Enabled
+        await DiagnosticLogger.shared.updateSettings(isEnabled: true, tier2Enabled: true, tier3Enabled: false)
         let diagnosticSessionId = repository.currentSessionIdString()
         let diagnosticEventsPath = await DiagnosticLogger.shared.eventsFilePath(
             for: diagnosticSessionId
@@ -1393,6 +1397,13 @@ final class MedicationMutationTransactionTests: XCTestCase {
             try? FileManager.default.removeItem(
                 at: diagnosticEventsPath.deletingLastPathComponent()
             )
+            Task {
+                await DiagnosticLogger.shared.updateSettings(
+                    isEnabled: previousDiagnosticsEnabled,
+                    tier2Enabled: previousTier2Enabled,
+                    tier3Enabled: previousTier3Enabled
+                )
+            }
         }
         var hapticCount = 0
         coordinator.hapticObserver = { _ in hapticCount += 1 }

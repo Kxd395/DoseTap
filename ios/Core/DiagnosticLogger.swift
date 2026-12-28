@@ -253,25 +253,102 @@ public actor DiagnosticLogger {
         }
     }
     
-    /// Prune old sessions beyond retention period
-    public func pruneOldSessions() {
-        let cutoff = Calendar.current.date(byAdding: .day, value: -retentionDays, to: Date()) ?? Date()
-        let cutoffString = ISO8601DateFormatter.string(from: cutoff, timeZone: .current, formatOptions: [.withFullDate])
-        let cutoffPrefix = String(cutoffString.prefix(10))  // YYYY-MM-DD
-        
-        let sessions = availableSessions()
-        for sessionId in sessions {
-            if sessionId < cutoffPrefix {
-                let sessionDir = sessionDirectory(for: sessionId)
-                try? fileManager.removeItem(at: sessionDir)
+    /// Prune old sessions beyond retention period using actual session timestamps
+    /// (`meta.json` `createdAt`, ISO `YYYY-MM-DD` legacy session keys, or file modification date)
+    /// rather than lexicographical UUID comparison (DOSETAP-127).
+    @discardableResult
+    public func pruneOldSessions(referenceDate: Date = Date()) -> Int {
+        guard ensureDiagnosticsRootExists() else { return 0 }
+        let cutoff = Calendar.current.date(byAdding: .day, value: -max(1, retentionDays), to: referenceDate) ?? referenceDate
+        var prunedCount = 0
+
+        for sessionId in availableSessions() {
+            let sessionDir = sessionDirectory(for: sessionId)
+            guard fileManager.fileExists(atPath: sessionDir.path) else {
                 trackedSessionIds.remove(sessionId)
-                #if DEBUG
-                #if canImport(OSLog)
-                Self.logDebug("Pruned old session \(sessionId)")
-                #endif
-                #endif
+                sessionSequence.removeValue(forKey: sessionId)
+                continue
+            }
+            guard let sessionDate = resolvedSessionTimestamp(for: sessionId, directory: sessionDir) else {
+                continue
+            }
+            if sessionDate < cutoff {
+                do {
+                    try fileManager.removeItem(at: sessionDir)
+                    trackedSessionIds.remove(sessionId)
+                    sessionSequence.removeValue(forKey: sessionId)
+                    prunedCount += 1
+                    #if DEBUG
+                    #if canImport(OSLog)
+                    Self.logDebug("Pruned old diagnostic session")
+                    #endif
+                    #endif
+                } catch {
+                    #if canImport(OSLog)
+                    Self.logWarning("Failed to prune diagnostic session: \(error.localizedDescription)")
+                    #endif
+                }
             }
         }
+        return prunedCount
+    }
+
+    /// Delete every stored diagnostic session directory on disk (DOSETAP-127).
+    @discardableResult
+    public func deleteAllSessions() -> Bool {
+        sessionSequence.removeAll()
+        trackedSessionIds.removeAll()
+        guard fileManager.fileExists(atPath: diagnosticsRoot.path) else { return true }
+        do {
+            try fileManager.removeItem(at: diagnosticsRoot)
+            return true
+        } catch {
+            #if canImport(OSLog)
+            Self.logWarning("Failed to delete diagnostic sessions: \(error.localizedDescription)")
+            #endif
+            return false
+        }
+    }
+
+    private func resolvedSessionTimestamp(for sessionId: String, directory: URL) -> Date? {
+        let metaFile = directory.appendingPathComponent("meta.json")
+        if let data = try? Data(contentsOf: metaFile) {
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            if let metadata = try? decoder.decode(SessionMetadata.self, from: data) {
+                return metadata.createdAt
+            }
+        }
+
+        if sessionId.count == 10 {
+            let formatter = DateFormatter()
+            formatter.calendar = Calendar(identifier: .gregorian)
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone.current
+            formatter.dateFormat = "yyyy-MM-dd"
+            if let legacyDate = formatter.date(from: sessionId) {
+                return legacyDate
+            }
+        }
+
+        let candidates = [
+            directory.appendingPathComponent("events.jsonl"),
+            directory.appendingPathComponent("errors.jsonl"),
+            metaFile,
+            directory
+        ]
+        var latestDate: Date?
+        for url in candidates {
+            if let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey]),
+               let date = values.contentModificationDate ?? values.creationDate {
+                if let current = latestDate {
+                    if date > current { latestDate = date }
+                } else {
+                    latestDate = date
+                }
+            }
+        }
+        return latestDate
     }
     
     /// Get the file path for a session's events log (for testing/debugging)
@@ -391,7 +468,7 @@ public actor DiagnosticLogger {
         #if canImport(OSLog)
         if #available(iOS 14.0, watchOS 7.0, macOS 11.0, tvOS 14.0, *) {
             Logger(subsystem: "com.dosetap.core", category: "DiagnosticLogger")
-                .debug("\(message, privacy: .public)")
+                .debug("\(message, privacy: .private)")
         }
         #endif
     }
@@ -400,7 +477,7 @@ public actor DiagnosticLogger {
         #if canImport(OSLog)
         if #available(iOS 14.0, watchOS 7.0, macOS 11.0, tvOS 14.0, *) {
             Logger(subsystem: "com.dosetap.core", category: "DiagnosticLogger")
-                .notice("\(message, privacy: .public)")
+                .notice("\(message, privacy: .private)")
         }
         #endif
     }
@@ -409,7 +486,7 @@ public actor DiagnosticLogger {
         #if canImport(OSLog)
         if #available(iOS 14.0, watchOS 7.0, macOS 11.0, tvOS 14.0, *) {
             Logger(subsystem: "com.dosetap.core", category: "DiagnosticLogger")
-                .warning("\(message, privacy: .public)")
+                .warning("\(message, privacy: .private)")
         }
         #endif
     }

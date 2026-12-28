@@ -1055,8 +1055,8 @@ public class AlarmService: NSObject, ObservableObject {
 
         requests.append(makeNotificationRequest(
             id: NotificationID.dose2Alarm,
-            title: "🔔 WAKE UP - Time for Dose 2",
-            body: "Take your second dose now! \(TimeIntervalMath.formatMinutes(minutesRemaining)) remaining in window.",
+            title: "Dose 2 Reminder",
+            body: "Your planned Dose 2 window is open. \(TimeIntervalMath.formatMinutes(minutesRemaining)) remaining before the window closes.",
             at: targetWakeTime,
             timeZone: timeZone,
             group: .wake,
@@ -1069,8 +1069,8 @@ public class AlarmService: NSObject, ObservableObject {
         if preAlarmTime > now {
             requests.append(makeNotificationRequest(
                 id: NotificationID.dose2PreAlarm,
-                title: "⏰ Dose 2 Alarm in 5 Minutes",
-                body: "Your Dose 2 alarm will sound soon",
+                title: "Dose 2 Reminder in 5 Minutes",
+                body: "Your scheduled Dose 2 reminder is coming up.",
                 at: preAlarmTime,
                 timeZone: timeZone,
                 group: .wake,
@@ -1084,8 +1084,8 @@ public class AlarmService: NSObject, ObservableObject {
             if followUpTime > now, followUpTime < windowClose {
                 requests.append(makeNotificationRequest(
                     id: "\(NotificationID.followUp)_\(index)",
-                    title: "🔔 REMINDER \(index) - Dose 2 Still Waiting",
-                    body: "\(TimeIntervalMath.formatMinutes(max(0, minutesRemaining - (index * 2)))) left in window!",
+                    title: "Dose 2 Reminder \(index)",
+                    body: "\(TimeIntervalMath.formatMinutes(max(0, minutesRemaining - (index * 2)))) remaining in your planned Dose 2 window.",
                     at: followUpTime,
                     timeZone: timeZone,
                     group: .wake,
@@ -1114,8 +1114,8 @@ public class AlarmService: NSObject, ObservableObject {
         if configuration.windowOpenAlert, windowOpen > now {
             requests.append(makeNotificationRequest(
                 id: NotificationID.secondDose,
-                title: "💊 Dose Window Now Open",
-                body: "Your Dose 2 window has opened (150 min). Take Dose 2 when ready.",
+                title: "Dose 2 Window Open",
+                body: "150 minutes have elapsed since Dose 1. Open DoseTap to record Dose 2 if taken.",
                 at: windowOpen,
                 timeZone: timeZone,
                 group: .reminders,
@@ -1125,8 +1125,8 @@ public class AlarmService: NSObject, ObservableObject {
         if configuration.fifteenMinWarning, warning15 > now {
             requests.append(makeNotificationRequest(
                 id: NotificationID.windowWarning15,
-                title: "⚠️ 15 Minutes Remaining",
-                body: "Only \(TimeIntervalMath.formatMinutes(15)) left in your dose window!",
+                title: "15 Minutes Left in Window",
+                body: "\(TimeIntervalMath.formatMinutes(15)) remaining in your planned Dose 2 window.",
                 at: warning15,
                 timeZone: timeZone,
                 group: .reminders,
@@ -1136,8 +1136,8 @@ public class AlarmService: NSObject, ObservableObject {
         if configuration.fiveMinWarning, warning5 > now {
             requests.append(makeNotificationRequest(
                 id: NotificationID.windowWarning5,
-                title: "🚨 5 Minutes Remaining!",
-                body: "Final warning - take Dose 2 NOW or skip!",
+                title: "5 Minutes Left in Window",
+                body: "5 minutes remain in your planned Dose 2 window. Open DoseTap to record what happened.",
                 at: warning5,
                 timeZone: timeZone,
                 group: .reminders,

@@ -228,7 +228,7 @@ struct DoseWindowStepView: View {
             }
 
             InfoBoxView(
-                message: "The 150-240 minute window is medically required for XYWAV safety. Your target time can be adjusted within this range.",
+                message: "DoseTap tracks the 150–240 minute second-dose window used by standard twice-nightly regimens. Follow your prescriber's instructions; your reminder target can be set within 165–225 minutes.",
                 type: .warning
             )
         }
@@ -279,13 +279,15 @@ struct NotificationStepView: View {
                 .cornerRadius(12)
 
                 if config.notificationsAuthorized {
-                    // Only choices that the app applies are shown here. Auto-snooze and
-                    // sound choices were removed because nothing read them (DOSETAP-91).
+                    // Only choices that the app applies are shown here. Auto-snooze, sound
+                    // choices, and the unbacked Focus/DND critical-alert override were removed
+                    // because they did not reflect an active entitlement (DOSETAP-91, DOSETAP-127).
                     VStack(alignment: .leading, spacing: 12) {
-                        Toggle("Override Focus/Do Not Disturb", isOn: $config.focusModeOverride)
+                        Label("Standard iOS reminders enabled", systemImage: "bell.badge.fill")
                             .font(.subheadline)
+                            .fontWeight(.medium)
 
-                        Text("Snooze length and count are set in the previous step. Reminder sound uses the iOS notification sound.")
+                        Text("Snooze length and count are set in the previous step. Focus and Do Not Disturb delivery follows your iOS notification settings; on supported iOS versions, configure Locked-Phone Alarms in Settings after setup.")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
@@ -294,7 +296,7 @@ struct NotificationStepView: View {
                     .cornerRadius(12)
                 } else {
                     VStack(alignment: .leading, spacing: 12) {
-                        Label("Notifications are strongly recommended for safety-critical reminders.", systemImage: "exclamationmark.triangle.fill")
+                        Label("Notifications are recommended so scheduled Dose 2 reminders can fire.", systemImage: "exclamationmark.triangle.fill")
                             .font(.caption)
                             .foregroundColor(.orange)
 
@@ -305,13 +307,6 @@ struct NotificationStepView: View {
                     .background(Color(UIColor.secondarySystemGroupedBackground))
                     .cornerRadius(12)
                 }
-            }
-
-            if config.focusModeOverride {
-                InfoBoxView(
-                    message: "Critical alerts require special permission and are intended for medical safety. This feature requires App Store approval.",
-                    type: .warning
-                )
             }
         }
     }
