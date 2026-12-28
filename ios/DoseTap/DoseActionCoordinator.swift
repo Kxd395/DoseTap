@@ -797,9 +797,11 @@ final class DoseActionCoordinator: ObservableObject {
         }
 
         let decisionTime = dateProvider.now()
+        let policyConfig = DoseCore.DoseWindowConfig(maxSnoozes: alarmService.maxSnoozesAllowed)
         switch DoseRegistrationPolicy.evaluateSnooze(
-            input: registrationInput(surface: surface, at: decisionTime),
-            at: decisionTime
+            input: registrationInput(surface: surface, at: decisionTime, config: policyConfig),
+            at: decisionTime,
+            config: policyConfig
         ) {
         case .allowed:
             break
@@ -1036,13 +1038,14 @@ final class DoseActionCoordinator: ObservableObject {
 
     private func registrationInput(
         surface: RegistrationSurface,
-        at decisionTime: Date
+        at decisionTime: Date,
+        config: DoseCore.DoseWindowConfig = DoseCore.DoseWindowConfig()
     ) -> DoseRegistrationInput {
         let dose1Time = sessionRepo?.dose1Time
         let dose2Time = sessionRepo?.dose2Time
         let dose2Skipped = sessionRepo?.dose2Skipped ?? false
         let snoozeCount = sessionRepo?.snoozeCount ?? 0
-        let context = DoseWindowCalculator(now: { decisionTime }).context(
+        let context = DoseWindowCalculator(config: config, now: { decisionTime }).context(
             dose1At: dose1Time,
             dose2TakenAt: dose2Time,
             dose2Skipped: dose2Skipped,

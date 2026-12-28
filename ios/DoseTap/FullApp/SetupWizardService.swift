@@ -136,18 +136,15 @@ class SetupWizardService: ObservableObject {
     }
     
     private func validateDoseWindow() {
+        let validTargets = UserSettingsManager.shared.validTargetOptions
         let target = userConfig.doseWindow.defaultTargetMinutes
         
-        if target < userConfig.doseWindow.minMinutes || target > userConfig.doseWindow.maxMinutes {
-            validationErrors.append("Target interval must be between \(userConfig.doseWindow.minMinutes)-\(userConfig.doseWindow.maxMinutes) minutes")
+        if !validTargets.contains(target) {
+            validationErrors.append("Target interval must be one of \(validTargets.map(String.init).joined(separator: ", ")) minutes")
         }
         
-        if target <= userConfig.doseWindow.minMinutes + 10 {
-            validationWarnings.append("Target is very close to minimum window")
-        }
-        
-        if target >= userConfig.doseWindow.maxMinutes - 10 {
-            validationWarnings.append("Target is very close to maximum window")
+        if userConfig.doseWindow.maxSnoozes < 1 || userConfig.doseWindow.maxSnoozes > 3 {
+            validationErrors.append("Max snoozes must be between 1 and 3")
         }
     }
     
@@ -224,9 +221,12 @@ class SetupWizardService: ObservableObject {
 
         settings.sleepStartMinutes = minutesSinceMidnight(userConfig.sleepSchedule.usualBedtime, calendar: calendar)
         settings.wakeTimeMinutes = minutesSinceMidnight(userConfig.sleepSchedule.usualWakeTime, calendar: calendar)
-        settings.targetIntervalMinutes = userConfig.doseWindow.defaultTargetMinutes
+        let validTargets = settings.validTargetOptions
+        settings.targetIntervalMinutes = validTargets.contains(userConfig.doseWindow.defaultTargetMinutes)
+            ? userConfig.doseWindow.defaultTargetMinutes
+            : 165
         settings.snoozeDurationMinutes = userConfig.doseWindow.snoozeStepMinutes
-        settings.maxSnoozes = userConfig.doseWindow.maxSnoozes
+        settings.maxSnoozes = max(1, min(3, userConfig.doseWindow.maxSnoozes))
         settings.undoWindowSeconds = Double(userConfig.doseWindow.undoWindowSeconds)
 
         settings.notificationsEnabled = userConfig.notifications.notificationsAuthorized

@@ -165,7 +165,7 @@ struct DoseWindowStepView: View {
 
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("\(config.minMinutes) min")
+                            Text("Window: \(config.minMinutes)–\(config.maxMinutes) min")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
 
@@ -174,25 +174,17 @@ struct DoseWindowStepView: View {
                             Text("\(config.defaultTargetMinutes) min")
                                 .font(.headline)
                                 .fontWeight(.semibold)
-
-                            Spacer()
-
-                            Text("\(config.maxMinutes) min")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
                         }
 
-                        Slider(
-                            value: Binding(
-                                get: { Double(config.defaultTargetMinutes) },
-                                set: { config.defaultTargetMinutes = Int($0) }
-                            ),
-                            in: Double(config.minMinutes)...Double(config.maxMinutes),
-                            step: 5
-                        )
-                        .accentColor(.blue)
+                        Picker("Dose 2 Target Interval", selection: $config.defaultTargetMinutes) {
+                            ForEach(UserSettingsManager.shared.validTargetOptions, id: \.self) { minutes in
+                                Text("\(minutes)m").tag(minutes)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .accessibilityLabel("Dose 2 target interval")
 
-                        Text("Time between Dose 1 and Dose 2")
+                        Text("Reminder target inside the 150–240 minute window")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
@@ -225,7 +217,6 @@ struct DoseWindowStepView: View {
                             Text("1").tag(1)
                             Text("2").tag(2)
                             Text("3").tag(3)
-                            Text("5").tag(5)
                         }
                         .pickerStyle(SegmentedPickerStyle())
                         .accessibilityLabel("Max snoozes")
