@@ -1,5 +1,7 @@
 import Foundation
 import SQLite3
+import CryptoKit
+import CommonCrypto
 
 @MainActor
 extension EventStorage {
@@ -674,5 +676,345 @@ struct SupportBundleExporter {
         constants_version=\(constantsVersion)
         session_count=\(sessionCount)
         """
+    }
+}
+
+// MARK: - Encrypted Local Backup & Lossless Restore (DOSETAP-107, DATA-010)
+
+public enum EncryptedBackupError: LocalizedError, Equatable {
+    case databaseUnavailable
+    case weakPassphrase
+    case sqliteBackupFailed(Int32)
+    case cryptoFailure
+    case invalidEnvelope
+    case unsupportedVersion(Int)
+    case invalidPassphraseOrCorrupted
+    case integrityCheckFailed
+    case restoreReopenFailed
+
+    public var errorDescription: String? {
+        switch self {
+        case .databaseUnavailable:
+            return "Local database is unavailable. Reopen DoseTap and try again."
+        case .weakPassphrase:
+            return "Choose a passphrase with at least 8 characters."
+        case .sqliteBackupFailed(let code):
+            return "Could not capture a consistent SQLite snapshot (SQLite \(code))."
+        case .cryptoFailure:
+            return "Encryption or key derivation failed."
+        case .invalidEnvelope:
+            return "This file is not a valid DoseTap encrypted backup."
+        case .unsupportedVersion(let v):
+            return "This backup requires a newer version of DoseTap (schema/format \(v))."
+        case .invalidPassphraseOrCorrupted:
+            return "Incorrect passphrase or the backup file was modified."
+        case .integrityCheckFailed:
+            return "Backup failed SQLite integrity verification. Your current data was not changed."
+        case .restoreReopenFailed:
+            return "Could not reopen restored database. Your previous database was restored automatically."
+        }
+    }
+}
+
+public struct EncryptedBackupMetadata: Equatable, Sendable {
+    public let formatVersion: Int
+    public let schemaVersion: Int
+    public let createdAtUTC: String
+    public let byteCount: Int
+    public let plaintextSHA256: String
+}
+
+private struct EncryptedBackupEnvelope: Codable {
+    let formatVersion: Int
+    let appVersion: String
+    let schemaVersion: Int
+    let createdAtUTC: String
+    let kdf: String
+    let iterations: Int
+    let saltBase64: String
+    let plaintextSHA256: String
+    let ciphertextBase64: String
+
+    var aadData: Data {
+        Data("DoseTapBackup:v\(formatVersion):schema\(schemaVersion):\(kdf):\(iterations):\(saltBase64)".utf8)
+    }
+}
+
+enum EncryptedBackupCrypto {
+    static let currentFormatVersion = 1
+    static let kdfName = "pbkdf2-hmac-sha256"
+    static let defaultIterations = 200_000
+    static let minIterations = 100_000
+    static let saltByteCount = 32
+    static let keyByteCount = 32
+
+    static func deriveKey(passphrase: String, salt: Data, iterations: Int) throws -> SymmetricKey {
+        let passwordBytes = Array(passphrase.utf8)
+        let saltBytes = Array(salt)
+        var derived = [UInt8](repeating: 0, count: keyByteCount)
+        let status = CCKeyDerivationPBKDF(
+            CCPBKDFAlgorithm(kCCPBKDF2),
+            passwordBytes,
+            passwordBytes.count,
+            saltBytes,
+            saltBytes.count,
+            CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
+            UInt32(iterations),
+            &derived,
+            derived.count
+        )
+        guard status == kCCSuccess else { throw EncryptedBackupError.cryptoFailure }
+        return SymmetricKey(data: Data(derived))
+    }
+
+    static func randomSalt() throws -> Data {
+        var bytes = [UInt8](repeating: 0, count: saltByteCount)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            throw EncryptedBackupError.cryptoFailure
+        }
+        return Data(bytes)
+    }
+
+    static func sha256Hex(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+@MainActor
+extension EventStorage {
+    /// Create a lossless, password-encrypted SQLite snapshot covering all 28 tables and schema metadata (DOSETAP-107).
+    public func createEncryptedBackup(passphrase: String, to destinationURL: URL) throws -> EncryptedBackupMetadata {
+        let trimmed = passphrase.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 8 else { throw EncryptedBackupError.weakPassphrase }
+        guard databaseInitializationFailure == nil, let srcDB = db else {
+            throw EncryptedBackupError.databaseUnavailable
+        }
+
+        let stagingURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dosetap-backup-stage-\(UUID().uuidString).sqlite")
+        defer {
+            try? FileManager.default.removeItem(at: stagingURL)
+            try? FileManager.default.removeItem(atPath: stagingURL.path + "-wal")
+            try? FileManager.default.removeItem(atPath: stagingURL.path + "-shm")
+        }
+
+        var destDB: OpaquePointer?
+        let openFlags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FILEPROTECTION_COMPLETE
+        let openRC = sqlite3_open_v2(stagingURL.path, &destDB, openFlags, nil)
+        guard openRC == SQLITE_OK, let destDB else {
+            if let destDB { sqlite3_close(destDB) }
+            throw EncryptedBackupError.sqliteBackupFailed(openRC)
+        }
+
+        let backupHandle = sqlite3_backup_init(destDB, "main", srcDB, "main")
+        guard let backupHandle else {
+            let err = sqlite3_errcode(destDB)
+            sqlite3_close(destDB)
+            throw EncryptedBackupError.sqliteBackupFailed(err)
+        }
+        let stepRC = sqlite3_backup_step(backupHandle, -1)
+        let finishRC = sqlite3_backup_finish(backupHandle)
+        if stepRC == SQLITE_DONE, finishRC == SQLITE_OK {
+            // Convert standalone snapshot to rollback journal mode so it is 100% self-contained without WAL/SHM sidecars.
+            var modeStmt: OpaquePointer?
+            if sqlite3_prepare_v2(destDB, "PRAGMA journal_mode = DELETE", -1, &modeStmt, nil) == SQLITE_OK {
+                sqlite3_step(modeStmt)
+            }
+            sqlite3_finalize(modeStmt)
+        }
+        sqlite3_close(destDB)
+        guard stepRC == SQLITE_DONE, finishRC == SQLITE_OK else {
+            throw EncryptedBackupError.sqliteBackupFailed(finishRC != SQLITE_OK ? finishRC : stepRC)
+        }
+
+        let plaintext = try Data(contentsOf: stagingURL)
+        let digest = EncryptedBackupCrypto.sha256Hex(plaintext)
+        let salt = try EncryptedBackupCrypto.randomSalt()
+        let key = try EncryptedBackupCrypto.deriveKey(
+            passphrase: trimmed,
+            salt: salt,
+            iterations: EncryptedBackupCrypto.defaultIterations
+        )
+        let createdAt = isoFormatter.string(from: nowProvider())
+        let schemaVer = getSchemaVersion()
+        let saltB64 = salt.base64EncodedString()
+        let aad = Data("DoseTapBackup:v\(EncryptedBackupCrypto.currentFormatVersion):schema\(schemaVer):\(EncryptedBackupCrypto.kdfName):\(EncryptedBackupCrypto.defaultIterations):\(saltB64)".utf8)
+
+        guard let sealed = try? AES.GCM.seal(plaintext, using: key, authenticating: aad),
+              let combined = sealed.combined else {
+            throw EncryptedBackupError.cryptoFailure
+        }
+
+        let envelope = EncryptedBackupEnvelope(
+            formatVersion: EncryptedBackupCrypto.currentFormatVersion,
+            appVersion: AppBuildInfo.version,
+            schemaVersion: schemaVer,
+            createdAtUTC: createdAt,
+            kdf: EncryptedBackupCrypto.kdfName,
+            iterations: EncryptedBackupCrypto.defaultIterations,
+            saltBase64: saltB64,
+            plaintextSHA256: digest,
+            ciphertextBase64: combined.base64EncodedString()
+        )
+        let encoded = try JSONEncoder().encode(envelope)
+        try encoded.write(to: destinationURL, options: [.atomic, .completeFileProtection])
+
+        return EncryptedBackupMetadata(
+            formatVersion: envelope.formatVersion,
+            schemaVersion: envelope.schemaVersion,
+            createdAtUTC: envelope.createdAtUTC,
+            byteCount: encoded.count,
+            plaintextSHA256: envelope.plaintextSHA256
+        )
+    }
+
+    /// Verify and atomically restore a password-encrypted DoseTap backup, preserving current data on any error (DOSETAP-107).
+    @discardableResult
+    public func restoreEncryptedBackup(from sourceURL: URL, passphrase: String) throws -> EncryptedBackupMetadata {
+        let trimmed = passphrase.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw EncryptedBackupError.weakPassphrase }
+        guard !dbPath.isEmpty, dbPath != ":memory:" else { throw EncryptedBackupError.databaseUnavailable }
+
+        let encoded = try Data(contentsOf: sourceURL)
+        let envelope: EncryptedBackupEnvelope
+        do {
+            envelope = try JSONDecoder().decode(EncryptedBackupEnvelope.self, from: encoded)
+        } catch {
+            throw EncryptedBackupError.invalidEnvelope
+        }
+
+        guard envelope.formatVersion == EncryptedBackupCrypto.currentFormatVersion else {
+            throw EncryptedBackupError.unsupportedVersion(envelope.formatVersion)
+        }
+        guard envelope.schemaVersion <= EventStorage.schemaUserVersion else {
+            throw EncryptedBackupError.unsupportedVersion(envelope.schemaVersion)
+        }
+        guard envelope.kdf == EncryptedBackupCrypto.kdfName,
+              envelope.iterations >= EncryptedBackupCrypto.minIterations,
+              let salt = Data(base64Encoded: envelope.saltBase64),
+              salt.count == EncryptedBackupCrypto.saltByteCount,
+              let combined = Data(base64Encoded: envelope.ciphertextBase64) else {
+            throw EncryptedBackupError.invalidEnvelope
+        }
+
+        let key = try EncryptedBackupCrypto.deriveKey(
+            passphrase: trimmed,
+            salt: salt,
+            iterations: envelope.iterations
+        )
+        let plaintext: Data
+        do {
+            let box = try AES.GCM.SealedBox(combined: combined)
+            plaintext = try AES.GCM.open(box, using: key, authenticating: envelope.aadData)
+        } catch {
+            throw EncryptedBackupError.invalidPassphraseOrCorrupted
+        }
+
+        guard EncryptedBackupCrypto.sha256Hex(plaintext) == envelope.plaintextSHA256 else {
+            throw EncryptedBackupError.invalidPassphraseOrCorrupted
+        }
+
+        let stagingURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dosetap-restore-stage-\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: stagingURL) }
+        try plaintext.write(to: stagingURL, options: [.atomic, .completeFileProtection])
+
+        // Validate staged SQLite integrity, schema version, and core tables BEFORE touching live DB.
+        try verifyStagedBackupDatabase(at: stagingURL.path)
+
+        let fm = FileManager.default
+        let preRestoreURL = URL(fileURLWithPath: dbPath + ".pre-restore-\(UUID().uuidString).bak")
+        let liveURL = URL(fileURLWithPath: dbPath)
+
+        // Close active handle cleanly so WAL is checkpointed and file locks release.
+        if let activeDB = db {
+            sqlite3_wal_checkpoint_v2(activeDB, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
+            sqlite3_close_v2(activeDB)
+            db = nil
+        }
+
+        let hadLiveDB = fm.fileExists(atPath: dbPath)
+        if hadLiveDB {
+            try? fm.removeItem(at: preRestoreURL)
+            try fm.copyItem(at: liveURL, to: preRestoreURL)
+        }
+
+        do {
+            for suffix in ["", "-wal", "-shm"] {
+                let p = dbPath + suffix
+                if fm.fileExists(atPath: p) { try fm.removeItem(atPath: p) }
+            }
+            try fm.copyItem(at: stagingURL, to: liveURL)
+            guard openDatabase(), createTables() else {
+                throw EncryptedBackupError.restoreReopenFailed
+            }
+            if fm.fileExists(atPath: preRestoreURL.path) {
+                try? fm.removeItem(at: preRestoreURL)
+            }
+            storageLog.info("Restored encrypted local backup (schema v\(envelope.schemaVersion, privacy: .public))")
+            return EncryptedBackupMetadata(
+                formatVersion: envelope.formatVersion,
+                schemaVersion: envelope.schemaVersion,
+                createdAtUTC: envelope.createdAtUTC,
+                byteCount: encoded.count,
+                plaintextSHA256: envelope.plaintextSHA256
+            )
+        } catch {
+            if let broken = db { sqlite3_close_v2(broken); db = nil }
+            for suffix in ["", "-wal", "-shm"] {
+                let p = dbPath + suffix
+                if fm.fileExists(atPath: p) { try? fm.removeItem(atPath: p) }
+            }
+            if hadLiveDB, fm.fileExists(atPath: preRestoreURL.path) {
+                try? fm.moveItem(at: preRestoreURL, to: liveURL)
+                _ = openDatabase()
+            }
+            throw EncryptedBackupError.restoreReopenFailed
+        }
+    }
+
+    private func verifyStagedBackupDatabase(at path: String) throws {
+        var checkDB: OpaquePointer?
+        guard sqlite3_open_v2(path, &checkDB, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let checkDB else {
+            if let checkDB { sqlite3_close(checkDB) }
+            throw EncryptedBackupError.integrityCheckFailed
+        }
+        defer {
+            sqlite3_close(checkDB)
+            try? FileManager.default.removeItem(atPath: path + "-wal")
+            try? FileManager.default.removeItem(atPath: path + "-shm")
+        }
+
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(checkDB, "PRAGMA integrity_check", -1, &stmt, nil) == SQLITE_OK,
+              sqlite3_step(stmt) == SQLITE_ROW,
+              let ptr = sqlite3_column_text(stmt, 0),
+              String(cString: ptr).lowercased() == "ok" else {
+            sqlite3_finalize(stmt)
+            throw EncryptedBackupError.integrityCheckFailed
+        }
+        sqlite3_finalize(stmt)
+
+        guard sqlite3_prepare_v2(checkDB, "PRAGMA user_version", -1, &stmt, nil) == SQLITE_OK,
+              sqlite3_step(stmt) == SQLITE_ROW else {
+            sqlite3_finalize(stmt)
+            throw EncryptedBackupError.integrityCheckFailed
+        }
+        let userVer = Int(sqlite3_column_int(stmt, 0))
+        sqlite3_finalize(stmt)
+        guard userVer <= EventStorage.schemaUserVersion else {
+            throw EncryptedBackupError.unsupportedVersion(userVer)
+        }
+
+        let requiredTables = ["dose_events", "sleep_sessions", "schema_migrations"]
+        for tbl in requiredTables {
+            guard sqlite3_prepare_v2(checkDB, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", -1, &stmt, nil) == SQLITE_OK else {
+                throw EncryptedBackupError.integrityCheckFailed
+            }
+            sqlite3_bind_text(stmt, 1, tbl, -1, SQLITE_TRANSIENT)
+            let exists = sqlite3_step(stmt) == SQLITE_ROW
+            sqlite3_finalize(stmt)
+            guard exists else { throw EncryptedBackupError.integrityCheckFailed }
+        }
     }
 }

@@ -907,4 +907,94 @@ final class Wave1P0RegressionTests: XCTestCase {
         let brokenStorage = EventStorage(dbPath: "/nonexistent-readonly-dir-\(UUID().uuidString)/db.sqlite")
         XCTAssertFalse(brokenStorage.clearAllSleepEvents(), "clearAllSleepEvents must return false when SQLite database is unavailable.")
     }
+
+    // MARK: DOSETAP-126 — Explicit SQLite FileProtection
+
+    func test_sqliteDatabase_setsExplicitFileProtectionAttributeOnDisk() throws {
+        let dbPath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dosetap-p0-126-\(UUID().uuidString).sqlite").path
+        defer {
+            try? FileManager.default.removeItem(atPath: dbPath)
+            try? FileManager.default.removeItem(atPath: dbPath + "-wal")
+            try? FileManager.default.removeItem(atPath: dbPath + "-shm")
+        }
+
+        let storage = EventStorage(dbPath: dbPath)
+        XCTAssertNil(storage.databaseInitializationFailure)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dbPath))
+        XCTAssertEqual(
+            storage.appliedDatabaseFileProtection,
+            FileProtectionType.completeUntilFirstUserAuthentication,
+            "EventStorage must apply completeUntilFirstUserAuthentication on DB open."
+        )
+        #if !targetEnvironment(simulator)
+        let attrs = try FileManager.default.attributesOfItem(atPath: dbPath)
+        let protection = attrs[.protectionKey] as? FileProtectionType
+        XCTAssertEqual(
+            protection,
+            FileProtectionType.completeUntilFirstUserAuthentication,
+            "Physical iPhone filesystem must report completeUntilFirstUserAuthentication."
+        )
+        #endif
+    }
+
+    // MARK: DOSETAP-107 — Encrypted Local Backup & Lossless Restore
+
+    func test_encryptedBackupAndRestore_roundTripsAllRecords_andRejectsWrongPassphraseAndTamper() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dosetap-backup-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let srcPath = dir.appendingPathComponent("source.sqlite").path
+        let dstPath = dir.appendingPathComponent("restored.sqlite").path
+        let backupURL = dir.appendingPathComponent("archive.dosetapbackup")
+
+        let source = EventStorage(dbPath: srcPath)
+        XCTAssertNil(source.databaseInitializationFailure)
+        let sid = UUID().uuidString
+        let d1 = Date(timeIntervalSince1970: 1_766_500_000)
+        source.insertDoseEvent(eventType: "dose1", timestamp: d1, sessionDate: "2026-12-23", sessionId: sid, metadata: "{\"amount_mg\":4500}")
+        source.insertSleepEvent(id: "ev-backup-1", eventType: "bathroom", timestamp: d1.addingTimeInterval(3600), sessionDate: "2026-12-23", sessionId: sid, colorHex: "#0000FF", notes: "backup test")
+
+        // Weak passphrase must be rejected
+        XCTAssertThrowsError(try source.createEncryptedBackup(passphrase: "short", to: backupURL)) { err in
+            XCTAssertEqual(err as? EncryptedBackupError, .weakPassphrase)
+        }
+
+        // Valid encrypted backup succeeds and is ciphertext (not raw SQLite header)
+        let meta = try source.createEncryptedBackup(passphrase: "CorrectHorse-2026!", to: backupURL)
+        XCTAssertEqual(meta.schemaVersion, EventStorage.schemaUserVersion)
+        let rawBytes = try Data(contentsOf: backupURL)
+        XCTAssertFalse(String(decoding: rawBytes.prefix(16), as: UTF8.self).hasPrefix("SQLite format 3"), "Backup file must be encrypted, not plaintext SQLite.")
+
+        // Seed target DB with different sentinel record so we verify wrong passphrase leaves target untouched
+        let target = EventStorage(dbPath: dstPath)
+        target.insertDoseEvent(eventType: "dose1", timestamp: d1.addingTimeInterval(86400), sessionDate: "2026-12-24", sessionId: UUID().uuidString, metadata: nil)
+
+        // Wrong passphrase must fail AND preserve existing target DB
+        XCTAssertThrowsError(try target.restoreEncryptedBackup(from: backupURL, passphrase: "WrongPassphrase!")) { err in
+            XCTAssertEqual(err as? EncryptedBackupError, .invalidPassphraseOrCorrupted)
+        }
+        XCTAssertEqual(target.fetchDoseEvents(sessionKey: "2026-12-24").count, 1, "Failed restore must not modify existing target records.")
+
+        // Tampered backup must fail authentication
+        var tampered = rawBytes
+        tampered[tampered.count - 5] ^= 0xFF
+        let tamperedURL = dir.appendingPathComponent("tampered.dosetapbackup")
+        try tampered.write(to: tamperedURL)
+        XCTAssertThrowsError(try target.restoreEncryptedBackup(from: tamperedURL, passphrase: "CorrectHorse-2026!")) { err in
+            XCTAssertTrue(err as? EncryptedBackupError == .invalidPassphraseOrCorrupted || err as? EncryptedBackupError == .invalidEnvelope)
+        }
+
+        // Valid passphrase restores source records losslessly onto target
+        let restoredMeta = try target.restoreEncryptedBackup(from: backupURL, passphrase: "CorrectHorse-2026!")
+        XCTAssertEqual(restoredMeta.plaintextSHA256, meta.plaintextSHA256)
+        let restoredDoses = target.fetchDoseEvents(sessionKey: "2026-12-23")
+        let restoredEvents = target.fetchSleepEvents(forSession: "2026-12-23")
+        XCTAssertEqual(restoredDoses.count, 1)
+        XCTAssertEqual(restoredDoses.first?.metadata, "{\"amount_mg\":4500}")
+        XCTAssertEqual(restoredEvents.count, 1)
+        XCTAssertEqual(restoredEvents.first?.notes, "backup test")
+        XCTAssertEqual(target.fetchDoseEvents(sessionKey: "2026-12-24").count, 0, "Restored DB should replace previous target cleanly.")
+    }
 }
