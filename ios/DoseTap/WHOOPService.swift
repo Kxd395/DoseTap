@@ -16,11 +16,14 @@ final class WHOOPService: NSObject, ObservableObject {
     
     static let shared = WHOOPService()
     
-    /// Feature gate: enabled when the user has opted in via Settings or successfully connected.
-    /// Previously hardcoded `false`; now reads the user's preference so that connecting
-    /// WHOOP in Settings automatically unlocks data flow across Dashboard, NightReview, and Timeline.
+    /// Feature gate: disabled in Release builds until a server-side token broker replaces
+    /// mobile client_secret handling (DOSETAP-12 / DOSETAP-121 / INT-005).
     static var isEnabled: Bool {
-        UserDefaults.standard.bool(forKey: "whoop_enabled")
+        #if DEBUG
+        return UserDefaults.standard.bool(forKey: "whoop_enabled")
+        #else
+        return false
+        #endif
     }
     
     private static let logger = Logger(subsystem: "com.dosetap", category: "WHOOP")
@@ -127,6 +130,9 @@ final class WHOOPService: NSObject, ObservableObject {
     
     /// Start OAuth authorization flow
     func authorize() async throws {
+        #if !DEBUG
+        throw WHOOPError.notAuthenticated
+        #else
         Self.logger.info("Starting WHOOP OAuth authorization")
         isLoading = true
         lastError = nil
@@ -198,6 +204,7 @@ final class WHOOPService: NSObject, ObservableObject {
         
         // Track analytics
         AnalyticsService.shared.track(.whoopConnected)
+        #endif
     }
 
     /// Disconnect and clear tokens
@@ -276,6 +283,9 @@ final class WHOOPService: NSObject, ObservableObject {
     }
     
     private func exchangeCodeForTokens(code: String) async throws {
+        #if !DEBUG
+        throw WHOOPError.notAuthenticated
+        #else
         var request = URLRequest(url: URL(string: Config.tokenURL)!)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -326,9 +336,13 @@ final class WHOOPService: NSObject, ObservableObject {
         
         saveTokensToKeychain()
         updateConnectionState()
+        #endif
     }
     
     private func refreshAccessToken(refreshToken: String) async throws {
+        #if !DEBUG
+        throw WHOOPError.notAuthenticated
+        #else
         var request = URLRequest(url: URL(string: Config.tokenURL)!)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -349,11 +363,17 @@ final class WHOOPService: NSObject, ObservableObject {
         
         let (data, response) = try await URLSession.shared.data(for: request)
         
-        guard let httpResponse = response as? HTTPURLResponse,
-              (200..<300).contains(httpResponse.statusCode) else {
-            // Refresh token invalid - disconnect
-            Self.logger.warning("WHOOP token refresh failed - disconnecting")
-            disconnect()
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw WHOOPError.invalidResponse
+        }
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            // Only disconnect on hard auth rejection (400/401/403), not transient 5xx/429 outages.
+            if [400, 401, 403].contains(httpResponse.statusCode) {
+                Self.logger.warning("WHOOP token refresh rejected (\(httpResponse.statusCode)) - disconnecting")
+                disconnect()
+            } else {
+                Self.logger.warning("WHOOP token refresh transient failure (\(httpResponse.statusCode))")
+            }
             throw WHOOPError.refreshFailed
         }
         
@@ -365,6 +385,7 @@ final class WHOOPService: NSObject, ObservableObject {
         
         saveTokensToKeychain()
         updateConnectionState()
+        #endif
     }
     
     // MARK: - API Requests
@@ -545,16 +566,24 @@ final class WHOOPService: NSObject, ObservableObject {
     }
     
     private func saveToKeychain(key: KeychainKey, value: String) {
-        let data = value.data(using: .utf8)!
+        let data = Data(value.utf8)
         
-        let query: [String: Any] = [
+        let deleteQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrAccount as String: key.rawValue
+        ]
+        SecItemDelete(deleteQuery as CFDictionary)
+
+        let addQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: key.rawValue,
-            kSecValueData as String: data
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
-        
-        SecItemDelete(query as CFDictionary)
-        SecItemAdd(query as CFDictionary, nil)
+        let status = SecItemAdd(addQuery as CFDictionary, nil)
+        if status != errSecSuccess {
+            Self.logger.error("Failed to save WHOOP keychain item (OSStatus \(status, privacy: .public))")
+        }
     }
     
     private func loadFromKeychain(key: KeychainKey) -> String? {

@@ -245,7 +245,10 @@ extension SettingsView {
 
             Section {
                 AppleHealthStatusRow()
+                #if DEBUG
+                // WHOOP confidential client_secret flow is gated out of Release builds (DOSETAP-12 / DOSETAP-121).
                 WHOOPStatusRow()
+                #endif
             } header: {
                 Label("Integrations", systemImage: "link")
             } footer: {

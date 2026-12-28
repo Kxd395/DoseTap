@@ -16,14 +16,6 @@ enum AppBuildInfo {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { return trimmed }
         }
-        if let url = Bundle.main.executableURL,
-           let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-           let modDate = attrs[.modificationDate] as? Date {
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.dateFormat = "yyyy-MM-dd"
-            return formatter.string(from: modDate)
-        }
         return "Unknown"
     }
 }

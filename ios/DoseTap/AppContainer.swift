@@ -86,20 +86,21 @@ final class AppContainer: ObservableObject {
     }
 
     func configureDoseCommandRoutes(
-        urlRouter: URLRouter? = nil,
-        flicButtonService: FlicButtonService? = nil
+        urlRouter: URLRouter? = nil
     ) {
         guard !didConfigureDoseCommands else { return }
 
         let urlRouter = urlRouter ?? URLRouter.shared
-        let flicButtonService = flicButtonService ?? FlicButtonService.shared
 
         core.setSessionRepository(sessionRepository)
         doseCoordinator.eventLogger = eventLogger
         doseCoordinator.undoState = undoState
         doseCoordinator.sessionRepo = sessionRepository
         urlRouter.configure(core: core, eventLogger: eventLogger, coordinator: doseCoordinator)
-        flicButtonService.configure(coordinator: doseCoordinator, undoState: undoState)
+        #if DEBUG
+        // Flic hardware SDK is stubbed and excluded from Release wiring (DOSETAP-121).
+        FlicButtonService.shared.configure(coordinator: doseCoordinator, undoState: undoState)
+        #endif
         alarmService.configureNotificationSnoozeHandler { [weak doseCoordinator] in
             guard let doseCoordinator else { return false }
             if case .success = await doseCoordinator.snooze(surface: .notificationAction) {

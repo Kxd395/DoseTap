@@ -7,6 +7,26 @@ import CryptoKit
 extension EventStorage {
     // MARK: - Database Setup
     
+    /// Apply explicit iOS Data Protection compatible with overnight locked-phone alarms (DOSETAP-126, DATA-006).
+    func applyDatabaseFileProtection() {
+        guard !dbPath.isEmpty, dbPath != ":memory:" else { return }
+        let fm = FileManager.default
+        let targetProtection = FileProtectionType.completeUntilFirstUserAuthentication
+        let paths = [dbPath, dbPath + "-wal", dbPath + "-shm"]
+        var primarySucceeded = false
+        for path in paths where fm.fileExists(atPath: path) {
+            do {
+                try fm.setAttributes([.protectionKey: targetProtection], ofItemAtPath: path)
+                if path == dbPath { primarySucceeded = true }
+            } catch {
+                storageLog.error("Failed to set SQLite file protection on \(URL(fileURLWithPath: path).lastPathComponent, privacy: .public)")
+            }
+        }
+        if primarySucceeded {
+            appliedDatabaseFileProtection = targetProtection
+        }
+    }
+
     @discardableResult
     func openDatabase() -> Bool {
         if let injected = injectedMedicationFailure(at: .open) {
@@ -15,7 +35,10 @@ extension EventStorage {
             return false
         }
 
-        let openResult = sqlite3_open(dbPath, &db)
+        let openFlags = SQLITE_OPEN_READWRITE
+            | SQLITE_OPEN_CREATE
+            | SQLITE_OPEN_FILEPROTECTION_COMPLETEUNTILFIRSTUSERAUTHENTICATION
+        let openResult = sqlite3_open_v2(dbPath, &db, openFlags, nil)
         if openResult != SQLITE_OK {
             let detail = db.map { String(cString: sqlite3_errmsg($0)) }
                 ?? "SQLite did not return a database handle"
@@ -41,6 +64,8 @@ extension EventStorage {
             sqlite3_step(stmt)
         }
         sqlite3_finalize(stmt)
+
+        applyDatabaseFileProtection()
         return true
     }
     
