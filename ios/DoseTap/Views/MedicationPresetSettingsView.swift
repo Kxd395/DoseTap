@@ -85,6 +85,7 @@ struct MedicationPresetSettingsView: View {
         .onReceive(repository.sessionDidChange) { _ in load() }
         .sheet(item: $capture, onDismiss: { load() }) { request in
             NavigationStack { MedicationAdministrationCaptureView(preset: request.preset) }
+                .nightModePresentation()
         }
         .sheet(item: $request, onDismiss: { load() }) { request in
             NavigationStack {
@@ -92,6 +93,7 @@ struct MedicationPresetSettingsView: View {
                     receipt = "Preset saved. No medication was logged as taken."
                 }
             }
+            .nightModePresentation()
         }
     }
     private func load() {

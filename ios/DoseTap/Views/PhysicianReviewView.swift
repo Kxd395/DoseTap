@@ -146,7 +146,7 @@ struct PhysicianReviewView: View {
             .onChange(of: customStart) { _ in invalidatePrepared() }
             .onChange(of: customEnd) { _ in invalidatePrepared() }
             .onChange(of: selectionIdentity) { _ in invalidatePrepared() }
-            .sheet(item: $preview) { PhysicianReportPreview(snapshot: $0) }
+            .sheet(item: $preview) { PhysicianReportPreview(snapshot: $0).nightModePresentation() }
             .alert("Review could not be saved", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
                 Button("OK") { failure = nil }
             } message: { Text(failure ?? "") }

@@ -97,6 +97,7 @@ struct CompactSessionSummary: View {
             )
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
+            .nightModePresentation()
         }
     }
     

@@ -219,6 +219,7 @@ struct TimePickerSheetRow: View {
                     }
                 }
             }
+            .nightModePresentation()
         }
     }
 }

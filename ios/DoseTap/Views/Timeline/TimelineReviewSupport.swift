@@ -287,6 +287,7 @@ struct ReviewEventsAndNotesCard: View {
                     onMergeGroup(group)
                 }
             )
+            .nightModePresentation()
         }
     }
 }

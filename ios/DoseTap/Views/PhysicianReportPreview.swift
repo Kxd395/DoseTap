@@ -67,7 +67,7 @@ struct PhysicianReportPreview: View {
                     ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
                     ToolbarItem(placement: .primaryAction) { Button("Share", action: prepareShare).accessibilityIdentifier("physician-share-report") }
                 }
-                .sheet(item: $share, onDismiss: cleanShare) { ActivityViewController(activityItems: $0.urls) }
+                .sheet(item: $share, onDismiss: cleanShare) { ActivityViewController(activityItems: $0.urls).nightModePresentation() }
                 .alert("Report could not be shared", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
                     Button("OK") { failure = nil }
                 } message: { Text(failure ?? "") }

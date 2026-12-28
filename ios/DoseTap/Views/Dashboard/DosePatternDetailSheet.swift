@@ -89,7 +89,7 @@ struct DosePatternDetailSheet: View {
             }
             .navigationTitle("Observation detail").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .sheet(item: $reviewObservation) { snapshot in DosePatternReviewSheet(model: model, night: snapshot) }
+            .sheet(item: $reviewObservation) { snapshot in DosePatternReviewSheet(model: model, night: snapshot).nightModePresentation() }
         }
     }
 

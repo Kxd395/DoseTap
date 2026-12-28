@@ -124,7 +124,7 @@ struct DashboardReplayView: View {
             model.replayPresentation.open(initialMode: initialMode)
             if model.inspection.selectedObservationID == nil { selectedID = snapshots.first?.sessionID }
         }
-        .sheet(item: $export) { $0 }
+        .sheet(item: $export) { $0.nightModePresentation() }
     }
 
     @ViewBuilder private func replay(_ snap: DashboardReplaySnapshot) -> some View {

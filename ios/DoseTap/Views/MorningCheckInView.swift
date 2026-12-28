@@ -115,6 +115,7 @@ public struct MorningCheckInView: View {
                 // The sheet can be created before its bound entry arrives. Reset the
                 // editor state when the entry or review mode changes.
                 .id("\(editingPainEntry?.entryKey ?? "new")-\(usingSavedPainPattern)")
+                .nightModePresentation()
             }
         }
         // Applied to the outer navigation container so the sheet honors it.

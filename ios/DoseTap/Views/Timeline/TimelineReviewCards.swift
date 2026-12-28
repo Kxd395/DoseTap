@@ -494,7 +494,7 @@ struct TimelineDoseSleepCard: View {
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 16).fill(Color(.secondarySystemBackground)))
-        .sheet(isPresented: $showWindow) { NightOutcomeEditor(sessionDate: sessionDate) }
+        .sheet(isPresented: $showWindow) { NightOutcomeEditor(sessionDate: sessionDate).nightModePresentation() }
         .task(id: request) {
             guard request != nil else { return }
             await model.refresh(sessionDate: sessionDate) { await repo.reviewedNightSleep(sessionDate: $0) }

@@ -380,14 +380,17 @@ struct HistoryQuestionnaireEditor: View {
             .onAppear { if review == nil { load() } }
             .onChange(of: scenePhase) { if $0 != .active { confirming = false } }
             .sheet(isPresented: $formPresented, onDismiss: { if hasDraft && scenePhase == .active { confirming = true } }) {
-                if let review {
-                    if kind == .preSleep {
-                        PreSleepLogView(existingLog: preSleep, historyNight: sessionDate, historyReferenceTime: occurredAt,
-                            onComplete: { preSleepDraft = $0 }, onSkip: {})
-                    } else {
-                        MorningCheckInView(history: review, existing: morning, referenceTime: occurredAt) { morningDraft = $0 }
+                Group {
+                    if let review {
+                        if kind == .preSleep {
+                            PreSleepLogView(existingLog: preSleep, historyNight: sessionDate, historyReferenceTime: occurredAt,
+                                onComplete: { preSleepDraft = $0 }, onSkip: {})
+                        } else {
+                            MorningCheckInView(history: review, existing: morning, referenceTime: occurredAt) { morningDraft = $0 }
+                        }
                     }
                 }
+                .nightModePresentation()
             }
             .alert("Confirm Questionnaire History", isPresented: $confirming) {
                 Button("Cancel", role: .cancel) { }

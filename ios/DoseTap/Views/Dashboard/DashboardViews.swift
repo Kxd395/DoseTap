@@ -190,6 +190,7 @@ struct DashboardTabView: View {
                         .navigationTitle("Dashboard filters")
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showingInspection = false } } }
                 }
+                .nightModePresentation()
             }
             .sheet(item: $resolvingDuplicateGroup) { group in
                 DuplicateResolutionSheet(
@@ -213,6 +214,7 @@ struct DashboardTabView: View {
                         }
                     }
                 )
+                .nightModePresentation()
             }
             .alert("Cloud Sync", isPresented: Binding(
                 get: { cloudSyncError != nil },

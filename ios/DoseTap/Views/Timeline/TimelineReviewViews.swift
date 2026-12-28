@@ -163,15 +163,18 @@ struct TimelineReviewDetailView: View {
             }
         }
         .sheet(isPresented: $showReviewShareSheet) {
-            if let reviewShareImage {
-                CapturePreviewSheet(
-                    title: "Full Review Capture",
-                    image: reviewShareImage
-                ) {
-                    self.reviewShareImage = nil
-                    self.showReviewShareSheet = false
+            Group {
+                if let reviewShareImage {
+                    CapturePreviewSheet(
+                        title: "Full Review Capture",
+                        image: reviewShareImage
+                    ) {
+                        self.reviewShareImage = nil
+                        self.showReviewShareSheet = false
+                    }
                 }
             }
+            .nightModePresentation()
         }
         .alert("Unable to Share Review", isPresented: Binding(
             get: { reviewShareErrorMessage != nil },

@@ -96,6 +96,7 @@ struct ExportCard: View {
         .shadow(radius: 2)
         .sheet(item: $exportSharePayload) { payload in
             ActivityViewController(activityItems: [payload.content])
+                .nightModePresentation()
         }
         .alert("Report unavailable", isPresented: $exportFailed) {
             Button("OK", role: .cancel) { }

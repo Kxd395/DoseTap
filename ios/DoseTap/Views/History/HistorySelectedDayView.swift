@@ -354,6 +354,7 @@ struct SelectedDayView: View {
         }
         .sheet(item: $editingEvent) { event in
             HistoryRecordsEditor(sessionDate: sessionDateString, initialSleepID: event.id, onCommitted: { loadData() })
+                .nightModePresentation()
         }
         .alert("Delete Event?", isPresented: Binding<Bool>(
             get: { eventToDelete != nil },

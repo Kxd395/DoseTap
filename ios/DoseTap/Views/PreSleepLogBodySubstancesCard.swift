@@ -454,6 +454,7 @@ struct Card2BodySubstances: View {
         }
         .sheet(isPresented: $showMedicationPicker) {
             MedicationPickerView()
+                .nightModePresentation()
         }
         .sheet(item: $painEditor) { request in
             GranularPainEntryEditorView(initialEntry: request.entry, replacesInitialEntry: !request.usesSavedPattern,
@@ -465,6 +466,7 @@ struct Card2BodySubstances: View {
                 }
             }
             .id(request.id)
+            .nightModePresentation()
         }
         .alert("Saved pain patterns", isPresented: Binding(
             get: { painPreferenceError != nil },

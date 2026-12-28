@@ -20,7 +20,7 @@ struct DashboardPeriodControls: View {
                 .font(.subheadline.weight(.semibold))
                 .frame(maxWidth: .infinity, minHeight: 44)
         }.accessibilityLabel(model.selectedRange.label).accessibilityIdentifier("dashboard-range-picker")
-            .sheet(isPresented: $reviewingCustom) { DashboardCustomPeriodSheet(model: model) }
+            .sheet(isPresented: $reviewingCustom) { DashboardCustomPeriodSheet(model: model).nightModePresentation() }
     }
 }
 

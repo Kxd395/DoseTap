@@ -235,11 +235,15 @@ struct DataManagementView: View {
                     }
                 }
             }
+            .nightModePresentation()
         }
         .sheet(isPresented: Binding(get: { backupShareURL != nil }, set: { if !$0 { cleanupSharedBackupFile() } })) {
-            if let url = backupShareURL {
-                ActivityViewController(activityItems: [url])
+            Group {
+                if let url = backupShareURL {
+                    ActivityViewController(activityItems: [url])
+                }
             }
+            .nightModePresentation()
         }
         .fileImporter(isPresented: $showRestoreImporter, allowedContentTypes: [.data, .json]) { result in
             switch result {
@@ -274,6 +278,7 @@ struct DataManagementView: View {
                     }
                 }
             }
+            .nightModePresentation()
         }
     }
     

@@ -75,7 +75,7 @@ struct MorningDoseHistoryReviewSection: View {
         .onReceive(SessionRepository.shared.sessionDidChange) { _ in
             Task { await reload() }
         }
-        .sheet(item: $reviewObservation) { DosePatternReviewSheet(model: model, night: $0, unansweredOnly: true) }
+        .sheet(item: $reviewObservation) { DosePatternReviewSheet(model: model, night: $0, unansweredOnly: true).nightModePresentation() }
     }
 
     private func reload() async {

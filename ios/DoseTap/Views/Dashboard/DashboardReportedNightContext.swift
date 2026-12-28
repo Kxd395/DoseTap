@@ -112,6 +112,7 @@ struct DashboardTimingContextControls: View {
                     }
                 }
             }
+            .nightModePresentation()
         }
     }
 }

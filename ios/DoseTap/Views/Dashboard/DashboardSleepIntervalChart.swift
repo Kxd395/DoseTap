@@ -137,6 +137,7 @@ struct DashboardSleepIntervalChart: View {
                     }.navigationTitle("Nearby nights")
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showCandidates = false } } }
                 }
+                .nightModePresentation()
             }
     }
     @ViewBuilder private var zoomButtons: some View {

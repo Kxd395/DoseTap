@@ -24,8 +24,8 @@ struct DaytimeEventView: View {
             }
         }.navigationTitle("Daytime events")
             .onAppear(perform: reload)
-            .sheet(isPresented: $adding, onDismiss: reload) { DaytimeEventEditor() }
-            .sheet(item: $editing, onDismiss: reload) { DaytimeEventEditor(original: $0) }
+            .sheet(isPresented: $adding, onDismiss: reload) { DaytimeEventEditor().nightModePresentation() }
+            .sheet(item: $editing, onDismiss: reload) { DaytimeEventEditor(original: $0).nightModePresentation() }
     }
     private func reload() {
         do { rows = try repository.daytimeEvents().current; failure = nil }

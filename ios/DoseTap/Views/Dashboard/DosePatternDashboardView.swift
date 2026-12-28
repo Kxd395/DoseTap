@@ -111,6 +111,7 @@ struct DosePatternDashboardView: View {
         .sheet(isPresented: $detailPresented) {
             DosePatternDetailSheet(model: model, observationID: model.inspection.selectedObservationID,
                 navigationIDs: rows.map(\.id), select: { model.inspection.selectedObservationID = $0 }, outcome: outcome)
+                .nightModePresentation()
         }
         .onChange(of: mode) { _ in candidates = [] }
         .onChange(of: model.sleepSource) { _ in candidates = [] }

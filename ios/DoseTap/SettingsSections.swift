@@ -337,6 +337,7 @@ extension SettingsView {
             }
             .sheet(item: $exportArchive) { archive in
                 ActivityViewController(activityItems: [archive.url])
+                    .nightModePresentation()
             }
             .onChange(of: settings.notificationsEnabled) { enabled in
                 guard enabled else { return }

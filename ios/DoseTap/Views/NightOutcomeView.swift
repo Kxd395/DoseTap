@@ -61,7 +61,7 @@ struct NightOutcomeButton: View {
                 .font(.subheadline).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         }
         .accessibilityIdentifier(accessibilityID)
-        .sheet(isPresented: $showing, onDismiss: load) { NightOutcomeEditor(sessionDate: sessionDate) }
+        .sheet(isPresented: $showing, onDismiss: load) { NightOutcomeEditor(sessionDate: sessionDate).nightModePresentation() }
         .task(id: sessionDate) { load() }
         .onReceive(repo.sessionDidChange) { load() }
     }

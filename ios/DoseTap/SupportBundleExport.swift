@@ -85,17 +85,23 @@ struct SupportBundleExportView: View {
             }
             .navigationTitle("Support Bundle")
             .sheet(isPresented: $showingMailComposer) {
-                if let bundleURL = exportedBundleURL {
-                    MailComposeView(
-                        bundleURL: bundleURL,
-                        onComplete: { showingMailComposer = false }
-                    )
+                Group {
+                    if let bundleURL = exportedBundleURL {
+                        MailComposeView(
+                            bundleURL: bundleURL,
+                            onComplete: { showingMailComposer = false }
+                        )
+                    }
                 }
+                .nightModePresentation()
             }
             .sheet(isPresented: $showingShareSheet) {
-                if let bundleURL = exportedBundleURL {
-                    ActivityViewController(activityItems: [bundleURL])
+                Group {
+                    if let bundleURL = exportedBundleURL {
+                        ActivityViewController(activityItems: [bundleURL])
+                    }
                 }
+                .nightModePresentation()
             }
         }
         .onReceive(exportManager.$exportedBundleURL) { url in
@@ -188,6 +194,7 @@ struct PrivacyInformationCard: View {
         )
         .sheet(isPresented: $showingPrivacyDetails) {
             PrivacyDetailsSheet()
+                .nightModePresentation()
         }
     }
 }

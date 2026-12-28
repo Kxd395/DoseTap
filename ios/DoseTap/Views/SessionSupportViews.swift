@@ -599,6 +599,7 @@ struct ExpiredDose2ResolutionSheet: View {
                 onCommitted(result)
                 dismiss()
             })
+            .nightModePresentation()
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
@@ -873,72 +874,83 @@ struct DoseButtonsSection: View {
             .disabled(primaryButtonDisabled)
             .sheet(item: $dose1Review) { review in
                 Dose1ReviewSheet(review: review, coordinator: coordinator, onCommitted: handleActionResult)
+                    .nightModePresentation()
             }
             .sheet(item: $dose2Confirmation) { confirmation in
                 Dose2RecordConfirmationSheet(confirmation: confirmation, coordinator: coordinator, onCommitted: handleActionResult)
+                    .nightModePresentation()
             }
             .sheet(item: $workWakeWarning) { warning in
-                if let repository = coordinator.sessionRepo {
-                    WorkWakeWarningSheet(warning: warning, repository: repository, coordinator: coordinator, onResult: handleActionResult)
+                Group {
+                    if let repository = coordinator.sessionRepo {
+                        WorkWakeWarningSheet(warning: warning, repository: repository, coordinator: coordinator, onResult: handleActionResult)
+                    }
                 }
+                .nightModePresentation()
             }
             .sheet(isPresented: $showExpiredDose2Resolution) {
-                if let repository = coordinator.sessionRepo, let dose1Time = core.dose1Time {
-                    ExpiredDose2ResolutionSheet(
-                        dose1Time: dose1Time,
-                        referenceTime: expiredResolutionReferenceTime,
-                        isAlreadyMarkedMissed: core.isSkipped,
-                        repository: repository,
-                        recordOccurrence: { occurrenceTime, reason, notes, workWarning, wakeMethod in
-                            await coordinator.recordDose2Occurrence(
-                                at: occurrenceTime,
-                                warningConfirmed: true,
-                                acknowledgedWorkWarning: workWarning,
-                                reason: reason,
-                                reasonNotes: notes,
-                                surface: .sessionDetail, wakeMethod: wakeMethod
-                            )
-                        },
-                        markMissed: { reason, notes in
-                            await coordinator.skipDose(
-                                reason: reason,
-                                reasonNotes: notes,
-                                surface: .sessionDetail
-                            )
-                        },
-                        onCommitted: handleActionResult
-                    )
+                Group {
+                    if let repository = coordinator.sessionRepo, let dose1Time = core.dose1Time {
+                        ExpiredDose2ResolutionSheet(
+                            dose1Time: dose1Time,
+                            referenceTime: expiredResolutionReferenceTime,
+                            isAlreadyMarkedMissed: core.isSkipped,
+                            repository: repository,
+                            recordOccurrence: { occurrenceTime, reason, notes, workWarning, wakeMethod in
+                                await coordinator.recordDose2Occurrence(
+                                    at: occurrenceTime,
+                                    warningConfirmed: true,
+                                    acknowledgedWorkWarning: workWarning,
+                                    reason: reason,
+                                    reasonNotes: notes,
+                                    surface: .sessionDetail, wakeMethod: wakeMethod
+                                )
+                            },
+                            markMissed: { reason, notes in
+                                await coordinator.skipDose(
+                                    reason: reason,
+                                    reasonNotes: notes,
+                                    surface: .sessionDetail
+                                )
+                            },
+                            onCommitted: handleActionResult
+                        )
+                    }
                 }
+                .nightModePresentation()
             }
             .sheet(item: $reasonCaptureMode) { mode in
-                if mode == .earlyDose {
-                    EarlyDoseOverrideSheet(minutesRemaining: earlyDoseMinutes, onConfirm: { reason, notes, wakeMethod in
-                        Task {
-                            let result = await coordinator.takeDose2(override: .earlyConfirmed,
-                                reason: reason, reasonNotes: notes, surface: .sessionDetail, wakeMethod: wakeMethod)
-                            handleActionResult(result)
-                            reasonCaptureMode = nil
-                        }
-                    }, onCancel: { reasonCaptureMode = nil })
-                } else {
-                Dose2OutcomeReasonSheet(
-                    mode: mode,
-                    onConfirm: { reason, notes in
-                        Task {
-                            let result: DoseActionCoordinator.ActionResult
-                            switch mode {
-                            case .skipDose:
-                                result = await coordinator.skipDose(reason: reason, reasonNotes: notes)
-                            case .earlyDose:
-                                return // Early dosing uses the hold confirmation above.
+                Group {
+                    if mode == .earlyDose {
+                        EarlyDoseOverrideSheet(minutesRemaining: earlyDoseMinutes, onConfirm: { reason, notes, wakeMethod in
+                            Task {
+                                let result = await coordinator.takeDose2(override: .earlyConfirmed,
+                                    reason: reason, reasonNotes: notes, surface: .sessionDetail, wakeMethod: wakeMethod)
+                                handleActionResult(result)
+                                reasonCaptureMode = nil
                             }
-                            handleActionResult(result)
-                            reasonCaptureMode = nil
-                        }
-                    },
-                    onCancel: { reasonCaptureMode = nil }
-                )
+                        }, onCancel: { reasonCaptureMode = nil })
+                    } else {
+                        Dose2OutcomeReasonSheet(
+                            mode: mode,
+                            onConfirm: { reason, notes in
+                                Task {
+                                    let result: DoseActionCoordinator.ActionResult
+                                    switch mode {
+                                    case .skipDose:
+                                        result = await coordinator.skipDose(reason: reason, reasonNotes: notes)
+                                    case .earlyDose:
+                                        return // Early dosing uses the hold confirmation above.
+                                    }
+                                    handleActionResult(result)
+                                    reasonCaptureMode = nil
+                                }
+                            },
+                            onCancel: { reasonCaptureMode = nil }
+                        )
+                    }
                 }
+                .nightModePresentation()
             }
 
             if let actionFeedback {
@@ -1443,12 +1455,15 @@ struct WorkWakeWarningSheet: View {
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                     .sheet(item: $dose2Confirmation) { confirmation in
-                        if let coordinator {
-                            Dose2RecordConfirmationSheet(confirmation: confirmation, coordinator: coordinator) { result in
-                                onResult(result)
-                                dismiss()
+                        Group {
+                            if let coordinator {
+                                Dose2RecordConfirmationSheet(confirmation: confirmation, coordinator: coordinator) { result in
+                                    onResult(result)
+                                    dismiss()
+                                }
                             }
                         }
+                        .nightModePresentation()
                     }
                 }
                 Section {

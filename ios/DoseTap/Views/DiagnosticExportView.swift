@@ -113,9 +113,12 @@ struct DiagnosticExportView: View {
             loadAvailableSessions()
         }
         .sheet(isPresented: $showShareSheet) {
-            if let url = exportURL {
-                ActivityViewController(activityItems: [url])
+            Group {
+                if let url = exportURL {
+                    ActivityViewController(activityItems: [url])
+                }
             }
+            .nightModePresentation()
         }
     }
     
