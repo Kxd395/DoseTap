@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // Extracted from SettingsView.swift — Data management and session deletion
 
@@ -13,11 +14,51 @@ struct DataManagementView: View {
     @State private var showClearTonightFailure = false
     @State private var showClearAllEventsConfirmation = false
     @State private var showClearOldDataConfirmation = false
+    @State private var showBackupPassphraseSheet = false
+    @State private var showRestoreImporter = false
+    @State private var showRestorePassphraseSheet = false
+    @State private var pendingRestoreURL: URL?
+    @State private var backupPassphrase = ""
+    @State private var backupPassphraseConfirm = ""
+    @State private var restorePassphrase = ""
+    @State private var backupShareURL: URL?
+    @State private var backupStatusMessage: String?
+    @State private var backupErrorMessage: String?
     
     private let sessionRepo = SessionRepository.shared
     
     var body: some View {
         List {
+            // Encrypted Local Backup & Restore Section (DOSETAP-107)
+            Section {
+                Button {
+                    backupPassphrase = ""
+                    backupPassphraseConfirm = ""
+                    backupErrorMessage = nil
+                    showBackupPassphraseSheet = true
+                } label: {
+                    Label("Create Encrypted Local Backup…", systemImage: "lock.doc")
+                }
+
+                Button {
+                    restorePassphrase = ""
+                    backupErrorMessage = nil
+                    showRestoreImporter = true
+                } label: {
+                    Label("Restore From Encrypted Backup…", systemImage: "arrow.counterclockwise.circle")
+                }
+
+                if let msg = backupStatusMessage {
+                    Text(msg)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Encrypted Backup & Restore")
+            } footer: {
+                Text("Creates a password-encrypted AES-256-GCM snapshot of all local dosing, sleep, check-in, symptom, supply, and physician review tables. DoseTap cannot recover a forgotten passphrase.")
+            }
+
             // Quick Actions Section
             Section {
                 Button {
@@ -168,6 +209,72 @@ struct DataManagementView: View {
         } message: {
             Text("This will delete all sessions and events older than 30 days.")
         }
+        .alert("Backup Error", isPresented: Binding(get: { backupErrorMessage != nil }, set: { if !$0 { backupErrorMessage = nil } })) {
+            Button("OK", role: .cancel) { backupErrorMessage = nil }
+        } message: {
+            Text(backupErrorMessage ?? "")
+        }
+        .sheet(isPresented: $showBackupPassphraseSheet) {
+            NavigationStack {
+                Form {
+                    Section {
+                        SecureField("Passphrase (8+ characters)", text: $backupPassphrase)
+                        SecureField("Confirm passphrase", text: $backupPassphraseConfirm)
+                    } footer: {
+                        Text("Store this passphrase safely. Without it, the encrypted backup cannot be decrypted.")
+                    }
+                }
+                .navigationTitle("Encrypt Local Backup")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { showBackupPassphraseSheet = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Create") { createEncryptedBackup() }
+                            .disabled(backupPassphrase.trimmingCharacters(in: .whitespacesAndNewlines).count < 8 || backupPassphrase != backupPassphraseConfirm)
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: Binding(get: { backupShareURL != nil }, set: { if !$0 { cleanupSharedBackupFile() } })) {
+            if let url = backupShareURL {
+                ActivityViewController(activityItems: [url])
+            }
+        }
+        .fileImporter(isPresented: $showRestoreImporter, allowedContentTypes: [.data, .json]) { result in
+            switch result {
+            case .success(let url):
+                pendingRestoreURL = url
+                restorePassphrase = ""
+                showRestorePassphraseSheet = true
+            case .failure(let error):
+                backupErrorMessage = error.localizedDescription
+            }
+        }
+        .sheet(isPresented: $showRestorePassphraseSheet) {
+            NavigationStack {
+                Form {
+                    Section {
+                        SecureField("Backup passphrase", text: $restorePassphrase)
+                    } footer: {
+                        Text("Restoring replaces your current local database after verifying integrity. If the passphrase is wrong or the file is damaged, your current records remain unchanged.")
+                    }
+                }
+                .navigationTitle("Restore Backup")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") {
+                            pendingRestoreURL = nil
+                            showRestorePassphraseSheet = false
+                        }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Restore") { performEncryptedRestore() }
+                            .disabled(restorePassphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+        }
     }
     
     private func loadSessions() {
@@ -210,6 +317,48 @@ struct DataManagementView: View {
     private func clearOldData() {
         if !sessionRepo.clearOldData(olderThanDays: 30) { showHistoryChangeFailure = true }
         loadSessions()
+    }
+
+    private func createEncryptedBackup() {
+        let filename = "DoseTap-backup-\(ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")).dosetapbackup"
+        let outURL = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        do {
+            let meta = try EventStorage.shared.createEncryptedBackup(passphrase: backupPassphrase, to: outURL)
+            backupPassphrase = ""
+            backupPassphraseConfirm = ""
+            showBackupPassphraseSheet = false
+            backupShareURL = outURL
+            backupStatusMessage = "Encrypted backup created (\(ByteCountFormatter.string(fromByteCount: Int64(meta.byteCount), countStyle: .file)), schema v\(meta.schemaVersion))."
+        } catch {
+            showBackupPassphraseSheet = false
+            backupErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func cleanupSharedBackupFile() {
+        if let url = backupShareURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+        backupShareURL = nil
+    }
+
+    private func performEncryptedRestore() {
+        guard let url = pendingRestoreURL else { return }
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { url.stopAccessingSecurityScopedResource() }
+            pendingRestoreURL = nil
+            restorePassphrase = ""
+            showRestorePassphraseSheet = false
+        }
+        do {
+            let meta = try EventStorage.shared.restoreEncryptedBackup(from: url, passphrase: restorePassphrase)
+            sessionRepo.refreshForTimeChange()
+            loadSessions()
+            backupStatusMessage = "Restored encrypted backup from \(meta.createdAtUTC) (schema v\(meta.schemaVersion))."
+        } catch {
+            backupErrorMessage = error.localizedDescription
+        }
     }
 }
 
