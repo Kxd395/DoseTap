@@ -997,4 +997,51 @@ final class Wave1P0RegressionTests: XCTestCase {
         XCTAssertEqual(restoredEvents.first?.notes, "backup test")
         XCTAssertEqual(target.fetchDoseEvents(sessionKey: "2026-12-24").count, 0, "Restored DB should replace previous target cleanly.")
     }
+
+    // MARK: DOSETAP-127 — Morning pain.any decoupling, explicit answer tracking & WeeklyPlanner target alignment
+
+    func test_morningCheckIn_nonPainPhysicalSymptomsKeepPainAnyFalse_andUntouchedDefaultsAreNotNormalizedAsConfirmed() throws {
+        let dbPath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dosetap-p1-127-\(UUID().uuidString).sqlite").path
+        defer {
+            try? FileManager.default.removeItem(atPath: dbPath)
+            try? FileManager.default.removeItem(atPath: dbPath + "-wal")
+            try? FileManager.default.removeItem(atPath: dbPath + "-shm")
+        }
+
+        let storage = EventStorage(dbPath: dbPath)
+        let repo = SessionRepository(storage: storage)
+        let model = MorningCheckInViewModel(sessionId: "sess-127", sessionDate: "2026-12-25", loadRememberedSettings: false)
+        // User explicitly answers ONLY sleepQuality and reports reflux (non-pain physical symptom)
+        model.sleepQuality = 4.5
+        model.hasPhysicalSymptoms = true
+        model.refluxBurden = .moderate
+
+        XCTAssertTrue(repo.saveMorningCheckIn(model.toStoredCheckIn(), sessionDateOverride: "2026-12-25"))
+        let saved = try XCTUnwrap(repo.fetchMorningCheckIn(for: "2026-12-25"))
+        let responses = storage.morningResponsesByQuestionID(saved)
+
+        XCTAssertEqual(responses["physical_symptoms.any"] as? Bool, true)
+        XCTAssertEqual(responses["pain.any"] as? Bool, false, "Reflux-only physical symptoms must NOT set pain.any=true.")
+        XCTAssertEqual(responses["sleep.reflux_burden"] as? String, "moderate")
+        XCTAssertEqual(responses["sleep.quality"] as? Double, 4.5)
+        XCTAssertNil(responses["overall.mood"], "Untouched morning default 'mood' must not be normalized as a confirmed observation.")
+        XCTAssertNil(responses["mental.clarity"], "Untouched morning default 'mental.clarity' must not be normalized as a confirmed observation.")
+        let explicit = responses["questionnaire.explicitly_answered_fields"] as? [String] ?? []
+        XCTAssertEqual(explicit, ["sleep.quality"])
+
+        // Now add an actual pain entry and verify pain.any flips to true
+        model.upsertPainEntries([.init(area: .lowerBack, side: .both, intensity: 6, sensations: [.aching])], replacingEntryKey: nil)
+        XCTAssertTrue(repo.saveMorningCheckIn(model.toStoredCheckIn(), sessionDateOverride: "2026-12-25"))
+        let savedWithPain = try XCTUnwrap(repo.fetchMorningCheckIn(for: "2026-12-25"))
+        let responsesWithPain = storage.morningResponsesByQuestionID(savedWithPain)
+        XCTAssertEqual(responsesWithPain["pain.any"] as? Bool, true, "Reported pain entry must set pain.any=true.")
+    }
+
+    func test_weeklyPlanner_usesConfiguredTargetInsteadOfHardcoded165() {
+        let planner = WeeklyPlanner.shared
+        let plan = planner.generatePlan(baseline: nil, strategy: .baseline, currentTarget: 210)
+        XCTAssertEqual(plan.days.count, 7)
+        XCTAssertTrue(plan.days.allSatisfy { $0.targetIntervalMinutes == 210 }, "Baseline fallback without TTFW must respect user's configured target (210m).")
+    }
 }

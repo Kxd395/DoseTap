@@ -18,17 +18,46 @@ class MorningCheckInViewModel: ObservableObject {
     private let originalStressContext: [String: Any]
     private let originalTimingContext: [String: Any]
 
-    @Published var sleepQuality: Double = 3
-    @Published var feelRested: RestedLevel = .moderate
-    @Published var grogginess: GrogginessLevel = .mild
-    @Published var sleepInertiaDuration: SleepInertiaDuration = .fiveToFifteen
-    @Published var mentalClarity: Int = 5
-    @Published var mood: MoodLevel = .neutral
+    static let trackedDefaultedQuestionIDs: [String] = [
+        "sleep.quality",
+        "sleep.rested",
+        "sleep.grogginess",
+        "sleep.inertia_duration",
+        "sleep.dream_recall",
+        "overall.mood",
+        "overall.anxiety",
+        "overall.energy",
+        "mental.clarity"
+    ]
+
+    /// Core morning question IDs explicitly touched or confirmed by the user (DOSETAP-127).
+    @Published private(set) var explicitlyAnsweredFields: Set<String> = []
+
+    @Published var sleepQuality: Double = 3 {
+        didSet { recordExplicitAnswer("sleep.quality") }
+    }
+    @Published var feelRested: RestedLevel = .moderate {
+        didSet { recordExplicitAnswer("sleep.rested") }
+    }
+    @Published var grogginess: GrogginessLevel = .mild {
+        didSet { recordExplicitAnswer("sleep.grogginess") }
+    }
+    @Published var sleepInertiaDuration: SleepInertiaDuration = .fiveToFifteen {
+        didSet { recordExplicitAnswer("sleep.inertia_duration") }
+    }
+    @Published var mentalClarity: Int = 5 {
+        didSet { recordExplicitAnswer("mental.clarity") }
+    }
+    @Published var mood: MoodLevel = .neutral {
+        didSet { recordExplicitAnswer("overall.mood") }
+    }
     @Published var stressLevel: Int?
     @Published var stressDrivers: [PreSleepLogAnswers.StressDriver] = []
     @Published var stressProgression: PreSleepLogAnswers.StressProgression?
     @Published var stressNotes: String = ""
-    @Published var readinessForDay: Int = 3
+    @Published var readinessForDay: Int = 3 {
+        didSet { recordExplicitAnswer("overall.energy") }
+    }
     @Published var nightType: NightType = .unsure
     @Published var firstNightOffAfterWorkBlock: Bool = false
     @Published var wakeType: WakeType = .unsure
@@ -96,8 +125,12 @@ class MorningCheckInViewModel: ObservableObject {
     @Published var hadAutomaticBehavior: Bool = false
     @Published var fellOutOfBed: Bool = false
     @Published var hadConfusionOnWaking: Bool = false
-    @Published var dreamRecall: DreamRecallType = .none
-    @Published var anxietyLevel: AnxietyLevel = .none
+    @Published var dreamRecall: DreamRecallType = .none {
+        didSet { recordExplicitAnswer("sleep.dream_recall") }
+    }
+    @Published var anxietyLevel: AnxietyLevel = .none {
+        didSet { recordExplicitAnswer("overall.anxiety") }
+    }
     @Published var notes: String = ""
     @Published var rememberSettings: Bool = false
     @Published var showDeepDive: Bool = false
@@ -222,6 +255,11 @@ class MorningCheckInViewModel: ObservableObject {
         } else { sleepingContext.plan = plannedSetup }
         hydrateStressState(from: originalStressContext)
         hydrateTimingContextState(from: originalTimingContext)
+        if let savedExplicit = originalTimingContext["explicitlyAnsweredFields"] as? [String] {
+            self.explicitlyAnsweredFields = Set(savedExplicit)
+        } else {
+            self.explicitlyAnsweredFields = Set(Self.trackedDefaultedQuestionIDs)
+        }
         if existing.usedSleepTherapy {
             self.showSleepTherapySection = true
         }
@@ -250,6 +288,15 @@ class MorningCheckInViewModel: ObservableObject {
             return stored
         }
         return true
+    }
+
+    private func recordExplicitAnswer(_ questionID: String) {
+        guard !suppressEditTracking else { return }
+        explicitlyAnsweredFields.insert(questionID)
+    }
+
+    func markQuestionAnswered(_ questionID: String) {
+        explicitlyAnsweredFields.insert(questionID)
     }
 
     func saveSettingsForNextTime() {
@@ -523,7 +570,9 @@ class MorningCheckInViewModel: ObservableObject {
         let submittedTakenReason = isHistory ? dose2TakenReason?.rawValue : selectedDose2TakenReasonRawValue
         let submittedReasonNotes = isHistory ? normalizedDose2ReasonNotes : selectedDose2ReasonNotes
         var timingContextJson: String? = nil
-        if nightType != .unsure
+        var dict = originalTimingContext
+        dict["explicitlyAnsweredFields"] = Array(explicitlyAnsweredFields).sorted()
+        let hasExtraTimingContext = nightType != .unsure
             || firstNightOffAfterWorkBlock
             || wakeType != .unsure
             || nextDayDemand != .unsure
@@ -533,8 +582,8 @@ class MorningCheckInViewModel: ObservableObject {
             || dose2SkippedReason != .unsure
             || hasWorkSafetyContext
             || hasClinicalContext
-            || submittedReasonNotes != nil {
-            var dict = originalTimingContext
+            || submittedReasonNotes != nil
+        if hasExtraTimingContext {
             dict["nightType"] = nightType.rawValue
             dict["firstNightOffAfterWorkBlock"] = firstNightOffAfterWorkBlock
             dict["wakeType"] = wakeType.rawValue
@@ -605,9 +654,9 @@ class MorningCheckInViewModel: ObservableObject {
                     "pharmacogenomicNotes"
                 ].forEach { dict.removeValue(forKey: $0) }
             }
-            if let data = try? JSONSerialization.data(withJSONObject: dict) {
-                timingContextJson = String(data: data, encoding: .utf8)
-            }
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: dict) {
+            timingContextJson = String(data: data, encoding: .utf8)
         }
 
         return SQLiteStoredMorningCheckIn(

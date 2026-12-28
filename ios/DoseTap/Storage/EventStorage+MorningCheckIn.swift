@@ -8,17 +8,25 @@ import os.log
 extension EventStorage {
 
     func morningResponsesByQuestionID(_ checkIn: StoredMorningCheckIn) -> [String: Any] {
+        let physical = jsonDictionary(from: checkIn.physicalSymptomsJson)
+        let timing = jsonDictionary(from: checkIn.timingContextJson)
+        let explicitFields = (timing["explicitlyAnsweredFields"] as? [String]).map(Set.init)
+
+        let coreDefaultedAnswers: [(String, Any)] = [
+            ("sleep.quality", checkIn.sleepQuality),
+            ("sleep.rested", checkIn.feelRested),
+            ("sleep.grogginess", checkIn.grogginess),
+            ("sleep.inertia_duration", checkIn.sleepInertiaDuration),
+            ("sleep.dream_recall", checkIn.dreamRecall),
+            ("overall.mood", checkIn.mood),
+            ("overall.anxiety", checkIn.anxietyLevel),
+            ("overall.energy", checkIn.readinessForDay),
+            ("mental.clarity", checkIn.mentalClarity)
+        ]
+
         var responses: [String: Any] = [
-            "sleep.quality": checkIn.sleepQuality,
-            "sleep.rested": checkIn.feelRested,
-            "sleep.grogginess": checkIn.grogginess,
-            "sleep.inertia_duration": checkIn.sleepInertiaDuration,
-            "sleep.dream_recall": checkIn.dreamRecall,
-            "overall.mood": checkIn.mood,
-            "overall.anxiety": checkIn.anxietyLevel,
-            "overall.energy": checkIn.readinessForDay,
-            "mental.clarity": checkIn.mentalClarity,
-            "pain.any": checkIn.hasPhysicalSymptoms,
+            "physical_symptoms.any": checkIn.hasPhysicalSymptoms,
+            "pain.any": hasReportedPain(in: physical, hasPhysicalSymptoms: checkIn.hasPhysicalSymptoms),
             "respiratory.any": checkIn.hasRespiratorySymptoms,
             "narcolepsy.sleep_paralysis": checkIn.hadSleepParalysis,
             "narcolepsy.hallucinations": checkIn.hadHallucinations,
@@ -28,6 +36,22 @@ extension EventStorage {
             "sleep_therapy.used": checkIn.usedSleepTherapy,
             "sleep_environment.any": checkIn.hasSleepEnvironment
         ]
+        if let explicitFields {
+            var defaulted: [String] = []
+            for (key, value) in coreDefaultedAnswers {
+                if explicitFields.contains(key) {
+                    responses[key] = value
+                } else {
+                    defaulted.append(key)
+                }
+            }
+            responses["questionnaire.explicitly_answered_fields"] = Array(explicitFields).sorted()
+            responses["questionnaire.defaulted_fields"] = defaulted.sorted()
+        } else {
+            for (key, value) in coreDefaultedAnswers {
+                responses[key] = value
+            }
+        }
         if let stressLevel = checkIn.stressLevel {
             responses["overall.stress"] = stressLevel
         }
@@ -43,8 +67,6 @@ extension EventStorage {
         if let notes = stress["notes"] as? String, !notes.isEmpty {
             responses["morning.stress.notes"] = notes
         }
-
-        let physical = jsonDictionary(from: checkIn.physicalSymptomsJson)
         if let entries = physical["painEntries"] as? [[String: Any]], !entries.isEmpty {
             responses["pain.entries"] = entries
 
@@ -118,7 +140,6 @@ extension EventStorage {
         if let value = environment["sleepAids"] as? String { responses["sleep_environment.sleep_aids"] = value }
         if let value = environment["notes"] as? String, !value.isEmpty { responses["sleep_environment.notes"] = value }
 
-        let timing = jsonDictionary(from: checkIn.timingContextJson)
         if let value = timing["nightType"] as? String, !value.isEmpty { responses["night.type"] = value }
         if let value = timing["firstNightOffAfterWorkBlock"] as? Bool { responses["night.first_off_after_work_block"] = value }
         if let value = timing["wakeType"] as? String, !value.isEmpty { responses["wake.type"] = value }
@@ -145,6 +166,43 @@ extension EventStorage {
 
         if let value = checkIn.notes, !value.isEmpty { responses["notes.anything_else"] = value }
         return responses
+    }
+
+    private func hasReportedPain(in physical: [String: Any], hasPhysicalSymptoms: Bool) -> Bool {
+        guard hasPhysicalSymptoms else { return false }
+        if let entries = physical["painEntries"] as? [[String: Any]] {
+            let hasNonZeroEntry = entries.contains { item in
+                if let value = item["intensity"] as? Int { return value > 0 }
+                if let value = item["intensity"] as? Double { return value > 0 }
+                return true
+            }
+            if hasNonZeroEntry { return true }
+        }
+        if let locations = physical["painLocations"] as? [String], !locations.isEmpty {
+            return true
+        }
+        if let severity = physical["painSeverity"] as? Int, severity > 0 {
+            return true
+        }
+        if let hasHeadache = physical["hasHeadache"] as? Bool, hasHeadache {
+            return true
+        }
+        if let isMigraine = physical["isMigraine"] as? Bool, isMigraine {
+            return true
+        }
+        if let burden = symptomBurdenValue(from: physical["painBurden"])?.lowercased(),
+           burden != "none", burden != "unsure" {
+            return true
+        }
+        if let stiffness = (physical["muscleStiffness"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !stiffness.isEmpty, stiffness != "none" {
+            return true
+        }
+        if let soreness = (physical["muscleSoreness"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !soreness.isEmpty, soreness != "none" {
+            return true
+        }
+        return false
     }
 
     private func symptomBurdenValue(from value: Any?) -> String? {
