@@ -371,6 +371,7 @@ final class DiagnosticLoggerTests: XCTestCase {
 
     func test_convenience_logPhaseEntered() async {
         let logger = DiagnosticLogger.shared
+        await logger.updateSettings(isEnabled: true, tier2Enabled: true, tier3Enabled: false)
         let testSessionId = "unit-test-\(UUID().uuidString)"
         await logger.logPhaseEntered(
             sessionId: testSessionId,
@@ -387,6 +388,23 @@ final class DiagnosticLoggerTests: XCTestCase {
         }
 
         try? FileManager.default.removeItem(at: eventsPath.deletingLastPathComponent())
+    }
+
+    func test_centralTier2Enforcement_blocksDirectCheckinAndPreSleepEventsWhenTier2Disabled() async {
+        let logger = DiagnosticLogger.shared
+        await logger.updateSettings(isEnabled: true, tier2Enabled: false, tier3Enabled: false)
+        let testSessionId = "unit-test-tier2-\(UUID().uuidString)"
+
+        // Direct generic log(...) calls for Tier 2 events must be blocked centrally (P1-05)
+        await logger.log(.checkinCompleted, sessionId: testSessionId)
+        await logger.log(.preSleepLogSaved, sessionId: testSessionId)
+        await logger.log(.sleepEventLogged, sessionId: testSessionId)
+
+        let eventsPath = await logger.eventsFilePath(for: testSessionId)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: eventsPath.path), "Direct Tier 2 events must be suppressed when tier2Enabled=false.")
+
+        // Re-enable for clean state
+        await logger.updateSettings(isEnabled: true, tier2Enabled: true, tier3Enabled: false)
     }
 
     func test_pruneOldSessions_usesActualTimestampsForUUIDSessionsNotLexicographicalPrefix() async throws {

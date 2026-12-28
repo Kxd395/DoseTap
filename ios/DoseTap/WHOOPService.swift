@@ -117,6 +117,7 @@ final class WHOOPService: NSObject, ObservableObject {
     
     private override init() {
         super.init()
+        #if DEBUG
         loadTokensFromKeychain()
         updateConnectionState()
         // SwiftUI may create this service while rendering. Publish settings afterward.
@@ -124,6 +125,15 @@ final class WHOOPService: NSObject, ObservableObject {
             guard let self, UserSettingsManager.shared.whoopEnabled != self.isConnected else { return }
             UserSettingsManager.shared.whoopEnabled = self.isConnected
         }
+        #else
+        // Release builds gate WHOOP until backend OAuth brokering ships (DOSETAP-12, P1-09).
+        isConnected = false
+        Task { @MainActor in
+            if UserSettingsManager.shared.whoopEnabled {
+                UserSettingsManager.shared.whoopEnabled = false
+            }
+        }
+        #endif
     }
     
     // MARK: - Public API
@@ -392,6 +402,9 @@ final class WHOOPService: NSObject, ObservableObject {
     
     /// Make authenticated API request with resilient retry
     func apiRequest<T: Decodable>(_ endpoint: String, type: T.Type, maxRetries: Int = 2) async throws -> T {
+        #if !DEBUG
+        throw WHOOPError.notAuthenticated
+        #else
         try await refreshTokenIfNeeded()
         
         guard let token = accessToken, !token.isEmpty else {
@@ -465,6 +478,7 @@ final class WHOOPService: NSObject, ObservableObject {
         
         Self.logger.error("WHOOP API failed after \(maxRetries + 1) attempts: \(endpoint, privacy: .public)")
         throw lastError
+        #endif
     }
 
     private func makeAuthenticatedRequest(endpoint: String, token: String) throws -> URLRequest {

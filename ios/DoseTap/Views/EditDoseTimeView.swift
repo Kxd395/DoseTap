@@ -230,6 +230,7 @@ struct HistoryRecordsEditor: View {
             .onChange(of: scenePhase) { if $0 != .active { confirming = false; removing = false } }
             .sheet(item: $questionnaire, onDismiss: { load(); onCommitted() }) { kind in
                 HistoryQuestionnaireEditor(sessionDate: sessionDate, kind: kind, onCommitted: onCommitted)
+                    .nightModePresentation()
             }
             .sheet(isPresented: $showNightDosesEditor) {
                 NightDosesEditorSheet(

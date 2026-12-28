@@ -1213,4 +1213,52 @@ final class Wave1P0RegressionTests: XCTestCase {
         XCTAssertNil(summary.lastFoodToDose1Minutes, "Unknown Dose 1 time must not generate food-to-dose1 duration.")
         XCTAssertNil(summary.lastFoodToDose2Minutes, "Unknown Dose 2 time must not generate food-to-dose2 duration.")
     }
+
+    func test_interruptedRestoreStartupRecovery_restoresPreRestoreSnapshotAutomatically() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dosetap-p0-04-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let livePath = dir.appendingPathComponent("live.sqlite").path
+        let backupSnapshotURL = EventStorage.preRestoreRecoveryURL(for: livePath)
+
+        // Create a valid self-contained pre-restore backup file on disk containing a clinical dose event
+        do {
+            let seed = EventStorage(dbPath: backupSnapshotURL.path)
+            let d1 = Date(timeIntervalSince1970: 1_766_950_000)
+            seed.insertDoseEvent(eventType: "dose1", timestamp: d1, sessionDate: "2026-12-27", sessionId: UUID().uuidString, metadata: "{\"amount_mg\":4500}")
+            if let db = seed.db {
+                sqlite3_wal_checkpoint_v2(db, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
+            }
+        }
+        try? FileManager.default.removeItem(atPath: backupSnapshotURL.path + "-wal")
+        try? FileManager.default.removeItem(atPath: backupSnapshotURL.path + "-shm")
+
+        // Simulate crash mid-restore where live DB is corrupted/truncated while .pre-restore.bak remains intact
+        try Data("corrupted-interrupted-bytes".utf8).write(to: URL(fileURLWithPath: livePath))
+
+        // Initializing EventStorage must automatically recover .pre-restore.bak and preserve the dose event
+        let recovered = EventStorage(dbPath: livePath)
+        XCTAssertNil(recovered.databaseInitializationFailure, "Startup recovery should open cleanly after interrupted restore.")
+        XCTAssertEqual(recovered.fetchDoseEvents(sessionKey: "2026-12-27").count, 1, "Recovered DB must preserve pre-restore clinical dose record.")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backupSnapshotURL.path), "Recovery backup should be consumed once restored.")
+    }
+
+    func test_encryptedRestore_rejectsUnboundedKdfIterations() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dosetap-p1-06-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let livePath = dir.appendingPathComponent("live.sqlite").path
+        let storage = EventStorage(dbPath: livePath)
+        let badURL = dir.appendingPathComponent("excess-iter.dosetapbackup")
+        let badJSON = """
+        {"formatVersion":1,"appVersion":"0.5.1","schemaVersion":5,"createdAtUTC":"2026-12-28T00:00:00Z","kdf":"pbkdf2-hmac-sha256","iterations":5000000,"saltBase64":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","plaintextSHA256":"00","ciphertextBase64":"AAAA"}
+        """
+        try Data(badJSON.utf8).write(to: badURL)
+
+        XCTAssertThrowsError(try storage.restoreEncryptedBackup(from: badURL, passphrase: "CorrectHorse-2026!")) { err in
+            XCTAssertEqual(err as? EncryptedBackupError, .invalidEnvelope, "Iterations above maxIterations must be rejected before key derivation.")
+        }
+    }
 }

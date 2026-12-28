@@ -745,10 +745,16 @@ enum EncryptedBackupCrypto {
     static let kdfName = "pbkdf2-hmac-sha256"
     static let defaultIterations = 200_000
     static let minIterations = 100_000
+    static let maxIterations = 1_000_000
+    static let maxBackupBytes = 100 * 1024 * 1024 // 100 MB upper bound (P1-06)
     static let saltByteCount = 32
     static let keyByteCount = 32
 
     static func deriveKey(passphrase: String, salt: Data, iterations: Int) throws -> SymmetricKey {
+        guard iterations >= minIterations, iterations <= maxIterations,
+              let iterUInt32 = UInt32(exactly: iterations) else {
+            throw EncryptedBackupError.invalidEnvelope
+        }
         let passwordBytes = Array(passphrase.utf8)
         let saltBytes = Array(salt)
         var derived = [UInt8](repeating: 0, count: keyByteCount)
@@ -759,7 +765,7 @@ enum EncryptedBackupCrypto {
             saltBytes,
             saltBytes.count,
             CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
-            UInt32(iterations),
+            iterUInt32,
             &derived,
             derived.count
         )
@@ -868,14 +874,56 @@ extension EventStorage {
         )
     }
 
-    /// Verify and atomically restore a password-encrypted DoseTap backup, preserving current data on any error (DOSETAP-107).
+    static func preRestoreRecoveryURL(for dbPath: String) -> URL {
+        URL(fileURLWithPath: dbPath + ".pre-restore.bak")
+    }
+
+    /// Startup recovery if the process was interrupted during a restore swap (P0-04).
+    /// If `.pre-restore.bak` exists and the live database is missing or fails `PRAGMA quick_check`,
+    /// atomically restore the preserved live snapshot before opening.
+    func recoverInterruptedRestoreIfNeeded() {
+        guard !dbPath.isEmpty, dbPath != ":memory:" else { return }
+        let fm = FileManager.default
+        let liveURL = URL(fileURLWithPath: dbPath)
+        let backupURL = Self.preRestoreRecoveryURL(for: dbPath)
+        guard fm.fileExists(atPath: backupURL.path) else { return }
+
+        let liveUsable = fm.fileExists(atPath: dbPath) && quickCheckDatabase(at: dbPath)
+        if liveUsable {
+            try? fm.removeItem(at: backupURL)
+            return
+        }
+
+        storageLog.warning("Detected interrupted restore state; recovering pre-restore database snapshot")
+        for suffix in ["-wal", "-shm"] {
+            let p = dbPath + suffix
+            if fm.fileExists(atPath: p) { try? fm.removeItem(atPath: p) }
+        }
+        if fm.fileExists(atPath: dbPath) {
+            _ = try? fm.replaceItemAt(liveURL, withItemAt: backupURL, backupItemName: nil, options: .usingNewMetadataOnly)
+        } else {
+            try? fm.moveItem(at: backupURL, to: liveURL)
+        }
+    }
+
+    /// Verify and crash-atomically restore a password-encrypted DoseTap backup,
+    /// preserving current data across both errors and process interruption (DOSETAP-107, P0-04, P1-06, P1-07).
     @discardableResult
     public func restoreEncryptedBackup(from sourceURL: URL, passphrase: String) throws -> EncryptedBackupMetadata {
         let trimmed = passphrase.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw EncryptedBackupError.weakPassphrase }
         guard !dbPath.isEmpty, dbPath != ":memory:" else { throw EncryptedBackupError.databaseUnavailable }
 
+        if let fileSize = try? sourceURL.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+           fileSize > EncryptedBackupCrypto.maxBackupBytes {
+            throw EncryptedBackupError.invalidEnvelope
+        }
+
         let encoded = try Data(contentsOf: sourceURL)
+        guard encoded.count <= EncryptedBackupCrypto.maxBackupBytes else {
+            throw EncryptedBackupError.invalidEnvelope
+        }
+
         let envelope: EncryptedBackupEnvelope
         do {
             envelope = try JSONDecoder().decode(EncryptedBackupEnvelope.self, from: encoded)
@@ -891,6 +939,7 @@ extension EventStorage {
         }
         guard envelope.kdf == EncryptedBackupCrypto.kdfName,
               envelope.iterations >= EncryptedBackupCrypto.minIterations,
+              envelope.iterations <= EncryptedBackupCrypto.maxIterations,
               let salt = Data(base64Encoded: envelope.saltBase64),
               salt.count == EncryptedBackupCrypto.saltByteCount,
               let combined = Data(base64Encoded: envelope.ciphertextBase64) else {
@@ -914,38 +963,54 @@ extension EventStorage {
             throw EncryptedBackupError.invalidPassphraseOrCorrupted
         }
 
-        let stagingURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("dosetap-restore-stage-\(UUID().uuidString).sqlite")
-        defer { try? FileManager.default.removeItem(at: stagingURL) }
-        try plaintext.write(to: stagingURL, options: [.atomic, .completeFileProtection])
-
-        // Validate staged SQLite integrity, schema version, and core tables BEFORE touching live DB.
-        try verifyStagedBackupDatabase(at: stagingURL.path)
-
         let fm = FileManager.default
-        let preRestoreURL = URL(fileURLWithPath: dbPath + ".pre-restore-\(UUID().uuidString).bak")
         let liveURL = URL(fileURLWithPath: dbPath)
+        let sameDirStagingURL = liveURL.deletingLastPathComponent()
+            .appendingPathComponent(".\(liveURL.lastPathComponent).restore-stage-\(UUID().uuidString)")
+        defer {
+            try? fm.removeItem(at: sameDirStagingURL)
+            try? fm.removeItem(atPath: sameDirStagingURL.path + "-wal")
+            try? fm.removeItem(atPath: sameDirStagingURL.path + "-shm")
+        }
+        try plaintext.write(to: sameDirStagingURL, options: [.atomic, .completeFileProtection])
 
-        // Close active handle cleanly so WAL is checkpointed and file locks release.
-        if let activeDB = db {
-            sqlite3_wal_checkpoint_v2(activeDB, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
-            sqlite3_close_v2(activeDB)
-            db = nil
+        // Validate staged SQLite integrity, schema version, and full core clinical table set BEFORE touching live DB.
+        try verifyStagedBackupDatabase(at: sameDirStagingURL.path)
+
+        let preRestoreURL = Self.preRestoreRecoveryURL(for: dbPath)
+        let hadLiveDB = fm.fileExists(atPath: dbPath)
+
+        // Capture a self-contained recovery snapshot of the live DB BEFORE closing or modifying live files.
+        if hadLiveDB, let activeDB = db {
+            try? fm.removeItem(at: preRestoreURL)
+            try snapshotDatabase(from: activeDB, to: preRestoreURL)
         }
 
-        let hadLiveDB = fm.fileExists(atPath: dbPath)
-        if hadLiveDB {
-            try? fm.removeItem(at: preRestoreURL)
-            try fm.copyItem(at: liveURL, to: preRestoreURL)
+        // Checkpoint and close active handle, checking outcomes before replacing any files.
+        if let activeDB = db {
+            let ckptRC = sqlite3_wal_checkpoint_v2(activeDB, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
+            let closeRC = sqlite3_close_v2(activeDB)
+            db = nil
+            guard (ckptRC == SQLITE_OK || ckptRC == SQLITE_MISUSE), closeRC == SQLITE_OK else {
+                _ = openDatabase()
+                try? fm.removeItem(at: preRestoreURL)
+                throw EncryptedBackupError.restoreReopenFailed
+            }
+        }
+
+        // Remove WAL/SHM sidecars after verified close so the replacement opens cleanly without stale WAL frames.
+        for suffix in ["-wal", "-shm"] {
+            let p = dbPath + suffix
+            if fm.fileExists(atPath: p) { try? fm.removeItem(atPath: p) }
         }
 
         do {
-            for suffix in ["", "-wal", "-shm"] {
-                let p = dbPath + suffix
-                if fm.fileExists(atPath: p) { try fm.removeItem(atPath: p) }
+            if fm.fileExists(atPath: dbPath) {
+                _ = try fm.replaceItemAt(liveURL, withItemAt: sameDirStagingURL, backupItemName: nil, options: .usingNewMetadataOnly)
+            } else {
+                try fm.moveItem(at: sameDirStagingURL, to: liveURL)
             }
-            try fm.copyItem(at: stagingURL, to: liveURL)
-            guard openDatabase(), createTables() else {
+            guard openDatabase(), createTables(), quickCheckDatabase(at: dbPath) else {
                 throw EncryptedBackupError.restoreReopenFailed
             }
             if fm.fileExists(atPath: preRestoreURL.path) {
@@ -960,17 +1025,70 @@ extension EventStorage {
                 plaintextSHA256: envelope.plaintextSHA256
             )
         } catch {
-            if let broken = db { sqlite3_close_v2(broken); db = nil }
-            for suffix in ["", "-wal", "-shm"] {
+            if let broken = db { _ = sqlite3_close_v2(broken); db = nil }
+            for suffix in ["-wal", "-shm"] {
                 let p = dbPath + suffix
                 if fm.fileExists(atPath: p) { try? fm.removeItem(atPath: p) }
             }
             if hadLiveDB, fm.fileExists(atPath: preRestoreURL.path) {
-                try? fm.moveItem(at: preRestoreURL, to: liveURL)
+                if fm.fileExists(atPath: dbPath) {
+                    _ = try? fm.replaceItemAt(liveURL, withItemAt: preRestoreURL, backupItemName: nil, options: .usingNewMetadataOnly)
+                } else {
+                    try? fm.moveItem(at: preRestoreURL, to: liveURL)
+                }
                 _ = openDatabase()
             }
             throw EncryptedBackupError.restoreReopenFailed
         }
+    }
+
+    private func snapshotDatabase(from sourceDB: OpaquePointer, to destinationURL: URL) throws {
+        var destDB: OpaquePointer?
+        let openFlags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FILEPROTECTION_COMPLETE
+        let openRC = sqlite3_open_v2(destinationURL.path, &destDB, openFlags, nil)
+        guard openRC == SQLITE_OK, let destDB else {
+            if let destDB { sqlite3_close(destDB) }
+            throw EncryptedBackupError.sqliteBackupFailed(openRC)
+        }
+        let handle = sqlite3_backup_init(destDB, "main", sourceDB, "main")
+        guard let handle else {
+            let err = sqlite3_errcode(destDB)
+            sqlite3_close(destDB)
+            throw EncryptedBackupError.sqliteBackupFailed(err)
+        }
+        let stepRC = sqlite3_backup_step(handle, -1)
+        let finishRC = sqlite3_backup_finish(handle)
+        if stepRC == SQLITE_DONE, finishRC == SQLITE_OK {
+            var modeStmt: OpaquePointer?
+            if sqlite3_prepare_v2(destDB, "PRAGMA journal_mode = DELETE", -1, &modeStmt, nil) == SQLITE_OK {
+                sqlite3_step(modeStmt)
+            }
+            sqlite3_finalize(modeStmt)
+        }
+        sqlite3_close(destDB)
+        guard stepRC == SQLITE_DONE, finishRC == SQLITE_OK else {
+            try? FileManager.default.removeItem(at: destinationURL)
+            throw EncryptedBackupError.sqliteBackupFailed(finishRC != SQLITE_OK ? finishRC : stepRC)
+        }
+    }
+
+    private func quickCheckDatabase(at path: String) -> Bool {
+        var checkDB: OpaquePointer?
+        guard sqlite3_open_v2(path, &checkDB, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let checkDB else {
+            if let checkDB { sqlite3_close(checkDB) }
+            return false
+        }
+        defer { sqlite3_close(checkDB) }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(checkDB, "PRAGMA quick_check", -1, &stmt, nil) == SQLITE_OK,
+              sqlite3_step(stmt) == SQLITE_ROW,
+              let ptr = sqlite3_column_text(stmt, 0) else {
+            sqlite3_finalize(stmt)
+            return false
+        }
+        let ok = String(cString: ptr).lowercased() == "ok"
+        sqlite3_finalize(stmt)
+        return ok
     }
 
     private func verifyStagedBackupDatabase(at path: String) throws {
@@ -1006,7 +1124,15 @@ extension EventStorage {
             throw EncryptedBackupError.unsupportedVersion(userVer)
         }
 
-        let requiredTables = ["dose_events", "sleep_sessions", "schema_migrations"]
+        let requiredTables = [
+            "dose_events",
+            "sleep_sessions",
+            "sleep_events",
+            "current_session",
+            "morning_checkins",
+            "pre_sleep_logs",
+            "schema_migrations"
+        ]
         for tbl in requiredTables {
             guard sqlite3_prepare_v2(checkDB, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", -1, &stmt, nil) == SQLITE_OK else {
                 throw EncryptedBackupError.integrityCheckFailed

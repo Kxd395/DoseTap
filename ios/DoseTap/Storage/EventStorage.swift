@@ -129,6 +129,7 @@ public class EventStorage {
     ) {
         self.dbPath = dbPath
         self.medicationFaultInjector = medicationFaultInjector
+        recoverInterruptedRestoreIfNeeded()
         if openDatabase(), createTables() {
             storageLog.info("EventStorage initialized at: \(self.dbPath)")
         }

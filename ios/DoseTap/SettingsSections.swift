@@ -439,11 +439,7 @@ extension SettingsView {
     private var privacyAndDiagnosticsSection: some View {
         Section {
             Toggle(isOn: $settings.analyticsEnabled) {
-                Label("Anonymous Analytics", systemImage: "chart.bar.fill")
-            }
-
-            Toggle(isOn: $settings.crashReportsEnabled) {
-                Label("Crash Reports", systemImage: "ant.fill")
+                Label("On-Device Usage Diagnostics", systemImage: "chart.bar.fill")
             }
 
             NavigationLink {
@@ -461,7 +457,7 @@ extension SettingsView {
         } header: {
             Label("Privacy & Diagnostics", systemImage: "hand.raised.fill")
         } footer: {
-            Text("No personal health data is ever transmitted. Diagnostic logs are stored locally for troubleshooting.")
+            Text("DoseTap stores your records locally on this device and does not upload health data to DoseTap servers. Exports, physician reports, encrypted backups, and Nearby iPad snapshots are shared only when you initiate them.")
         }
     }
 

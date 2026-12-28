@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 // MARK: - Data Management View
 struct DataManagementView: View {
+    @Environment(\.appContainer) private var container
     @State private var sessions: [SessionSummary] = []
     @State private var selectedSessions: Set<String> = []
     @State private var isSelecting = false
@@ -358,9 +359,20 @@ struct DataManagementView: View {
         }
         do {
             let meta = try EventStorage.shared.restoreEncryptedBackup(from: url, passphrase: restorePassphrase)
+            // Invalidate pre-restore pending confirmations, undo state, and stale alarms before reconciling (P0-04).
+            container?.doseCoordinator.cancelDose1Review()
+            container?.doseCoordinator.cancelDose2Confirmation()
+            container?.doseCoordinator.cancelExtraDoseConfirmation()
+            container?.undoState.dismiss()
+            let activeAlarmService = container?.alarmService ?? AlarmService.shared
+            activeAlarmService.cancelAllAlarms()
+            activeAlarmService.clearDose2AlarmState()
             sessionRepo.refreshForTimeChange()
             loadSessions()
-            backupStatusMessage = "Restored encrypted backup from \(meta.createdAtUTC) (schema v\(meta.schemaVersion))."
+            backupStatusMessage = "Restored encrypted backup from \(meta.createdAtUTC) (schema v\(meta.schemaVersion)). Reconciling active reminders — check Tonight if a session is active."
+            Task { @MainActor in
+                await activeAlarmService.reconcileSession(sessionRepo, reason: .manualRetry, forceReschedule: true)
+            }
         } catch {
             backupErrorMessage = error.localizedDescription
         }

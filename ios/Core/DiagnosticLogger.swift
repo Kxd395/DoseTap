@@ -44,8 +44,8 @@ public actor DiagnosticLogger {
         return docs.appendingPathComponent("diagnostics/sessions", isDirectory: true)
     }
     
-    /// Whether logging is enabled (can be disabled in settings)
-    public var isEnabled: Bool = true
+    /// Whether logging is enabled (opt-in by default until user preferences load; P1-05)
+    public var isEnabled: Bool = false
     
     /// Whether Tier 2 events (session context: sleep, pre-sleep, check-in) are enabled
     public var tier2Enabled: Bool = true
@@ -55,6 +55,19 @@ public actor DiagnosticLogger {
     
     /// Maximum age of sessions to keep (in days)
     public var retentionDays: Int = 14
+
+    /// Tier 2 context events enforced centrally in `log(...)` so direct callers cannot bypass consent (P1-05).
+    private static let tier2Events: Set<DiagnosticEvent> = [
+        .sleepEventLogged,
+        .sleepEventDeleted,
+        .sleepEventEdited,
+        .preSleepLogStarted,
+        .preSleepLogSaved,
+        .preSleepLogAbandoned,
+        .checkinStarted,
+        .checkinCompleted,
+        .checkinSkipped
+    ]
     
     // MARK: - Settings
     
@@ -92,6 +105,7 @@ public actor DiagnosticLogger {
         context: ((inout DiagnosticLogEntry) -> Void)? = nil
     ) {
         guard isEnabled else { return }
+        if Self.tier2Events.contains(event), !tier2Enabled { return }
         guard !sessionId.isEmpty else {
             #if canImport(OSLog)
             Self.logWarning("Rejected event \(event.rawValue) - missing session_id")
@@ -209,12 +223,10 @@ public actor DiagnosticLogger {
         }
         
         if !success || !fileManager.fileExists(atPath: zipURL.path) {
-            // Fallback: if coordinator fails, just return the directory
-            // (Some share targets like Files app can handle directories)
             #if canImport(OSLog)
-            Self.logWarning("Failed to create zip, returning directory")
+            Self.logWarning("Failed to create diagnostic zip archive")
             #endif
-            return sessionDir
+            return nil
         }
         
         // Mark file as accessible for sharing
