@@ -128,7 +128,11 @@ struct CompactStatusCard: View {
         .padding(.horizontal)
         .background(
             RoundedRectangle(cornerRadius: 16)
-                .fill(statusColor.opacity(0.1))
+                .fill(themeManager.currentTheme.cardBackground)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16)
+                        .fill(statusColor.opacity(themeManager.currentTheme == .night ? 0.22 : 0.12))
+                )
         )
         .padding(.horizontal)
         // Accessibility

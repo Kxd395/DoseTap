@@ -40,16 +40,22 @@ struct ContentView: View {
         }
         .safeAreaInset(edge: .top) { QuickLogSaveStatus(eventLogger: eventLogger, repository: sessionRepo) }
         .environment(\.pageCapture, PageCaptureAction(isPreparing: isPreparingPageShare, perform: shareCurrentPage))
-        .preferredColorScheme(themeManager.currentTheme == .night ? .dark : (themeManager.currentTheme.colorScheme ?? settings.colorScheme))
+        .environment(\.colorScheme, themeManager.currentTheme.resolvedColorScheme)
+        .preferredColorScheme(themeManager.currentTheme.resolvedColorScheme)
         .accentColor(themeManager.currentTheme.accentColor)
+        .background(themeManager.currentTheme.backgroundColor.ignoresSafeArea())
         .applyNightModeFilter(themeManager.currentTheme)
         .onAppear {
             refreshNightAppearance()
+            themeManager.syncWindowInterfaceStyle()
             #if DEBUG && targetEnvironment(simulator)
             if ProcessInfo.processInfo.arguments.contains("--uitesting-alarm-ringing") {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { alarmService.startRinging() }
             }
             #endif
+        }
+        .onChange(of: themeManager.currentTheme) { _ in
+            themeManager.syncWindowInterfaceStyle()
         }
         .onReceive(sessionRepo.sessionDidChange) { _ in refreshNightAppearance() }
         .onReceive(appearanceClock) { _ in
@@ -67,15 +73,18 @@ struct ContentView: View {
             onDismiss: { urlRouter.consumeAlarmDose2ReviewRequest() }
         ))
         .sheet(isPresented: $showPageShareSheet) {
-            if let sharedPageImage {
-                CapturePreviewSheet(
-                    title: "Full Screen Capture",
-                    image: sharedPageImage
-                ) {
-                    self.sharedPageImage = nil
-                    self.showPageShareSheet = false
+            Group {
+                if let sharedPageImage {
+                    CapturePreviewSheet(
+                        title: "Full Screen Capture",
+                        image: sharedPageImage
+                    ) {
+                        self.sharedPageImage = nil
+                        self.showPageShareSheet = false
+                    }
                 }
             }
+            .nightModePresentation()
         }
         .sheet(isPresented: $urlRouter.showingSupplyReminder) {
             NavigationStack {
@@ -446,6 +455,7 @@ enum AppScreenCapture {
 // MARK: - Custom Tab Bar
 struct CustomTabBar: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ObservedObject private var themeManager = ThemeManager.shared
     @Binding var selectedTab: AppTab
     
     var body: some View {
@@ -473,7 +483,7 @@ struct CustomTabBar: View {
         }
         .padding(.vertical, 6)
         .background(
-            Color(.systemBackground)
+            themeManager.currentTheme.backgroundColor
                 .shadow(color: .black.opacity(0.1), radius: 8, y: -4)
         )
     }

@@ -444,6 +444,10 @@ struct LegacyTonightView: View {
             }
         }
         .scrollIndicators(.hidden)
+        .background(themeManager.currentTheme.backgroundColor.ignoresSafeArea())
+        .toolbarBackground(themeManager.currentTheme.backgroundColor, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarColorScheme(themeManager.currentTheme.resolvedColorScheme, for: .navigationBar)
         .navigationTitle("Tonight")
         .navigationBarTitleDisplayMode(isInSplitView ? .automatic : .inline)
         .toolbar(.visible, for: .navigationBar)
@@ -791,6 +795,21 @@ struct QuickThemeSwitchButton: View {
 
     var body: some View {
         Menu {
+            if themeManager.canResumeAutomaticNight {
+                Button {
+                    themeManager.resumeAutomaticNight()
+                } label: {
+                    Label("Resume Automatic Night Mode", systemImage: "bed.double.fill")
+                }
+                Divider()
+            } else if themeManager.isAutomaticNightActive {
+                Button {
+                    themeManager.temporarilyOverrideTheme(.light, duration: 15 * 60)
+                } label: {
+                    Label("Pause Night Mode (15 min)", systemImage: "sun.max")
+                }
+                Divider()
+            }
             ForEach(AppTheme.allCases) { theme in
                 Button {
                     themeManager.applyTheme(theme)
@@ -983,11 +1002,13 @@ struct TonightEventsSheet: View {
                         }
                     }
                 )
+                .nightModePresentation()
             }
             .sheet(isPresented: $showAddEvent) {
                 ManualEventLogView { eventType, color, timestamp in
                     onAddEvent?(eventType, color, timestamp) ?? false
                 }
+                .nightModePresentation()
             }
         }
     }

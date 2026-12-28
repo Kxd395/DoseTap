@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 @testable import DoseTap
 
 @MainActor
@@ -109,5 +110,45 @@ final class AutomaticNightModeTests: XCTestCase {
         reconcile(manager, elapsed: 9 * 3600)
         XCTAssertEqual(manager.currentTheme, .night, "Manual Night Mode remains a valid saved preference")
         XCTAssertFalse(manager.isAutomaticNightActive)
+    }
+
+    func testTemporaryOverrideAutoResumesNightAndResumeAutomaticNightRestoresWithoutMutatingDaytimePreference() {
+        let manager = ThemeManager(defaults: defaults)
+        manager.applyTheme(.light)
+        reconcile(manager, elapsed: 60)
+        XCTAssertEqual(manager.currentTheme, .night)
+        XCTAssertTrue(manager.isAutomaticNightActive)
+
+        // Pause Night Mode for 15 minutes (900s) -> Light Mode active, canResumeAutomaticNight true
+        let pauseStart = start.addingTimeInterval(60)
+        manager.temporarilyOverrideTheme(.light, duration: 900, now: pauseStart)
+        XCTAssertEqual(manager.currentTheme, .light)
+        XCTAssertFalse(manager.isAutomaticNightActive)
+        XCTAssertTrue(manager.canResumeAutomaticNight)
+        XCTAssertEqual(manager.currentTheme.resolvedColorScheme, .light)
+
+        // Still paused at +10m
+        reconcile(manager, elapsed: 660)
+        XCTAssertEqual(manager.currentTheme, .light)
+
+        // Auto-resumes Night Mode at +15m
+        reconcile(manager, elapsed: 960)
+        XCTAssertEqual(manager.currentTheme, .night)
+        XCTAssertTrue(manager.isAutomaticNightActive)
+        XCTAssertEqual(manager.currentTheme.resolvedColorScheme, .dark)
+
+        // Manual override suppresses automatic night, then resumeAutomaticNight re-engages it
+        manager.applyTheme(.light)
+        reconcile(manager, elapsed: 1200)
+        XCTAssertEqual(manager.currentTheme, .light)
+        XCTAssertTrue(manager.canResumeAutomaticNight)
+
+        manager.resumeAutomaticNight(now: start.addingTimeInterval(1200))
+        XCTAssertEqual(manager.currentTheme, .night)
+        XCTAssertTrue(manager.isAutomaticNightActive)
+
+        // Daytime preference (.light) is still restored at wake-by
+        reconcile(manager, elapsed: 8 * 3600)
+        XCTAssertEqual(manager.currentTheme, .light)
     }
 }

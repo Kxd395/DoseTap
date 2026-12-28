@@ -1,5 +1,8 @@
 // Theme/AppTheme.swift
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// App-wide theme system: Light, Dark, Night (red light for sleep protection)
 enum AppTheme: String, CaseIterable, Identifiable {
@@ -100,6 +103,35 @@ enum AppTheme: String, CaseIterable, Identifiable {
         case .night: return Color(red: 0.8, green: 0.2, blue: 0.0) // Pure red
         }
     }
+
+    // MARK: - Warning Banner Semantic Tokens (high contrast under Night Mode .colorMultiply)
+    var warningBannerBackground: Color {
+        switch self {
+        case .light, .dark: return Color(.secondarySystemBackground)
+        case .night: return Color(red: 0.28, green: 0.06, blue: 0.03)
+        }
+    }
+
+    var warningBannerBorder: Color {
+        switch self {
+        case .light, .dark: return Color.red.opacity(0.5)
+        case .night: return Color(red: 1.0, green: 0.55, blue: 0.25)
+        }
+    }
+
+    var warningBannerTitleColor: Color {
+        switch self {
+        case .light, .dark: return .red
+        case .night: return Color(red: 1.0, green: 0.78, blue: 0.52)
+        }
+    }
+
+    var warningBannerBodyColor: Color {
+        switch self {
+        case .light, .dark: return .primary
+        case .night: return Color(red: 1.0, green: 0.85, blue: 0.68)
+        }
+    }
     
     // MARK: - System Color Scheme (for light/dark compatibility)
     var colorScheme: ColorScheme? {
@@ -109,6 +141,25 @@ enum AppTheme: String, CaseIterable, Identifiable {
         case .night: return nil // Custom rendering
         }
     }
+
+    /// Concrete SwiftUI ColorScheme for environment + toolbar synchronization (DOSETAP-116).
+    var resolvedColorScheme: ColorScheme {
+        switch self {
+        case .light: return .light
+        case .dark, .night: return .dark
+        }
+    }
+
+    #if canImport(UIKit)
+    /// Concrete UIKit interface style so UINavigationController / UIPageViewController containers
+    /// never retain a stale dark canvas when switching mid-session to Light Mode (DOSETAP-116).
+    var uiInterfaceStyle: UIUserInterfaceStyle {
+        switch self {
+        case .light: return .light
+        case .dark, .night: return .dark
+        }
+    }
+    #endif
     
     // MARK: - Description
     var description: String {
@@ -135,12 +186,14 @@ final class ThemeManager: ObservableObject {
     
     @Published private(set) var currentTheme: AppTheme
     @Published private(set) var isAutomaticNightActive = false
+    @Published private(set) var temporaryOverrideUntil: Date?
     @Published var automaticNightModeEnabled: Bool {
         didSet {
             defaults.set(automaticNightModeEnabled, forKey: "automaticNightModeEnabled")
             if automaticNightModeEnabled {
                 suppressedSessionID = nil
                 defaults.removeObject(forKey: "nightModeSuppressedSession")
+                clearTemporaryOverride()
             }
             resolveAppearance()
         }
@@ -150,6 +203,16 @@ final class ThemeManager: ObservableObject {
     private var preferredTheme: AppTheme
     private var suppressedSessionID: String?
     private var eligibleSessionID: String?
+    private var temporaryOverrideTheme: AppTheme?
+
+    /// True when an active session is eligible for Automatic Night Mode, the user
+    /// paused or overrode it, and they can re-engage Night Mode with one tap (DOSETAP-116).
+    var canResumeAutomaticNight: Bool {
+        automaticNightModeEnabled
+            && eligibleSessionID != nil
+            && !isAutomaticNightActive
+            && (suppressedSessionID == eligibleSessionID || temporaryOverrideUntil != nil)
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -158,9 +221,16 @@ final class ThemeManager: ObservableObject {
         self.currentTheme = saved
         self.automaticNightModeEnabled = defaults.object(forKey: "automaticNightModeEnabled") as? Bool ?? true
         self.suppressedSessionID = defaults.string(forKey: "nightModeSuppressedSession")
+        if let untilTimestamp = defaults.object(forKey: "nightModeTemporaryOverrideUntil") as? Double,
+           let rawTheme = defaults.string(forKey: "nightModeTemporaryOverrideTheme"),
+           let overrideTheme = AppTheme(rawValue: rawTheme) {
+            self.temporaryOverrideUntil = Date(timeIntervalSince1970: untilTimestamp)
+            self.temporaryOverrideTheme = overrideTheme
+        }
     }
 
     func applyTheme(_ theme: AppTheme) {
+        clearTemporaryOverride()
         preferredTheme = theme
         defaults.set(theme.rawValue, forKey: "selectedTheme")
         if let eligibleSessionID {
@@ -170,6 +240,31 @@ final class ThemeManager: ObservableObject {
         resolveAppearance()
     }
 
+    /// Temporarily switch appearance during an eligible night session without
+    /// permanently suppressing Automatic Night Mode or altering saved daytime preference (DOSETAP-116).
+    func temporarilyOverrideTheme(_ theme: AppTheme, duration: TimeInterval, now: Date = Date()) {
+        guard duration > 0 else {
+            clearTemporaryOverride()
+            resolveAppearance(now: now)
+            return
+        }
+        let until = now.addingTimeInterval(duration)
+        temporaryOverrideTheme = theme
+        temporaryOverrideUntil = until
+        defaults.set(theme.rawValue, forKey: "nightModeTemporaryOverrideTheme")
+        defaults.set(until.timeIntervalSince1970, forKey: "nightModeTemporaryOverrideUntil")
+        resolveAppearance(now: now)
+    }
+
+    /// Re-engage Automatic Night Mode during the current active session without
+    /// changing the user's saved daytime preferredTheme (DOSETAP-116).
+    func resumeAutomaticNight(now: Date = Date()) {
+        suppressedSessionID = nil
+        defaults.removeObject(forKey: "nightModeSuppressedSession")
+        clearTemporaryOverride()
+        resolveAppearance(now: now)
+    }
+
     /// Appearance-only projection of committed active-session state. Never writes medication or alarms.
     func refreshAutomaticNight(sessionID: String?, dose1: Date?, wakeBy: Date?, wokeUp: Bool, now: Date) {
         // Keep an explicit final wake effective after relaunch, even while
@@ -177,35 +272,79 @@ final class ThemeManager: ObservableObject {
         if wokeUp, let sessionID, suppressedSessionID != sessionID {
             suppressedSessionID = sessionID
             defaults.set(sessionID, forKey: "nightModeSuppressedSession")
+            clearTemporaryOverride()
         }
         if let sessionID, let dose1, let wakeBy, !wokeUp, dose1 <= now, now < wakeBy {
             eligibleSessionID = sessionID
         } else {
             eligibleSessionID = nil
+            clearTemporaryOverride()
         }
-        resolveAppearance()
+        if let until = temporaryOverrideUntil, now >= until {
+            clearTemporaryOverride()
+        }
+        resolveAppearance(now: now)
     }
 
-    private func resolveAppearance() {
-        let automatic = automaticNightModeEnabled && eligibleSessionID != nil && eligibleSessionID != suppressedSessionID
-        let theme: AppTheme = automatic ? .night : preferredTheme
+    func syncWindowInterfaceStyle() {
+        #if canImport(UIKit)
+        let style = currentTheme.uiInterfaceStyle
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows where window.overrideUserInterfaceStyle != style {
+                window.overrideUserInterfaceStyle = style
+            }
+        }
+        #endif
+    }
+
+    private func clearTemporaryOverride() {
+        temporaryOverrideTheme = nil
+        temporaryOverrideUntil = nil
+        defaults.removeObject(forKey: "nightModeTemporaryOverrideTheme")
+        defaults.removeObject(forKey: "nightModeTemporaryOverrideUntil")
+    }
+
+    private func resolveAppearance(now: Date = Date()) {
+        let hasActiveTempOverride: Bool
+        if let until = temporaryOverrideUntil, let _ = temporaryOverrideTheme, now < until {
+            hasActiveTempOverride = true
+        } else {
+            hasActiveTempOverride = false
+        }
+        let automatic = automaticNightModeEnabled
+            && eligibleSessionID != nil
+            && eligibleSessionID != suppressedSessionID
+            && !hasActiveTempOverride
+        let theme: AppTheme
+        if hasActiveTempOverride, let overrideTheme = temporaryOverrideTheme {
+            theme = overrideTheme
+        } else {
+            theme = automatic ? .night : preferredTheme
+        }
         if isAutomaticNightActive != automatic { isAutomaticNightActive = automatic }
-        if currentTheme != theme { currentTheme = theme }
+        if currentTheme != theme {
+            currentTheme = theme
+            syncWindowInterfaceStyle()
+        }
     }
 }
 
 // MARK: - Night Mode for presented content
 
 /// Sheets and full-screen covers are separate presentations, so the Night Mode
-/// filter on the root view does not reach them. Apply this to the root of each
-/// presented view so night use is not interrupted by a full-brightness sheet
-/// (DOSETAP-93).
+/// filter and color scheme on the root view do not reach them. Apply this to the
+/// root of each presented view so night use is not interrupted by a full-brightness
+/// sheet and Light/Dark toggles stay consistent (DOSETAP-93, DOSETAP-116).
 struct NightModePresentation: ViewModifier {
     @ObservedObject private var themeManager = ThemeManager.shared
 
     func body(content: Content) -> some View {
         content
             .environmentObject(themeManager)
+            .environment(\.colorScheme, themeManager.currentTheme.resolvedColorScheme)
+            .preferredColorScheme(themeManager.currentTheme.resolvedColorScheme)
+            .accentColor(themeManager.currentTheme.accentColor)
             .applyNightModeFilter(themeManager.currentTheme)
     }
 }

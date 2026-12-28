@@ -387,6 +387,7 @@ struct AlarmIndicatorView: View {
     let dose1Time: Date?
     @ObservedObject private var alarmService = AlarmService.shared
     @ObservedObject private var sessionRepo = SessionRepository.shared
+    @ObservedObject private var themeManager = ThemeManager.shared
     @State private var isRetryingAlarm = false
     
     var body: some View {
@@ -446,26 +447,36 @@ struct AlarmIndicatorView: View {
             } else {
                 // A missing Dose 2 alarm is the most important failure on Tonight,
                 // so it is a full-width warning instead of a caption (DOSETAP-90).
+                // Uses explicit Night Mode semantic tokens so .colorMultiply does not
+                // crush contrast on dark-red banners (DOSETAP-116).
+                let theme = themeManager.currentTheme
                 VStack(alignment: .leading, spacing: 8) {
                     Label("Dose 2 alarm not confirmed", systemImage: "exclamationmark.triangle.fill")
                         .font(.subheadline.bold())
-                        .foregroundColor(.red)
+                        .foregroundColor(theme.warningBannerTitleColor)
                     Text("Planned for \(formattedTime(alarmTime)). DoseTap cannot confirm a pending alarm. Retry, or check Settings → Locked-phone alarm setup & test.")
                         .font(.footnote)
-                        .foregroundColor(.primary)
+                        .foregroundColor(theme.warningBannerBodyColor)
                         .fixedSize(horizontal: false, vertical: true)
                     if let schedulingError = alarmService.lastSchedulingError {
                         Text(schedulingError)
                             .font(.footnote)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(theme == .night ? theme.secondaryText : .secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     retryButton
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
-                .background(Color.red.opacity(0.12))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.red.opacity(0.5), lineWidth: 1))
+                .background(
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(theme.warningBannerBackground)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(theme == .night ? Color.clear : Color.red.opacity(0.10))
+                        )
+                )
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.warningBannerBorder, lineWidth: 1))
                 .cornerRadius(10)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("tonight-alarm-not-confirmed")

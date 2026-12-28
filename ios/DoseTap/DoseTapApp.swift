@@ -197,13 +197,12 @@ struct DoseTapApp: App {
                         }
                 } else {
                     SetupWizardView(isSetupComplete: $isSetupComplete)
-                        .preferredColorScheme(
-                            themeManager.currentTheme == .night
-                                ? .dark
-                                : (themeManager.currentTheme.colorScheme ?? settings.colorScheme)
-                        )
+                        .environment(\.colorScheme, themeManager.currentTheme.resolvedColorScheme)
+                        .preferredColorScheme(themeManager.currentTheme.resolvedColorScheme)
                         .accentColor(themeManager.currentTheme.accentColor)
+                        .background(themeManager.currentTheme.backgroundColor.ignoresSafeArea())
                         .applyNightModeFilter(themeManager.currentTheme)
+                        .onAppear { themeManager.syncWindowInterfaceStyle() }
                 }
             }
             #if DEBUG && targetEnvironment(simulator)

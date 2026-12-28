@@ -12,6 +12,18 @@ struct ThemeSettingsView: View {
                 if themeManager.isAutomaticNightActive {
                     Text("Automatic Night Mode is active until Wake by or your final wake-up.")
                         .font(.caption)
+                    Button("Pause Night Mode for 15 minutes") {
+                        themeManager.temporarilyOverrideTheme(.light, duration: 15 * 60)
+                    }
+                } else if themeManager.canResumeAutomaticNight {
+                    if let until = themeManager.temporaryOverrideUntil {
+                        Text("Night Mode paused until \(until.formatted(date: .omitted, time: .shortened)).")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Button("Resume Automatic Night Mode") {
+                        themeManager.resumeAutomaticNight()
+                    }
                 }
             } footer: {
                 Text("Uses red/amber Night Mode after Dose 1 is recorded, then restores your chosen appearance at Wake by. Choosing a theme below overrides it for this night. This changes DoseTap only.")
