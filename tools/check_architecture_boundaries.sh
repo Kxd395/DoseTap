@@ -58,6 +58,8 @@ assert_max_lines ios/DoseTap/Views/MorningCheckInDoseAndFunctioningSections.swif
 assert_max_lines ios/DoseTap/Views/MorningCheckInClinicalSections.swift 700
 assert_max_lines ios/DoseTap/Storage/EventStorage+CheckInSubmissions.swift 300
 assert_max_lines ios/DoseTap/Storage/EventStorage+SymptomEvents.swift 900
+assert_max_lines ios/DoseTap/Watch/WatchCommandRouter.swift 400
+assert_max_lines ios/DoseTap/Storage/SessionRepositoryWatch.swift 300
 
 rg -q '^struct InsightBundle:' macos/DoseTapStudio/Sources/Insights/Models/InsightBundleModels.swift \
   || fail "Studio transport models are not owned by InsightBundleModels.swift"
@@ -90,7 +92,10 @@ for project_source in \
   SessionRepositoryDoseEventMetadata.swift \
   MorningCheckInDoseAndFunctioningSections.swift \
   MorningCheckInClinicalSections.swift \
-  'EventStorage+SymptomEvents.swift'; do
+  'EventStorage+SymptomEvents.swift' \
+  'EventStorage+WatchCommands.swift' \
+  SessionRepositoryWatch.swift \
+  WatchCommandRouter.swift; do
   grep -q "$project_source" ios/DoseTap.xcodeproj/project.pbxproj \
     || fail "Xcode project is missing extracted source: $project_source"
 done

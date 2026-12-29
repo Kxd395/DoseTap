@@ -101,6 +101,7 @@ final class AppContainer: ObservableObject {
         // Flic hardware SDK is stubbed and excluded from Release wiring (DOSETAP-121).
         FlicButtonService.shared.configure(coordinator: doseCoordinator, undoState: undoState)
         #endif
+        WatchConnectivityBridge.shared.configure(container: self)
         alarmService.configureNotificationSnoozeHandler { [weak doseCoordinator] in
             guard let doseCoordinator else { return false }
             if case .success = await doseCoordinator.snooze(surface: .notificationAction) {

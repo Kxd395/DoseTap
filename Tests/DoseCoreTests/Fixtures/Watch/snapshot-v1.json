@@ -1,0 +1,46 @@
+{
+  "bathroomCooldownSeconds": 30,
+  "bathroomCount": 2,
+  "checkInCompleted": false,
+  "dose1Recorded": true,
+  "dose1Time": 1798063200,
+  "dose1TimeUnknown": false,
+  "dose2ReminderEnabled": true,
+  "dose2Skipped": false,
+  "generatedAt": 1798073100,
+  "hapticsEnabled": true,
+  "isSessionBlockedByPriorReview": false,
+  "lastBathroomTime": 1798071000,
+  "maxSnoozes": 3,
+  "nightModeActive": true,
+  "phoneEvaluatedPhase": "active",
+  "phoneSessionKey": "2026-12-23",
+  "preferredReminderEnabled": true,
+  "preferredTargetIntervalMinutes": 165,
+  "publisherId": "11111111-2222-3333-4444-555555555555",
+  "recentAcks": [],
+  "recentNightEvents": [
+    {
+      "eventType": "bathroom",
+      "id": "aaaaaaaa-1111-2222-3333-444444444444",
+      "occurredAt": 1798071000,
+      "source": "watch"
+    }
+  ],
+  "scheduledAlarmTime": 1798073100,
+  "schemaVersion": 1,
+  "sessionDate": "2026-12-23",
+  "sessionId": "session-golden-1",
+  "sleepEventCooldownSeconds": {
+    "bathroom": 30,
+    "lights_out": 1800,
+    "wake_temp": 60,
+    "water": 30
+  },
+  "snapshotRevision": 42,
+  "snoozeCount": 1,
+  "snoozeDurationMinutes": 10,
+  "targetIntervalMinutes": 165,
+  "timezoneIdentifier": "America/New_York",
+  "timezoneOffsetMinutes": -300
+}

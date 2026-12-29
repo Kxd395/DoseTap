@@ -1,0 +1,278 @@
+import XCTest
+@testable import DoseCore
+
+final class WatchNightPresentationTests: XCTestCase {
+    private let utc = TimeZone(identifier: "UTC")!
+    private let publisherId = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
+
+    private func makeSnapshot(
+        generatedAt: Date,
+        sessionKey: String = "2026-12-23",
+        sessionId: String? = "session-1",
+        dose1Recorded: Bool = true,
+        dose1Time: Date?,
+        dose1TimeUnknown: Bool = false,
+        dose2Time: Date? = nil,
+        dose2Skipped: Bool = false,
+        snoozeCount: Int = 0,
+        maxSnoozes: Int = 3,
+        snoozeDurationMinutes: Int = 10,
+        dose2ReminderEnabled: Bool = true,
+        wakeFinalTime: Date? = nil,
+        checkInCompleted: Bool = false,
+        isSessionBlockedByPriorReview: Bool = false,
+        blockedReason: WatchHandoffReason? = nil
+    ) -> WatchSessionSnapshot {
+        WatchSessionSnapshot(
+            publisherId: publisherId,
+            snapshotRevision: 10,
+            generatedAt: generatedAt,
+            phoneSessionKey: sessionKey,
+            sessionId: sessionId,
+            sessionDate: sessionId != nil ? sessionKey : nil,
+            dose1Recorded: dose1Recorded,
+            dose1Time: dose1Time,
+            dose1TimeUnknown: dose1TimeUnknown,
+            dose2Time: dose2Time,
+            dose2Skipped: dose2Skipped,
+            snoozeCount: snoozeCount,
+            maxSnoozes: maxSnoozes,
+            snoozeDurationMinutes: snoozeDurationMinutes,
+            targetIntervalMinutes: dose1Recorded ? 165 : nil,
+            dose2ReminderEnabled: dose2ReminderEnabled,
+            preferredTargetIntervalMinutes: 165,
+            preferredReminderEnabled: true,
+            scheduledAlarmTime: dose1Time?.addingTimeInterval(165 * 60),
+            wakeFinalTime: wakeFinalTime,
+            checkInCompleted: checkInCompleted,
+            timezoneIdentifier: "UTC",
+            timezoneOffsetMinutes: 0,
+            bathroomCount: 1,
+            lastBathroomTime: generatedAt.addingTimeInterval(-600),
+            bathroomCooldownSeconds: 30,
+            sleepEventCooldownSeconds: ["bathroom": 30, "water": 30, "wake_temp": 60, "lights_out": 1800],
+            nightModeActive: true,
+            hapticsEnabled: true,
+            recentNightEvents: [],
+            isSessionBlockedByPriorReview: isSessionBlockedByPriorReview,
+            blockedReason: blockedReason,
+            phoneEvaluatedPhase: .active,
+            recentAcks: []
+        )
+    }
+
+    private func liveLink(syncedAt: Date) -> WatchLinkState {
+        WatchLinkState(
+            isReachable: true,
+            companionInstalled: true,
+            lastSnapshotReceivedAt: syncedAt,
+            awaitingRefresh: false,
+            refreshedDuringCurrentActivation: true
+        )
+    }
+
+    func testExact150MinuteBoundary() {
+        // 2026-12-23 22:00:00 UTC (session key 2026-12-23)
+        let dose1 = Date(timeIntervalSince1970: 1_798_063_200)
+
+        // T + 149:59.999 -> beforeWindow, skip disabled with canonical reason
+        let justBefore = dose1.addingTimeInterval(150 * 60 - 0.001)
+        let snapBefore = makeSnapshot(generatedAt: justBefore, dose1Time: dose1)
+        let pBefore = WatchNightPresentation.make(
+            snapshot: snapBefore,
+            now: justBefore,
+            link: liveLink(syncedAt: justBefore),
+            watchTimeZone: utc,
+            queue: WatchPendingQueue(),
+            localLastBathroom: nil
+        )
+        XCTAssertEqual(pBefore.phase, .beforeWindow)
+        if case .waitingBeforeWindow = pBefore.doseControl { } else {
+            XCTFail("Expected waitingBeforeWindow, got \(pBefore.doseControl)")
+        }
+        XCTAssertEqual(pBefore.skipControl, .disabled(reason: "Dose 2 window has not opened"))
+        XCTAssertFalse(pBefore.showSkipButtonInUI)
+
+        // T + 150:00.000 -> active (inclusive)
+        let exactOpen = dose1.addingTimeInterval(150 * 60)
+        let snapOpen = makeSnapshot(generatedAt: exactOpen, dose1Time: dose1)
+        let pOpen = WatchNightPresentation.make(
+            snapshot: snapOpen,
+            now: exactOpen,
+            link: liveLink(syncedAt: exactOpen),
+            watchTimeZone: utc,
+            queue: WatchPendingQueue(),
+            localLastBathroom: nil
+        )
+        XCTAssertEqual(pOpen.phase, .active)
+        if case .dose2Available(_, _, let isNearClose) = pOpen.doseControl {
+            XCTAssertFalse(isNearClose)
+        } else {
+            XCTFail("Expected dose2Available at 150m exact, got \(pOpen.doseControl)")
+        }
+        XCTAssertEqual(pOpen.snoozeControl, .enabled(durationMinutes: 10))
+        XCTAssertEqual(pOpen.skipControl, .enabled(label: "Skip…", isClosedPhase: false))
+    }
+
+    func testExact225And240MinuteInclusiveBoundaries() {
+        let dose1 = Date(timeIntervalSince1970: 1_798_063_200)
+
+        // T + 224:59.999 -> active, snooze enabled
+        let beforeNearClose = dose1.addingTimeInterval(225 * 60 - 0.001)
+        let pActive = WatchNightPresentation.make(
+            snapshot: makeSnapshot(generatedAt: beforeNearClose, dose1Time: dose1),
+            now: beforeNearClose,
+            link: liveLink(syncedAt: beforeNearClose),
+            watchTimeZone: utc,
+            queue: WatchPendingQueue(),
+            localLastBathroom: nil
+        )
+        XCTAssertEqual(pActive.phase, .active)
+        XCTAssertEqual(pActive.snoozeControl, .enabled(durationMinutes: 10))
+
+        // T + 225:00.000 -> nearClose, snooze disabled
+        let exactNearClose = dose1.addingTimeInterval(225 * 60)
+        let pNear = WatchNightPresentation.make(
+            snapshot: makeSnapshot(generatedAt: exactNearClose, dose1Time: dose1),
+            now: exactNearClose,
+            link: liveLink(syncedAt: exactNearClose),
+            watchTimeZone: utc,
+            queue: WatchPendingQueue(),
+            localLastBathroom: nil
+        )
+        XCTAssertEqual(pNear.phase, .nearClose)
+        XCTAssertEqual(pNear.snoozeControl, .disabled(reason: "Snooze unavailable — under 15 min left"))
+
+        // T + 240:00.000 -> nearClose, Dose 2 STILL sendable (inclusive upper bound)
+        let exact240 = dose1.addingTimeInterval(240 * 60)
+        let p240 = WatchNightPresentation.make(
+            snapshot: makeSnapshot(generatedAt: exact240, dose1Time: dose1),
+            now: exact240,
+            link: liveLink(syncedAt: exact240),
+            watchTimeZone: utc,
+            queue: WatchPendingQueue(),
+            localLastBathroom: nil
+        )
+        XCTAssertEqual(p240.phase, .nearClose)
+        if case .dose2Available(_, let remaining, let isNearClose) = p240.doseControl {
+            XCTAssertTrue(isNearClose)
+            XCTAssertEqual(remaining, 0, accuracy: 0.0001)
+        } else {
+            XCTFail("Expected Dose 2 still sendable at exact 240:00.000, got \(p240.doseControl)")
+        }
+
+        // T + 240:00.001 -> closed, requiresPhone(.expiredWindowResolution), skip shows "Mark not taken…"
+        let after240 = dose1.addingTimeInterval(240 * 60 + 0.001)
+        let snapshot = makeSnapshot(generatedAt: after240, dose1Time: dose1)
+        let pClosed = WatchNightPresentation.make(
+            snapshot: snapshot,
+            now: after240,
+            link: liveLink(syncedAt: after240),
+            watchTimeZone: utc,
+            queue: WatchPendingQueue(),
+            localLastBathroom: nil
+        )
+        XCTAssertEqual(pClosed.phase, .closed)
+        if case .requiresPhone(let reason, _, _) = pClosed.doseControl {
+            XCTAssertEqual(reason, .expiredWindowResolution)
+        } else {
+            XCTFail("Expected requiresPhone(.expiredWindowResolution) at 240:00.001, got \(pClosed.doseControl)")
+        }
+        XCTAssertEqual(pClosed.skipControl, .enabled(label: "Mark not taken…", isClosedPhase: true))
+        XCTAssertTrue(pClosed.showSkipButtonInUI)
+        // Timer expiry never changes snapshot state
+        XCTAssertNil(snapshot.dose2Time)
+        XCTAssertFalse(snapshot.dose2Skipped)
+    }
+
+    func testSnoozeLimitAndNoAlarmBehavior() {
+        let dose1 = Date(timeIntervalSince1970: 1_798_063_200)
+        let now = dose1.addingTimeInterval(165 * 60)
+
+        // Snooze limit reached uses snapshot.maxSnoozes
+        let pLimited = WatchNightPresentation.make(
+            snapshot: makeSnapshot(generatedAt: now, dose1Time: dose1, snoozeCount: 2, maxSnoozes: 2),
+            now: now,
+            link: liveLink(syncedAt: now),
+            watchTimeZone: utc,
+            queue: WatchPendingQueue(),
+            localLastBathroom: nil
+        )
+        XCTAssertEqual(pLimited.snoozeControl, .disabled(reason: "Snooze limit reached (2)"))
+
+        // No-alarm night hides snooze
+        let pNoAlarm = WatchNightPresentation.make(
+            snapshot: makeSnapshot(generatedAt: now, dose1Time: dose1, snoozeCount: 0, maxSnoozes: 3, dose2ReminderEnabled: false),
+            now: now,
+            link: liveLink(syncedAt: now),
+            watchTimeZone: utc,
+            queue: WatchPendingQueue(),
+            localLastBathroom: nil
+        )
+        XCTAssertEqual(pNoAlarm.snoozeControl, .hidden)
+    }
+
+    func testCompletedFinalizingAndUnknownDose1States() {
+        let dose1 = Date(timeIntervalSince1970: 1_798_063_200)
+        let dose2 = dose1.addingTimeInterval(170 * 60)
+        let now = dose1.addingTimeInterval(200 * 60)
+
+        let pTaken = WatchNightPresentation.make(
+            snapshot: makeSnapshot(generatedAt: now, dose1Time: dose1, dose2Time: dose2),
+            now: now,
+            link: liveLink(syncedAt: now),
+            watchTimeZone: utc,
+            queue: WatchPendingQueue(),
+            localLastBathroom: nil
+        )
+        XCTAssertEqual(pTaken.phase, .completed)
+        if case .completedTaken(let d2, let interval) = pTaken.doseControl {
+            XCTAssertEqual(d2, dose2)
+            XCTAssertEqual(interval ?? 0, 170 * 60, accuracy: 0.001)
+        } else {
+            XCTFail("Expected completedTaken")
+        }
+
+        let pSkipped = WatchNightPresentation.make(
+            snapshot: makeSnapshot(generatedAt: now, dose1Time: dose1, dose2Skipped: true),
+            now: now,
+            link: liveLink(syncedAt: now),
+            watchTimeZone: utc,
+            queue: WatchPendingQueue(),
+            localLastBathroom: nil
+        )
+        XCTAssertEqual(pSkipped.doseControl, .completedSkipped)
+
+        let pCheckIn = WatchNightPresentation.make(
+            snapshot: makeSnapshot(generatedAt: now, dose1Time: dose1, dose2Time: dose2, checkInCompleted: true),
+            now: now,
+            link: liveLink(syncedAt: now),
+            watchTimeZone: utc,
+            queue: WatchPendingQueue(),
+            localLastBathroom: nil
+        )
+        XCTAssertEqual(pCheckIn.doseControl, .completedCheckIn)
+
+        let pFinalizing = WatchNightPresentation.make(
+            snapshot: makeSnapshot(generatedAt: now, dose1Time: dose1, dose2Time: dose2, wakeFinalTime: now),
+            now: now,
+            link: liveLink(syncedAt: now),
+            watchTimeZone: utc,
+            queue: WatchPendingQueue(),
+            localLastBathroom: nil
+        )
+        XCTAssertEqual(pFinalizing.phase, .finalizing)
+        XCTAssertEqual(pFinalizing.doseControl, .finalizing)
+
+        let pUnknown = WatchNightPresentation.make(
+            snapshot: makeSnapshot(generatedAt: now, dose1Recorded: true, dose1Time: nil, dose1TimeUnknown: true),
+            now: now,
+            link: liveLink(syncedAt: now),
+            watchTimeZone: utc,
+            queue: WatchPendingQueue(),
+            localLastBathroom: nil
+        )
+        XCTAssertEqual(pUnknown.doseControl, .requiresPhone(.dose1TimeUnknown))
+        XCTAssertFalse(pUnknown.canSendMedication)
+    }
+}

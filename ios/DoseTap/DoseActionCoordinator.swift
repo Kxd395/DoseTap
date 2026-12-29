@@ -41,6 +41,7 @@ final class DoseActionCoordinator: ObservableObject {
     private var pendingDose1Review: Dose1Review?
     private var dose1ReviewGeneration = 0
     private var dose1ReviewInFlight = false
+    var hasPendingDose1Review: Bool { pendingDose1Review != nil || dose1ReviewInFlight }
     private(set) var savedDose1Review: (reviewId: UUID, sessionId: String, occurrence: Date, recordedAt: Date)?
 
     struct Dose1Review: Equatable, Identifiable {

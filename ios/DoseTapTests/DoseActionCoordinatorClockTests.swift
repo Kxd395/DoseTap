@@ -133,7 +133,7 @@ final class DoseActionCoordinatorClockTests: XCTestCase {
 
     func testUnconfirmedDose2ActionsNeverPersistAcrossEntrySurfaces() async {
         dateProvider.advance(by: 30)
-        for surface: RegistrationSurface in [.tonightButton, .sessionDetail, .deepLink, .flic, .historyButton, .notificationAction] {
+        for surface: RegistrationSurface in [.tonightButton, .sessionDetail, .deepLink, .flic, .historyButton, .notificationAction, .watch] {
             let result = await coordinator.takeDose2(surface: surface)
             guard case .needsConfirm = result else {
                 XCTFail("An initial \(surface.rawValue) request must require confirmation: \(result)")
@@ -424,7 +424,7 @@ final class DoseActionCoordinatorClockTests: XCTestCase {
 
     func testDose1EntrySurfacesRequireReviewBeforeWriting() async {
         repository.clearTonight()
-        for surface: RegistrationSurface in [.tonightButton, .sessionDetail, .deepLink, .flic, .notificationAction] {
+        for surface: RegistrationSurface in [.tonightButton, .sessionDetail, .deepLink, .flic, .notificationAction, .watch] {
             guard case .needsConfirm(.dose1Record) = await coordinator.takeDose1(surface: surface) else { return XCTFail("Expected review for \(surface)") }
             XCTAssertNil(repository.dose1Time)
         }

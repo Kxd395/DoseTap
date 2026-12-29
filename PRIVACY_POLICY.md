@@ -39,6 +39,7 @@ DoseTap ("we", "our", or "us") respects your privacy and is committed to protect
 
 ### Local Storage Only
 - All data is stored locally on your device
+- If you use the paired Apple Watch companion app (`DoseTapWatch`), it receives medication timing and nighttime sleep-event summaries directly from your iPhone over Apple WatchConnectivity, stores cached snapshots and pending bathroom/sleep-event queues locally on the watch with device data protection, and transmits nothing to external servers
 - No data is transmitted to external servers
 - You maintain full control of your information
 

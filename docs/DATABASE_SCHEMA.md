@@ -396,3 +396,24 @@ Named timezone provenance is not yet stored on every historical event row. Exist
 ### Optional daytime prompts
 
 `daytime_prompt_state` stores one checked SQLite row (`id = 1`, JSON `payload`) containing immutable schedule versions and prompt history. It has no session or dose dependency. Writes atomically replace the ledger; failed/corrupt reads fail visibly. Clear All Data removes it. Delivery timestamps are never fabricated; intended and actual assessment timestamps remain distinct.
+
+## Watch command receipt ledger (DOSETAP-115)
+
+`watch_command_receipts` is an additive idempotency and watch-attribution ledger created via `CREATE TABLE IF NOT EXISTS`:
+
+| Column | SQLite declaration |
+| --- | --- |
+| `command_id` | `TEXT PRIMARY KEY` |
+| `kind` | `TEXT NOT NULL` |
+| `transport` | `TEXT NOT NULL` |
+| `issued_at_utc` | `TEXT NOT NULL` |
+| `occurred_at_utc` | `TEXT` |
+| `received_at_utc` | `TEXT NOT NULL` |
+| `expected_session_id` | `TEXT` |
+| `status` | `TEXT NOT NULL CHECK (status IN ('in_flight', 'final'))` |
+| `ack_json` | `TEXT` |
+| `result_event_id` | `TEXT` |
+| `result_session_id` | `TEXT` |
+| `updated_at_utc` | `TEXT NOT NULL` |
+
+Index `idx_watch_receipts_received` covers `received_at_utc`. Existing medication and sleep tables are not altered. Duplicate watch command deliveries replay the stored `ack_json` without re-writing medication or sleep rows. Finalized rows are pruned after 14 days and capped at the newest 1000 rows; `in_flight` rows younger than 1 hour are retained for crash recovery. Clear All Data removes the ledger.
