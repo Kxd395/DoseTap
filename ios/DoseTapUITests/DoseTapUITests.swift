@@ -139,6 +139,9 @@ final class DoseTapUITests: XCTestCase {
         }
         app.launchArguments = normalized + [key, category]
         app.launch()
+        // Insert this prior night exactly once per isolated database, including
+        // journeys that restore the preferred text size in tearDown.
+        app.launchArguments.removeAll { $0 == "--uitesting-expired-session" }
     }
 
     override func tearDownWithError() throws {
@@ -2820,7 +2823,6 @@ final class DoseTapUITests: XCTestCase {
 
     func testMorningSleepingLargeText() throws {
         app.terminate()
-        app.launchArguments.removeAll { $0 == "--uitesting-expired-session" }
         app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         launchApp()
         XCTAssertTrue(app.buttons["Finish"].firstMatch.waitForExistence(timeout: 15)); app.buttons["Finish"].firstMatch.tap()
@@ -3444,12 +3446,7 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(app.buttons["dose-primary-action"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
         app.terminate()
-        app.launchArguments = ["--uitesting"]
-        if name.contains("testDose1Review") {
-            app.launchArguments += ["--uitesting-auto-night-reset", "--uitesting-dose1-review-reset", "-setup_completed_v2", "YES"]
-            if name.contains("LargeText") { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
-            if name.contains("Failure") { app.launchArguments.append("--uitesting-dose1-review-failure") }
-        }
+        XCTAssertFalse(app.launchArguments.contains("--uitesting-expired-session"))
         launchApp()
         XCTAssertTrue(app.buttons["dose-primary-action"].waitForExistence(timeout: 15))
     }
