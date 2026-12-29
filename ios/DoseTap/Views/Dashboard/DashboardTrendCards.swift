@@ -16,6 +16,23 @@ struct DashboardTrendChartsCard: View {
     @ObservedObject var model: DashboardAnalyticsModel
     @State private var trendMode: DashboardTrendMode = .intervalVsSleep
 
+    static func availableTrendModes(
+        whoopAvailable: Bool = WHOOPService.isAvailableInBuild,
+        hasWhoopData: Bool = false
+    ) -> [DashboardTrendMode] {
+        (whoopAvailable || hasWhoopData)
+            ? [.intervalVsSleep, .recoveryTrend, .weekday]
+            : [.intervalVsSleep, .weekday]
+    }
+
+    static func emptyRecoveryTrendMessage(
+        whoopAvailable: Bool = WHOOPService.isAvailableInBuild
+    ) -> String {
+        whoopAvailable
+            ? "Need WHOOP recovery data. Connect WHOOP in Settings → Integrations."
+            : "WHOOP recovery data is not available in this release."
+    }
+
     private struct RecoveryPoint: Identifiable {
         let id: String
         let date: Date
@@ -56,7 +73,7 @@ struct DashboardTrendChartsCard: View {
                     .font(.headline)
                 Spacer()
                 Picker("Trend", selection: $trendMode) {
-                    ForEach([DashboardTrendMode.intervalVsSleep, .recoveryTrend, .weekday]) { mode in
+                    ForEach(Self.availableTrendModes(hasWhoopData: !model.whoopNights.isEmpty)) { mode in
                         Text(mode.rawValue).tag(mode)
                     }
                 }
@@ -111,7 +128,7 @@ struct DashboardTrendChartsCard: View {
         case .recoveryTrend:
             let points = recoveryTrendPoints
             if points.isEmpty {
-                emptyChartState("Need WHOOP recovery data. Connect WHOOP in Settings → Integrations.")
+                emptyChartState(Self.emptyRecoveryTrendMessage())
             } else {
                 Chart {
                     ForEach(points) { point in

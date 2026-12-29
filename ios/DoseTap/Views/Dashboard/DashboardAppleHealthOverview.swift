@@ -525,6 +525,14 @@ struct DashboardAppleHealthCard: View {
 
 struct DashboardWHOOPReadyCard: View {
     @ObservedObject var model: DashboardAnalyticsModel
+    var whoopAvailable: Bool = WHOOPService.isAvailableInBuild
+
+    static func showsDisconnectedPrompt(
+        hasWhoopNights: Bool,
+        whoopAvailable: Bool = WHOOPService.isAvailableInBuild
+    ) -> Bool {
+        !hasWhoopNights && whoopAvailable
+    }
 
     var body: some View {
         if !model.whoopNights.isEmpty {
@@ -537,7 +545,7 @@ struct DashboardWHOOPReadyCard: View {
                         .padding(.horizontal, 4)
                 }
             }
-        } else {
+        } else if Self.showsDisconnectedPrompt(hasWhoopNights: false, whoopAvailable: whoopAvailable) {
             HStack(spacing: 10) {
                 Image(systemName: "waveform.path.ecg")
                     .foregroundStyle(.secondary)

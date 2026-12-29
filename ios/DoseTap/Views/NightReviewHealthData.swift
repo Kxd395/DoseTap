@@ -46,14 +46,24 @@ enum HealthDataSnapshotLoader {
         )
     }
 
+    static func whoopUnavailableStatus(whoopAvailable: Bool = WHOOPService.isAvailableInBuild) -> String {
+        whoopAvailable ? "Disabled in Settings" : "Unavailable in this release"
+    }
+
     static func load(
         sessionKey: String,
         healthKit: HealthKitService,
         settings: UserSettingsManager,
-        whoop: WHOOPService
+        whoop: WHOOPService,
+        whoopAvailable: Bool = WHOOPService.isAvailableInBuild
     ) async -> HealthDataSnapshotModel {
         let apple = await loadAppleHealthSummary(sessionKey: sessionKey, healthKit: healthKit, settings: settings)
-        let whoopSummary = await loadWhoopSummary(sessionKey: sessionKey, settings: settings, whoop: whoop)
+        let whoopSummary = await loadWhoopSummary(
+            sessionKey: sessionKey,
+            settings: settings,
+            whoop: whoop,
+            whoopAvailable: whoopAvailable
+        )
         return HealthDataSnapshotModel(
             appleSummary: apple.summary,
             appleStatus: apple.status,
@@ -165,10 +175,14 @@ enum HealthDataSnapshotLoader {
     private static func loadWhoopSummary(
         sessionKey: String,
         settings: UserSettingsManager,
-        whoop: WHOOPService
+        whoop: WHOOPService,
+        whoopAvailable: Bool
     ) async -> (summary: WHOOPNightSummary?, status: String) {
+        guard whoopAvailable else {
+            return (nil, whoopUnavailableStatus(whoopAvailable: false))
+        }
         guard WHOOPService.isEnabled, settings.whoopEnabled else {
-            return (nil, "Disabled in Settings")
+            return (nil, whoopUnavailableStatus(whoopAvailable: true))
         }
 
         guard whoop.isConnected else {
@@ -233,11 +247,30 @@ enum HealthDataSnapshotLoader {
 
 struct HealthDataCard: View {
     let sessionKey: String
+
+    static func showsWhoopSection(
+        whoopAvailable: Bool = WHOOPService.isAvailableInBuild,
+        hasWhoopSummary: Bool = false
+    ) -> Bool {
+        whoopAvailable || hasWhoopSummary
+    }
+
+    static func footerText(
+        whoopAvailable: Bool = WHOOPService.isAvailableInBuild,
+        hasWhoopSummary: Bool = false
+    ) -> String {
+        showsWhoopSection(whoopAvailable: whoopAvailable, hasWhoopSummary: hasWhoopSummary)
+            ? "Apple Health sleep stages and biometrics are matched beside WHOOP sleep and recovery for this session date."
+            : "Apple Health sleep stages and biometrics for this session date."
+    }
+
     @State private var snapshot = HealthDataSnapshotModel(
         appleSummary: nil,
         appleStatus: "Loading Apple Health...",
         whoopSummary: nil,
-        whoopStatus: "Loading WHOOP..."
+        whoopStatus: WHOOPService.isAvailableInBuild
+            ? "Loading WHOOP..."
+            : HealthDataSnapshotLoader.whoopUnavailableStatus(whoopAvailable: false)
     )
     @State private var isLoading = false
 
@@ -272,13 +305,16 @@ private struct HealthDataCardContent: View {
             Text("📊 Health Integrations")
                 .font(.headline)
 
+            let hasWhoopSummary = snapshot.whoopSummary?.hasValidSleepData == true
             VStack(spacing: 12) {
                 appleHealthSection
-                Divider()
-                whoopSection
+                if HealthDataCard.showsWhoopSection(hasWhoopSummary: hasWhoopSummary) {
+                    Divider()
+                    whoopSection
+                }
             }
 
-            Text("Apple Health sleep stages and biometrics are matched beside WHOOP sleep and recovery for this session date.")
+            Text(HealthDataCard.footerText(hasWhoopSummary: hasWhoopSummary))
                 .font(.caption)
                 .foregroundColor(.secondary)
         }

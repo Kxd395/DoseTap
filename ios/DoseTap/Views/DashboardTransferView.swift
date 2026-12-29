@@ -88,11 +88,18 @@ struct DashboardTransferView: View {
     @StateObject private var model = DashboardPublisherModel()
     @State private var includeHealth = false
     @Environment(\.scenePhase) private var scenePhase
+
+    static func transferDisclosureText(whoopAvailable: Bool = WHOOPService.isAvailableInBuild) -> String {
+        whoopAvailable
+            ? "This report contains sensitive health information. Confirm the matching code only on your own iPad. WHOOP is not included."
+            : "This report contains sensitive health information. Confirm the matching code only on your own iPad."
+    }
+
     var body: some View {
         List {
             Section {
                 Text("Share a read-only report with your nearby iPad. Keep both apps open. The iPad cannot change phone records or alarms.")
-                Text("This report contains sensitive health information. Confirm the matching code only on your own iPad. WHOOP is not included.")
+                Text(Self.transferDisclosureText())
             }
             Section("Apple Health sleep evidence") {
                 Toggle("Include recent Apple Health sleep", isOn: $includeHealth)

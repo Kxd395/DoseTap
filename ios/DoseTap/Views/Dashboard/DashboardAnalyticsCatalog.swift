@@ -2,7 +2,11 @@ import Foundation
 
 extension DashboardAnalyticsModel {
     var metricsCatalog: [DashboardMetricCategory] {
-        [
+        metricsCatalog(whoopAvailable: WHOOPService.isAvailableInBuild || !whoopNights.isEmpty)
+    }
+
+    func metricsCatalog(whoopAvailable: Bool) -> [DashboardMetricCategory] {
+        let allCategories = [
             DashboardMetricCategory(
                 id: "dosing",
                 title: "Dosing & Timing",
@@ -80,5 +84,6 @@ extension DashboardAnalyticsModel {
                 ]
             )
         ]
+        return whoopAvailable ? allCategories : allCategories.filter { $0.id != "whoop" }
     }
 }

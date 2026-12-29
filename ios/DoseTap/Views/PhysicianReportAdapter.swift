@@ -5,9 +5,18 @@ import DoseCore
 @MainActor
 extension DashboardAnalyticsModel {
     var physicianCoverageDescription: String {
+        physicianCoverageDescription(whoopAvailable: WHOOPService.isAvailableInBuild)
+    }
+
+    func physicianCoverageDescription(whoopAvailable: Bool) -> String {
         let health = healthSnapshot?.description(provider: "Apple Health") ?? "Apple Health: no successful query snapshot."
-        let whoop = whoopSnapshot?.description(provider: "WHOOP") ?? "WHOOP: no successful query snapshot."
-        return health + "\n" + whoop + "\nThe report period is independent of provider query coverage. Missing provider data is not zero sleep. Local and daytime records are independent of provider availability."
+        var lines = [health]
+        if whoopAvailable || whoopSnapshot != nil || sleepSource == .whoop {
+            let whoop = whoopSnapshot?.description(provider: "WHOOP") ?? "WHOOP: no successful query snapshot."
+            lines.append(whoop)
+        }
+        lines.append("The report period is independent of provider query coverage. Missing provider data is not zero sleep. Local and daytime records are independent of provider availability.")
+        return lines.joined(separator: "\n")
     }
 
     func physicianReportObservations(for period: PhysicianReportPeriod) throws -> [PhysicianReportObservation] {

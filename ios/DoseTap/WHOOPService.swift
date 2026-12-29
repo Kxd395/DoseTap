@@ -16,6 +16,16 @@ final class WHOOPService: NSObject, ObservableObject {
     
     static let shared = WHOOPService()
     
+    /// Whether WHOOP OAuth setup and prompts are supported in this build configuration.
+    /// Release builds omit WHOOP connection UI until a server-side token broker ships.
+    nonisolated static var isAvailableInBuild: Bool {
+        #if DEBUG
+        return true
+        #else
+        return false
+        #endif
+    }
+
     /// Feature gate: disabled in Release builds until a server-side token broker replaces
     /// mobile client_secret handling (DOSETAP-12 / DOSETAP-121 / INT-005).
     static var isEnabled: Bool {

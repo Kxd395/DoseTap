@@ -185,7 +185,11 @@ extension DashboardAnalyticsModel {
         await refreshTask?.value
     }
 
-    func buildIntegrationStates(healthMatches: Int, whoopMatches: Int = 0) -> [DashboardIntegrationState] {
+    func buildIntegrationStates(
+        healthMatches: Int,
+        whoopMatches: Int = 0,
+        whoopAvailable: Bool = WHOOPService.isAvailableInBuild
+    ) -> [DashboardIntegrationState] {
         let hasReadableHealthData = healthMatches > 0
         let healthState = DashboardIntegrationState(
             id: "healthkit",
@@ -207,13 +211,17 @@ extension DashboardAnalyticsModel {
                 : .gray
         )
 
-        let whoopState: DashboardIntegrationState
-        if !WHOOPService.isEnabled {
+        let whoopState: DashboardIntegrationState?
+        if !whoopAvailable && whoopMatches == 0 && whoopSnapshot == nil {
+            whoopState = nil
+        } else if !WHOOPService.isEnabled {
             whoopState = DashboardIntegrationState(
                 id: "whoop",
                 name: "WHOOP",
-                status: "Not Connected",
-                detail: "Connect WHOOP in Settings → Integrations to import sleep & recovery data.",
+                status: whoopAvailable ? "Not Connected" : "Unavailable",
+                detail: whoopAvailable
+                    ? "Connect WHOOP in Settings → Integrations to import sleep & recovery data."
+                    : "WHOOP integration is not available in this release.",
                 color: .gray
             )
         } else {
@@ -263,6 +271,11 @@ extension DashboardAnalyticsModel {
             return .init(id: state.id, name: state.name, status: stale ? "Stale" : (snapshot.isPartial ? "Partial" : state.status),
                 detail: snapshot.description(provider: state.name), color: stale || snapshot.isPartial ? .orange : state.color)
         }
-        return [snapshotState(healthState, healthSnapshot), snapshotState(whoopState, whoopSnapshot), cloudState]
+        var states = [snapshotState(healthState, healthSnapshot)]
+        if let whoopState {
+            states.append(snapshotState(whoopState, whoopSnapshot))
+        }
+        states.append(cloudState)
+        return states
     }
 }

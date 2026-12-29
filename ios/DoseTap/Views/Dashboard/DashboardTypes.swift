@@ -235,9 +235,15 @@ struct DashboardPalette {
     }
 
     var legend: String {
-        isNight
-            ? "Night Mode uses bright warm values. Category labels, chart symbols and series names identify the data. Review flags need a record check; missing data stays labeled. Color alone is not a health rating."
-            : "Blue values: dose timing. Purple: sleep and check-ins. Teal: record coverage. Gray: context or no data. Orange review flags need a record check. Chart legends identify their series; WHOOP recovery uses its labeled ranges. Color alone is not a health rating."
+        legend(whoopAvailable: WHOOPService.isAvailableInBuild)
+    }
+
+    func legend(whoopAvailable: Bool) -> String {
+        if isNight {
+            return "Night Mode uses bright warm values. Category labels, chart symbols and series names identify the data. Review flags need a record check; missing data stays labeled. Color alone is not a health rating."
+        }
+        let whoopClause = whoopAvailable ? " WHOOP recovery uses its labeled ranges." : ""
+        return "Blue values: dose timing. Purple: sleep and check-ins. Teal: record coverage. Gray: context or no data. Orange review flags need a record check. Chart legends identify their series." + whoopClause + " Color alone is not a health rating."
     }
 
     func recovery(_ score: Double?) -> Color {
