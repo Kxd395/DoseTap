@@ -124,6 +124,8 @@ public class EventStorage {
         }
     }
     
+    public internal(set) var restoreRecoveryRequired = false
+    var restoreFaultInjector: ((RestoreBoundary) throws -> Void)?
     public static let constantsVersion = "1.0.0"
     public static let schemaUserVersion = 5
 
@@ -137,6 +139,11 @@ public class EventStorage {
         if openDatabase(), createTables() {
             storageLog.info("EventStorage initialized at: \(self.dbPath)")
         }
+    }
+
+    // Validation must not recursively run startup recovery, create a database or lower file protection.
+    init(unopenedRestorePath: String) {
+        dbPath = unopenedRestorePath
     }
 
     public convenience init(dbPath: String) {

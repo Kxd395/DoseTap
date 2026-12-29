@@ -434,7 +434,9 @@ extension EventStorage {
                   let type = try medicationText(row, 1), let time = try medicationDate(row, 2),
                   try medicationText(row, 3) == night else { throw MedicationReadError.incomplete }
             let metadata = try medicationText(row, 4)
-            if let metadata {
+            // A removed record is an audit tombstone, never a dose or a time
+            // source. Preserve opaque legacy notes verbatim in history exports.
+            if let metadata, CanonicalDoseEventType(canonicalizing: type) != .historyCorrection {
                 guard let object = try JSONSerialization.jsonObject(with: Data(metadata.utf8)) as? [String: Any] else {
                     throw MedicationReadError.incomplete
                 }

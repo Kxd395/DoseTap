@@ -2,6 +2,7 @@ import Foundation
 import SQLite3
 import CryptoKit
 import CommonCrypto
+import Darwin
 
 @MainActor
 extension EventStorage {
@@ -681,6 +682,87 @@ struct SupportBundleExporter {
 
 // MARK: - Encrypted Local Backup & Lossless Restore (DOSETAP-107, DATA-010)
 
+enum RestoreBoundary {
+    case snapshot, checkpoint, close, publish, replace, reopen, migrate, readback, commit
+    case rollbackCopy, rollbackReplace, rollbackOpen, rollbackMigrate, rollbackReadback, rollbackCommit
+    case removeSnapshot, removeMarker
+}
+
+private struct RestoreFiles {
+    let live: URL
+    let backup: URL
+    let marker: URL
+    let candidate: URL
+    let scratch: URL
+
+    @MainActor init(_ path: String) {
+        live = URL(fileURLWithPath: path)
+        backup = EventStorage.preRestoreRecoveryURL(for: path)
+        marker = URL(fileURLWithPath: path + ".restore-pending")
+        candidate = URL(fileURLWithPath: path + ".restore-stage")
+        scratch = URL(fileURLWithPath: path + ".restore-copy")
+    }
+
+    // fileExists also returns false for inaccessible evidence. Only ENOENT establishes absence.
+    func exists(_ file: URL) throws -> Bool {
+        var info = stat()
+        if lstat(file.path, &info) == 0 {
+            guard info.st_mode & S_IFMT == S_IFREG else { throw EncryptedBackupError.recoveryRequired }
+            return true
+        }
+        guard errno == ENOENT else { throw EncryptedBackupError.recoveryRequired }
+        return false
+    }
+
+    func sidecars(_ file: URL) -> [URL] {
+        ["-wal", "-shm", "-journal"].map { URL(fileURLWithPath: file.path + $0) }
+    }
+
+    func requireStandalone(_ file: URL) throws {
+        guard try !sidecars(file).contains(where: exists) else { throw EncryptedBackupError.recoveryRequired }
+    }
+
+    func discardScratch() throws {
+        for file in [candidate, scratch] {
+            for item in sidecars(file) + [file] where try exists(item) {
+                try FileManager.default.removeItem(at: item)
+            }
+        }
+    }
+
+    func sync(_ file: URL) throws {
+        let fd = Darwin.open(file.path, O_RDONLY)
+        guard fd >= 0 else { throw EncryptedBackupError.recoveryRequired }
+        defer { Darwin.close(fd) }
+        guard fsync(fd) == 0 else { throw EncryptedBackupError.recoveryRequired }
+    }
+
+    func install(_ file: URL, at destination: URL) throws {
+        try requireStandalone(file)
+        try requireStandalone(destination)
+        try sync(file)
+        guard Darwin.rename(file.path, destination.path) == 0 else { throw EncryptedBackupError.recoveryRequired }
+        try sync(live.deletingLastPathComponent())
+    }
+
+    func writeMarker(_ state: Data) throws {
+        try state.write(to: marker, options: [.atomic, .completeFileProtection])
+        try sync(marker)
+        try sync(live.deletingLastPathComponent())
+    }
+
+    // Bind pending recovery to the exact verified standalone snapshot, even after a restart.
+    func digest(_ file: URL) throws -> Data {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        var hash = SHA256()
+        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty { hash.update(data: chunk) }
+        return Data(hash.finalize())
+    }
+
+    static let verified = Data("verified-v1".utf8)
+}
+
 public enum EncryptedBackupError: LocalizedError, Equatable {
     case databaseUnavailable
     case weakPassphrase
@@ -691,6 +773,7 @@ public enum EncryptedBackupError: LocalizedError, Equatable {
     case invalidPassphraseOrCorrupted
     case integrityCheckFailed
     case restoreReopenFailed
+    case recoveryRequired
 
     public var errorDescription: String? {
         switch self {
@@ -709,9 +792,11 @@ public enum EncryptedBackupError: LocalizedError, Equatable {
         case .invalidPassphraseOrCorrupted:
             return "Incorrect passphrase or the backup file was modified."
         case .integrityCheckFailed:
-            return "Backup failed SQLite integrity verification. Your current data was not changed."
+            return "Database schema or record verification failed. Your current data was not changed."
         case .restoreReopenFailed:
-            return "Could not reopen restored database. Your previous database was restored automatically."
+            return "Restore could not finish. Reopen DoseTap before relying on your local records."
+        case .recoveryRequired:
+            return "Database recovery is incomplete. Keep the app installed and reopen DoseTap to retry. Do not rely on the displayed records until recovery succeeds."
         }
     }
 }
@@ -878,6 +963,18 @@ extension EventStorage {
         URL(fileURLWithPath: dbPath + ".pre-restore.bak")
     }
 
+    private func closeForRestore() throws {
+        guard let db else { return }
+        try restoreFaultInjector?(.checkpoint)
+        guard sqlite3_get_autocommit(db) != 0, sqlite3_next_stmt(db, nil) == nil,
+              sqlite3_wal_checkpoint_v2(db, "main", SQLITE_CHECKPOINT_TRUNCATE, nil, nil) == SQLITE_OK else {
+            throw EncryptedBackupError.databaseUnavailable
+        }
+        try restoreFaultInjector?(.close)
+        guard sqlite3_close(db) == SQLITE_OK else { throw EncryptedBackupError.databaseUnavailable }
+        self.db = nil
+    }
+
     /// Startup recovery if the process was interrupted during a restore swap (P0-04).
     /// If `.pre-restore.bak` exists and the live database is missing or fails `PRAGMA quick_check`,
     /// atomically restore the preserved live snapshot before opening.
@@ -912,7 +1009,9 @@ extension EventStorage {
     public func restoreEncryptedBackup(from sourceURL: URL, passphrase: String) throws -> EncryptedBackupMetadata {
         let trimmed = passphrase.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw EncryptedBackupError.weakPassphrase }
-        guard !dbPath.isEmpty, dbPath != ":memory:" else { throw EncryptedBackupError.databaseUnavailable }
+        guard !restoreRecoveryRequired else { throw EncryptedBackupError.recoveryRequired }
+        guard !dbPath.isEmpty, dbPath != ":memory:", databaseInitializationFailure == nil,
+              let active = db, sqlite3_get_autocommit(active) != 0 else { throw EncryptedBackupError.databaseUnavailable }
 
         if let fileSize = try? sourceURL.resourceValues(forKeys: [.fileSizeKey]).fileSize,
            fileSize > EncryptedBackupCrypto.maxBackupBytes {
@@ -975,7 +1074,7 @@ extension EventStorage {
         try plaintext.write(to: sameDirStagingURL, options: [.atomic, .completeFileProtection])
 
         // Validate staged SQLite integrity, schema version, and full core clinical table set BEFORE touching live DB.
-        try verifyStagedBackupDatabase(at: sameDirStagingURL.path)
+        try verifyStagedBackupDatabase(at: sameDirStagingURL.path, version: envelope.schemaVersion)
 
         let preRestoreURL = Self.preRestoreRecoveryURL(for: dbPath)
         let hadLiveDB = fm.fileExists(atPath: dbPath)
@@ -992,7 +1091,7 @@ extension EventStorage {
             let closeRC = sqlite3_close_v2(activeDB)
             db = nil
             guard (ckptRC == SQLITE_OK || ckptRC == SQLITE_MISUSE), closeRC == SQLITE_OK else {
-                _ = openDatabase()
+                _ = openDatabase(allowCreate: false)
                 try? fm.removeItem(at: preRestoreURL)
                 throw EncryptedBackupError.restoreReopenFailed
             }
@@ -1010,7 +1109,7 @@ extension EventStorage {
             } else {
                 try fm.moveItem(at: sameDirStagingURL, to: liveURL)
             }
-            guard openDatabase(), createTables(), quickCheckDatabase(at: dbPath) else {
+            guard openDatabase(allowCreate: false), createTables(), quickCheckDatabase(at: dbPath) else {
                 throw EncryptedBackupError.restoreReopenFailed
             }
             if fm.fileExists(atPath: preRestoreURL.path) {
@@ -1036,7 +1135,7 @@ extension EventStorage {
                 } else {
                     try? fm.moveItem(at: preRestoreURL, to: liveURL)
                 }
-                _ = openDatabase()
+                _ = openDatabase(allowCreate: false)
             }
             throw EncryptedBackupError.restoreReopenFailed
         }
@@ -1091,56 +1190,126 @@ extension EventStorage {
         return ok
     }
 
-    private func verifyStagedBackupDatabase(at path: String) throws {
-        var checkDB: OpaquePointer?
-        guard sqlite3_open_v2(path, &checkDB, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let checkDB else {
-            if let checkDB { sqlite3_close(checkDB) }
-            throw EncryptedBackupError.integrityCheckFailed
-        }
-        defer {
-            sqlite3_close(checkDB)
-            try? FileManager.default.removeItem(atPath: path + "-wal")
-            try? FileManager.default.removeItem(atPath: path + "-shm")
-        }
-
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(checkDB, "PRAGMA integrity_check", -1, &stmt, nil) == SQLITE_OK,
-              sqlite3_step(stmt) == SQLITE_ROW,
-              let ptr = sqlite3_column_text(stmt, 0),
-              String(cString: ptr).lowercased() == "ok" else {
-            sqlite3_finalize(stmt)
-            throw EncryptedBackupError.integrityCheckFailed
-        }
-        sqlite3_finalize(stmt)
-
-        guard sqlite3_prepare_v2(checkDB, "PRAGMA user_version", -1, &stmt, nil) == SQLITE_OK,
-              sqlite3_step(stmt) == SQLITE_ROW else {
-            sqlite3_finalize(stmt)
-            throw EncryptedBackupError.integrityCheckFailed
-        }
-        let userVer = Int(sqlite3_column_int(stmt, 0))
-        sqlite3_finalize(stmt)
-        guard userVer <= EventStorage.schemaUserVersion else {
-            throw EncryptedBackupError.unsupportedVersion(userVer)
-        }
-
-        let requiredTables = [
-            "dose_events",
-            "sleep_sessions",
-            "sleep_events",
-            "current_session",
-            "morning_checkins",
-            "pre_sleep_logs",
-            "schema_migrations"
-        ]
-        for tbl in requiredTables {
-            guard sqlite3_prepare_v2(checkDB, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", -1, &stmt, nil) == SQLITE_OK else {
+    // Only disposable, protected copies are migrated here. Never open the recovery evidence for writing.
+    private func verifyStagedBackupDatabase(at path: String, version: Int? = nil, migrate: Bool = true) throws {
+        let stage = EventStorage(unopenedRestorePath: path)
+        do {
+            guard sqlite3_open_v2(path, &stage.db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FILEPROTECTION_COMPLETE, nil) == SQLITE_OK,
+                  try stage.restoreValues("PRAGMA journal_mode=DELETE") == ["delete"],
+                  sqlite3_exec(stage.db, "PRAGMA foreign_keys=ON", nil, nil, nil) == SQLITE_OK else {
                 throw EncryptedBackupError.integrityCheckFailed
             }
-            sqlite3_bind_text(stmt, 1, tbl, -1, SQLITE_TRANSIENT)
-            let exists = sqlite3_step(stmt) == SQLITE_ROW
-            sqlite3_finalize(stmt)
-            guard exists else { throw EncryptedBackupError.integrityCheckFailed }
+            try stage.checkRestoreSource(version: version)
+            guard !migrate || stage.createTables() else { throw EncryptedBackupError.integrityCheckFailed }
+            try stage.validateRestoredDatabase()
+            guard sqlite3_close(stage.db) == SQLITE_OK else { throw EncryptedBackupError.integrityCheckFailed }
+            stage.db = nil
+        } catch {
+            throw EncryptedBackupError.integrityCheckFailed
         }
+    }
+
+    private func restoreValues(_ sql: String) throws -> [String] {
+        try readExportRows(sql) { row in
+            guard let value = sqlite3_column_text(row, 0) else { throw EncryptedBackupError.integrityCheckFailed }
+            return String(cString: value)
+        }
+    }
+
+    // Check before CREATE IF NOT EXISTS can turn a blank SQLite file into an apparent success.
+    private func checkRestoreSource(version: Int? = nil) throws {
+        let versions = try restoreValues("PRAGMA user_version")
+        let core: Set<String> = ["dose_events", "sleep_sessions", "sleep_events", "current_session",
+                                 "morning_checkins", "pre_sleep_logs", "schema_migrations"]
+        guard versions.count == 1, let actual = Int(versions[0]), (0...Self.schemaUserVersion).contains(actual),
+              version == nil || version == actual,
+              try restoreValues("PRAGMA integrity_check") == ["ok"],
+              try core.isSubset(of: restoreValues("SELECT name FROM sqlite_schema WHERE type='table'")),
+              try restoreValues("SELECT name FROM sqlite_schema WHERE type IN ('trigger','view')").isEmpty else {
+            throw EncryptedBackupError.integrityCheckFailed
+        }
+    }
+
+    private func validateRestoredDatabase() throws {
+        let expected = EventStorage(dbPath: ":memory:")
+        // Compare with the executable schema, including columns not referenced by migration indexes.
+        let columns = """
+            SELECT s.name || ':' || p.name || ':' || upper(p.type) || ':' || p.pk
+            FROM sqlite_schema s JOIN pragma_table_info(s.name) p WHERE s.type='table'
+            """
+        let receipts = "SELECT id FROM schema_migrations WHERE applied_at IS NOT NULL"
+        try withSQLiteTransaction {
+            guard isForeignKeysEnabled(),
+                  try restoreValues("PRAGMA user_version") == [String(Self.schemaUserVersion)],
+                  try restoreValues("PRAGMA integrity_check") == ["ok"],
+                  try restoreValues("PRAGMA foreign_key_check").isEmpty,
+                  try Set(expected.restoreValues(columns)).isSubset(of: restoreValues(columns)),
+                  try Set(expected.restoreValues(receipts)).isSubset(of: restoreValues(receipts)) else {
+                throw EncryptedBackupError.integrityCheckFailed
+            }
+            try validateRestoreMedication()
+            _ = try medicationPresetExportSnapshot()
+            _ = try daytimeEvents()
+            _ = try daytimeCheckIns()
+            for day in try restoreValues("SELECT DISTINCT session_date FROM sleep_events") {
+                _ = try eventExportRecords(sessionDate: day)
+            }
+            for day in try restoreValues("SELECT DISTINCT session_date FROM medication_events") {
+                _ = try medicationExportRecords(sessionDate: day)
+            }
+        }
+    }
+
+    // A best-effort ledger or a nil timestamp cannot prove absence. Check every row through SQLITE_DONE,
+    // including closed nights, then reconcile the active projection within the same read transaction.
+    private func validateRestoreMedication() throws {
+        let invalid = EncryptedBackupError.integrityCheckFailed
+        let sessions = try readExportRows("""
+            SELECT id, session_id, session_date, session_start_utc, session_end_utc, dose1_time, dose2_time,
+                   snooze_count, dose2_skipped FROM current_session
+            """) { row -> String in
+            let fields = try (0..<9).map { try StoredExportColumn(statement: row, index: Int32($0)) }
+            guard fields[0].integer == 1, let id = fields[1].text, !id.isEmpty, fields[2].text?.isEmpty == false,
+                  let count = fields[7].integer, (0...Int64(Int32.max)).contains(count),
+                  let skipped = fields[8].integer, (0...1).contains(skipped) else { throw invalid }
+            for value in fields[3...6] where value.type != "null" {
+                guard let text = value.text, isoFormatter.date(from: text) != nil else { throw invalid }
+            }
+            return id
+        }
+        let state = loadCurrentSessionState()
+        guard sessions.count <= 1, !state.readFailed, sessions.first == state.sessionId else { throw invalid }
+        _ = try supplyDoseEvidence() // strict UTF-8, nonempty identities, calendar dates and occurrence timestamps
+        var active: [CanonicalDoseEventType: [Date]] = [:]
+        _ = try readExportRows("SELECT session_id, session_date, event_type, timestamp, metadata FROM dose_events") { row in
+            let fields = try (0..<5).map { try StoredExportColumn(statement: row, index: Int32($0)) }
+            guard let id = fields[0].text, !id.isEmpty, let day = fields[1].text,
+                  let raw = fields[2].text, let type = CanonicalDoseEventType(canonicalizing: raw),
+                  let text = fields[3].text, let time = Self.parseExportDate(text) else { throw invalid }
+            if type != .historyCorrection, fields[4].type != "null" {
+                guard let metadata = fields[4].text,
+                      let object = try JSONSerialization.jsonObject(with: Data(metadata.utf8)) as? [String: Any] else { throw invalid }
+                if let precision = object["time_precision"] {
+                    guard let label = precision as? String, ["exact", "approximate", "unknown"].contains(label) else { throw invalid }
+                }
+            }
+            if state.sessionEnd == nil, id == state.sessionId || (id == day && day == state.sessionDate) {
+                guard raw == type.rawValue, day == state.sessionDate else { throw invalid }
+                active[type, default: []].append(time)
+            }
+        }
+        func matches(_ type: CanonicalDoseEventType, _ time: Date?) -> Bool {
+            let events = active[type] ?? []
+            guard let time else { return events.isEmpty }
+            return events.count == 1 && abs(events[0].timeIntervalSince(time)) <= 0.001
+        }
+        guard state.sessionEnd == nil else { return }
+        guard matches(.dose1, state.dose1Time), matches(.dose2, state.dose2Time),
+              (active[.dose2Skipped]?.count ?? 0) == (state.dose2Skipped ? 1 : 0),
+              (active[.snooze] != nil) == (state.snoozeCount > 0),
+              state.dose1Time != nil || (state.dose2Time == nil && state.snoozeCount == 0),
+              state.dose2Time != nil || active[.extraDose] == nil,
+              !state.dose2Skipped || state.dose2Time == nil,
+              try medicationEvidenceInTransaction(for: state.sessionDate ?? currentSessionDate()).violations.isEmpty else { throw invalid }
     }
 }

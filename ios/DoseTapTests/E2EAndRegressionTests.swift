@@ -1257,3 +1257,74 @@ final class Wave1P0RegressionTests: XCTestCase {
         }
     }
 }
+
+// MARK: - DOSETAP-129 / DOSETAP-107
+
+@MainActor
+final class EncryptedRestoreRecoveryTests: XCTestCase {
+    private let key = "synthetic-only"
+    private let old = "2026-01-02", new = "2026-01-03"
+
+    private func seed(_ url: URL, _ date: String) -> EventStorage {
+        let store = EventStorage(dbPath: url.path)
+        let id = UUID().uuidString, time = Date(timeIntervalSince1970: 1_767_400_000)
+        store.startSession(sessionId: id, sessionDate: date, start: time)
+        store.insertDoseEvent(eventType: "dose1", timestamp: time, sessionDate: date, sessionId: id)
+        XCTAssertEqual(sqlite3_exec(store.db, "UPDATE current_session SET dose1_time=(SELECT timestamp FROM dose_events)", nil, nil, nil), SQLITE_OK)
+        return store
+    }
+
+    private func fixture(_ run: (URL, URL) throws -> Void) throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let archive = dir.appendingPathComponent("fixture.backup")
+        _ = try seed(dir.appendingPathComponent("source"), new).createEncryptedBackup(passphrase: key, to: archive)
+        try run(dir, archive)
+    }
+
+    private func check(_ store: EventStorage, _ date: String) throws {
+        XCTAssertNil(store.databaseInitializationFailure)
+        _ = try XCTUnwrap(store.db)
+        XCTAssertEqual(store.loadCurrentSessionState().sessionDate, date)
+        XCTAssertEqual(store.fetchDoseEvents(sessionKey: date).count, 1)
+        XCTAssertEqual(store.fetchDoseEvents(sessionKey: date == old ? new : old).count, 0)
+        XCTAssertEqual(store.validateActiveDoseStateInvariant(), [])
+    }
+
+    func testRejectsHealthySQLiteWithIncompatibleSchemaMigrationOrMedicationRecords() throws {
+        try fixture { dir, archive in
+            let live = seed(dir.appendingPathComponent("live"), old)
+            for sql in [
+                "ALTER TABLE morning_checkins RENAME COLUMN sleep_quality TO incompatible",
+                "ALTER TABLE schema_migrations RENAME COLUMN id TO incompatible",
+                "UPDATE current_session SET dose1_time=NULL",
+                "UPDATE current_session SET session_end_utc='unreadable'",
+                "UPDATE dose_events SET timestamp='unreadable'",
+                "UPDATE dose_events SET metadata='broken'",
+                "INSERT INTO daytime_checkins VALUES ('bad','id','{}')",
+                "INSERT INTO sleep_events (id,event_type,timestamp,session_date) VALUES ('bad','water','bad','2026-01-03')",
+                "INSERT INTO medication_preset_revisions VALUES ('bad','id',NULL,'time','{}')"
+            ] {
+                let source = seed(dir.appendingPathComponent(UUID().uuidString), new)
+                XCTAssertEqual(sqlite3_exec(source.db, sql, nil, nil, nil), SQLITE_OK)
+                _ = try source.createEncryptedBackup(passphrase: key, to: archive)
+                let handle = live.db
+                XCTAssertThrowsError(try live.restoreEncryptedBackup(from: archive, passphrase: key)) {
+                    XCTAssertEqual($0 as? EncryptedBackupError, .integrityCheckFailed, sql)
+                }
+                XCTAssertEqual(live.db, handle)
+                try check(live, old)
+            }
+        }
+    }
+}
+
+extension EncryptedRestoreRecoveryTests {
+    private enum Fault: Error { case stop }
+    private func unavailable(_ path: String) -> EventStorage {
+        EventStorage(dbPath: path, medicationFaultInjector: {
+            $0 == .open ? MedicationStorageInjectedFailure(code: .databaseUnavailable, detail: "test") : nil
+        })
+    }
+}

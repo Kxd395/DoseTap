@@ -28,7 +28,7 @@ extension EventStorage {
     }
 
     @discardableResult
-    func openDatabase() -> Bool {
+    func openDatabase(allowCreate: Bool = true) -> Bool {
         if let injected = injectedMedicationFailure(at: .open) {
             databaseInitializationFailure = injected
             db = nil
@@ -36,7 +36,7 @@ extension EventStorage {
         }
 
         let openFlags = SQLITE_OPEN_READWRITE
-            | SQLITE_OPEN_CREATE
+            | (allowCreate ? SQLITE_OPEN_CREATE : 0)
             | SQLITE_OPEN_FILEPROTECTION_COMPLETEUNTILFIRSTUSERAUTHENTICATION
         let openResult = sqlite3_open_v2(dbPath, &db, openFlags, nil)
         if openResult != SQLITE_OK {
