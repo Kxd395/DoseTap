@@ -84,7 +84,13 @@ public extension SessionRepository {
                                          remove: Bool, confirmed: Bool) -> MedicationMutationResult {
         let result = storage.saveHistorySleepEvent(id: id, eventType: eventType, timestamp: timestamp,
             notes: notes, review: review, original: original, remove: remove, confirmed: confirmed, recordedAt: clock())
-        if result.isCommitted { sessionDidChange.send() }
+        if result.isCommitted {
+            if review.sessionId == activeSessionId && EventType.editsFinalWake(eventType, replacing: original?.eventType) {
+                reload()
+            } else {
+                sessionDidChange.send()
+            }
+        }
         return result
     }
 

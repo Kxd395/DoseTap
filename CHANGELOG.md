@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Protect temporary exports and restore files. Check the iPhone archive for unexpected network clients, entitlements and permissions before distribution.
 - Confirm Wake Up before ending a night. Verify that its reminders have stopped and report any remaining uncertainty. Turning off Dose Notifications keeps the separate AlarmKit wake available.
 - Keep a wake logged before Dose 1 in History without ending the later night. Deleting a wake updates Tonight and preserves any earlier eligible wake. Failed deletions leave the night intact.
+- Apply corrections to the active night's final wake from History. Verify cancellation after a saved wake and prompt people to check reminders if they remove it. Keep a wake that follows a backdated Dose 1.
 - Show unconfirmed alarm cancellation in Tonight, including after a Siri wake or a restart. Retry checks for the same night and can only cancel alerts.
 - Keep the working Theme selector and direct users to iPhone contrast settings. Sound and haptics stay available when Dose Notifications are off. Turning notifications back on checks the current night and respects No alarm.
 - Keep existing automatic refill reminders if dose history cannot be read. Explain missing estimates and offer a retry even before the first reminder is set.

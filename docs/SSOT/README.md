@@ -695,7 +695,9 @@ Once final wake is saved for the current Dose 1, DoseTap verifies removal of the
 
 On relaunch, Tonight uses the loaded session's own first dose to identify eligible wake events. Earlier observations stay in History. Removing the last eligible wake from an open night clears both finalizing markers in the same database transaction as the deletion. If another eligible wake remains, the latest one still applies. A failed transaction leaves the observations and markers intact. Clearing sleep observations preserves the medication record and does not reopen a closed check-in.
 
-Tonight shows cancellation as confirmed only after checking the current wake, system alarms and scheduled notifications. An unverified cancellation from Tonight or Siri offers a cancellation-only retry. The session, first dose, wake and diary revision must still match. Restarting the app requires a fresh check.
+History updates the active night's wake markers in the same transaction as adding, moving, changing the type of, or removing a final wake. A wake at or after a backdated Dose 1 still counts when Dose 1 is entered second. Corrections on a different night leave the active night alone. After a saved correction, an eligible final wake triggers cancellation checks. Removing the last eligible wake prompts a reminder review without scheduling an alarm.
+
+Tonight shows cancellation as confirmed only after checking the current wake, system alarms and scheduled notifications. An unverified cancellation from Tonight, History or Siri offers a cancellation-only retry. The session, first dose, wake and diary revision must still match. Restarting the app requires a fresh check.
 
 Settings retains a single Theme selector. Increase Contrast is an iPhone accessibility setting. Sound and haptics remain available independently of Dose Notifications. Granting notification access reconciles the active session with its saved reminder choices and time limits. Denial leaves the switch off and points to iPhone Settings.
 

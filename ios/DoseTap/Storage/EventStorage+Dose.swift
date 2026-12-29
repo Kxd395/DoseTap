@@ -143,6 +143,9 @@ extension EventStorage {
                     sqlite3_bind_text(s, 7, color, -1, SQLITE_TRANSIENT)
                 }
             }
+            if EventType.editsFinalWake(eventType, replacing: original?.eventType) {
+                try reconcileOpenWake(editedSessionID: review.sessionId)
+            }
         }
     }
 
@@ -1136,7 +1139,7 @@ extension EventStorage {
             sessionDate: sessionDate,
             timestamp: timestamp, undoEventID: eventId
         ) {
-            _ = try liveMedicationPreflight(sessionId: resolvedSessionId, night: sessionDate,
+            let prior = try liveMedicationPreflight(sessionId: resolvedSessionId, night: sessionDate,
                 expected: expectedActiveEvents, firstDose: true, reviewed: reviewedAlarmChoice)
 
             try executeMedicationStatement(
@@ -1217,6 +1220,9 @@ extension EventStorage {
                 sqlite3_bind_text(statement, 1, resolvedSessionId, -1, SQLITE_TRANSIENT)
                 sqlite3_bind_text(statement, 2, sessionDate, -1, SQLITE_TRANSIENT)
                 sqlite3_bind_text(statement, 3, startString, -1, SQLITE_TRANSIENT)
+            }
+            if prior.activeID == resolvedSessionId && prior.snapshot.terminalState == "finalizing_wake" {
+                try reconcileOpenWake(editedSessionID: resolvedSessionId)
             }
         }
     }

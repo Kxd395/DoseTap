@@ -9,6 +9,11 @@ enum EventType: Hashable, Sendable {
         UserSettingsManager.allAvailableEvents.map { EventType($0.name).canonicalString }
             + ["wake_final", "congestion", "grogginess"]
     }
+
+    static func editsFinalWake(_ type: String, replacing original: String?) -> Bool {
+        EventType(type) == .wakeFinal || original.map { EventType($0) == .wakeFinal } == true
+    }
+
     // Sleep session events
     case lightsOut
     case inBed

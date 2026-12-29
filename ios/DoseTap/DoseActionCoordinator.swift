@@ -680,6 +680,31 @@ final class DoseActionCoordinator: ObservableObject {
         return await reconcileEditedDose1(review, in: repo, saved: "Dose changes saved")
     }
 
+    func saveHistorySleepEvent(id: String, eventType: String, timestamp: Date, notes: String,
+                               review: HistoryRecordSnapshot, original: StoredSleepEvent?,
+                               remove: Bool, confirmed: Bool) async -> ActionResult {
+        guard let repo = sessionRepo else { return .blocked(reason: "Session store unavailable") }
+        let activeWakeEdit = review.sessionId == repo.activeSessionId
+            && EventType.editsFinalWake(eventType, replacing: original?.eventType)
+        let previous = repo.finalWakeForDose1
+        let result = repo.applyHistorySleepEvent(id: id, eventType: eventType, timestamp: timestamp,
+            notes: notes, review: review, original: original, remove: remove, confirmed: confirmed)
+        guard result.isCommitted else { return .retryRequired(message: result.failure?.detail ?? "History was not saved.") }
+        let saved = ActionResult.success(message: "History event saved")
+        guard activeWakeEdit else { return saved }
+        let check = ActionResult.attentionRequired(message: "History saved. Check Dose 2 reminders in Tonight.")
+        guard repo.activeSessionId == review.sessionId, !repo.lastStorageReadFailed else { return check }
+        // Correcting a wake must never create a new alarm or change a reminder choice.
+        guard let wake = repo.finalWakeForDose1 else { return previous == nil ? saved : check }
+        cancelDose2Confirmation()
+        let cleanup = await alarmService.completeFinalWake(in: repo, sessionId: review.sessionId, wakeTime: wake)
+        switch cleanup {
+        case .cancelled: return saved
+        case .unverified: return .attentionRequired(message: AlarmService.finalWakeWarning)
+        case .notApplicable: return check
+        }
+    }
+
     func saveHistoryDoseChange(_ change: HistoryDoseChange, review: HistoryRecordSnapshot,
                                confirmed: Bool, warningConfirmed: Bool) async -> ActionResult {
         guard let repo = sessionRepo else { return .blocked(reason: "Session store unavailable") }

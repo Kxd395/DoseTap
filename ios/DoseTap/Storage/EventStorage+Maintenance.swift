@@ -172,7 +172,7 @@ extension EventStorage {
                 guard sqlite3_exec(db, "DELETE FROM sleep_events", nil, nil, nil) == SQLITE_OK else {
                     throw StorageDeleteError.stepFailed("clear sleep events", "Delete failed")
                 }
-                try reconcileDeletedWake()
+                try reconcileOpenWake()
             }
         } catch {
             storageLog.error("Failed to clear sleep events")
@@ -299,7 +299,7 @@ extension EventStorage {
                 guard sqlite3_changes(db) == 1 else {
                     throw StorageDeleteError.stepFailed("delete sleep event", "Expected one deleted row")
                 }
-                try reconcileDeletedWake()
+                try reconcileOpenWake()
             }
             storageLog.debug("Sleep event deleted: \(id, privacy: .private)")
             return true
@@ -309,27 +309,31 @@ extension EventStorage {
         }
     }
 
-    /// Run inside the deletion transaction. Never reopen a closed or checked-in session.
-    /// An earlier, still-valid wake can continue to finalize the same night.
-    private func reconcileDeletedWake() throws {
+    /// Apply the surviving observations in the same transaction as the edit.
+    /// A deletion can only clear a wake. History edits can also add or move one.
+    func reconcileOpenWake(editedSessionID: String? = nil) throws {
         let state = loadCurrentSessionState()
         guard !state.readFailed else { throw ExportReadError.unreadable }
-        guard state.sessionEnd == nil, state.terminalState == "finalizing_wake",
-              let date = state.sessionDate, let id = state.sessionId ?? state.sessionDate else { return }
+        guard state.sessionEnd == nil, state.terminalState == nil || state.terminalState == "finalizing_wake",
+              let date = state.sessionDate, let id = state.sessionId ?? state.sessionDate,
+              editedSessionID.map({ $0 == id }) ?? (state.terminalState == "finalizing_wake") else { return }
         let (wake, checkedIn) = try sessionPresentation(sessionID: id, date: date, since: state.dose1Time)
-        guard wake == nil, !checkedIn else { return }
+        let ending = wake != nil
+        guard !checkedIn, ending != (state.terminalState == "finalizing_wake") else { return }
         try executeMedicationStatement("""
-            UPDATE current_session SET terminal_state = NULL, updated_at = CURRENT_TIMESTAMP
-            WHERE id = 1 AND COALESCE(session_id, session_date) = ? AND session_end_utc IS NULL
-              AND terminal_state = 'finalizing_wake'
+            UPDATE current_session SET terminal_state = CASE WHEN ?2 THEN 'finalizing_wake' END, updated_at = CURRENT_TIMESTAMP
+            WHERE id = 1 AND COALESCE(session_id, session_date) = ?1 AND session_end_utc IS NULL
+              AND (terminal_state IS NULL OR terminal_state = 'finalizing_wake')
             """, at: .update, requireChanges: true) { stmt in
             sqlite3_bind_text(stmt, 1, id, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_int(stmt, 2, ending ? 1 : 0)
         }
         try executeMedicationStatement("""
-            UPDATE sleep_sessions SET terminal_state = NULL, updated_at = CURRENT_TIMESTAMP
-            WHERE session_id = ? AND end_utc IS NULL AND terminal_state = 'finalizing_wake'
+            UPDATE sleep_sessions SET terminal_state = CASE WHEN ?2 THEN 'finalizing_wake' END, updated_at = CURRENT_TIMESTAMP
+            WHERE session_id = ?1 AND end_utc IS NULL AND (terminal_state IS NULL OR terminal_state = 'finalizing_wake')
             """, at: .update, requireChanges: true) { stmt in
             sqlite3_bind_text(stmt, 1, id, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_int(stmt, 2, ending ? 1 : 0)
         }
     }
 
@@ -586,7 +590,7 @@ extension EventStorage {
                         throw StorageDeleteError.stepFailed("clear sleep event", "Expected one deleted row")
                     }
                 }
-                try reconcileDeletedWake()
+                try reconcileOpenWake()
             }
             return true
         } catch {

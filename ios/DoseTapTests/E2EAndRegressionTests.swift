@@ -57,12 +57,18 @@ final class DoseNotificationSettingsTests: XCTestCase {
     private var notifications: InMemoryAlarmNotificationCenter!
     private let domain = "DoseNotificationSettingsTests.\(UUID())"
     private var previousEnabled = false
+    private var previousSchedule: (prep: Int, wake: Int, cutoff: Int)!
     private var alarms: AlarmService!
     private var repository: SessionRepository!
     private var now: Date!
 
     override func setUp() async throws {
         previousEnabled = settings.notificationsEnabled
+        // Keep the fixed UTC night independent of a schedule left by UI tests.
+        previousSchedule = (settings.prepTimeMinutes, settings.wakeTimeMinutes, settings.missedCheckInCutoffHours)
+        settings.prepTimeMinutes = 18 * 60
+        settings.wakeTimeMinutes = 7 * 60
+        settings.missedCheckInCutoffHours = 4
         settings.notificationsEnabled = true
         notifications = InMemoryAlarmNotificationCenter()
         let instant = try XCTUnwrap(ISO8601DateFormatter().date(from: "2099-08-04T03:00:00Z"))
@@ -86,6 +92,9 @@ final class DoseNotificationSettingsTests: XCTestCase {
 
     override func tearDown() async throws {
         settings.notificationsEnabled = previousEnabled
+        settings.prepTimeMinutes = previousSchedule.prep
+        settings.wakeTimeMinutes = previousSchedule.wake
+        settings.missedCheckInCutoffHours = previousSchedule.cutoff
         UserDefaults.standard.removePersistentDomain(forName: domain)
     }
 

@@ -706,6 +706,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
             return result
         }
 
+        let priorWake = activeSessionId == session.sessionId ? wakeFinalTime : nil
         activeSessionId = session.sessionId
         activeSessionDate = session.sessionDate
         activeSessionStart = session.sessionStart
@@ -715,8 +716,8 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         dose2Time = nil
         dose2Skipped = false
         snoozeCount = 0
-        wakeFinalTime = nil
-        awaitingRolloverMessage = nil
+        wakeFinalTime = priorWake.flatMap { $0 >= time ? $0 : nil }
+        if wakeFinalTime == nil { awaitingRolloverMessage = nil }
         checkInCompleted = false
         
         // Record timezone offset when Dose 1 is taken (track both autoupdating and default time zones)
