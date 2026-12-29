@@ -326,10 +326,8 @@ struct WakeUpButton: View {
         let generation = sessionRepo.dataResetGeneration
         Task { @MainActor in
             guard generation == sessionRepo.dataResetGeneration else { return }
-            let cleanup = await AlarmService.shared.completeFinalWake(in: sessionRepo, sessionId: sessionId, wakeTime: wakeTime)
-            if let warning = cleanup.warning {
-                sessionRepo.sleepEventSaveError = "Wake saved. \(warning)"
-            }
+            await AlarmService.shared.completeFinalWake(in: sessionRepo, sessionId: sessionId,
+                                                        wakeTime: wakeTime, fromWakeLog: true)
         }
         // Log the Wake Up event for UI cooldown only (sessionRepo handles persistence)
         eventLogger.logEvent(

@@ -441,6 +441,84 @@ final class SystemDoseAlarmTests: XCTestCase {
         XCTAssertFalse(alarm.reminderScheduled)
     }
 
+    func testSiriWakeWarningSurvivesDismissalAndRetriesOnlyCancellation() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2099-08-04T03:00:00Z")).addingTimeInterval(0.123456)
+        let repo = restoredNight(now: now), logger = EventLogger(sessionRepo: repo, clock: { now })
+        let native = Native(), notifications = Notifications()
+        let alarms = restoreAlarms(native, notifications, now: now)()
+        let doses = repo.fetchDoseEventsForActiveSession()
+        native.target = now.addingTimeInterval(600)
+        native.failsCancel = true
+        native.onSchedule = { XCTFail("Final wake must never schedule a wake") }
+        let saved = try await LogSleepEventIntent.record(.wakeFinal, in: repo, logger: logger,
+            finalWakeCommitted: { id, wake in
+                let result = await alarms.completeFinalWake(in: repo, sessionId: id, wakeTime: wake, fromWakeLog: true)
+                XCTAssertEqual(result, .unverified)
+            }) {}
+        XCTAssertTrue(saved)
+        XCTAssertNotNil(repo.sleepEventSaveError)
+        logger.discardFailedEvent()
+        XCTAssertNil(repo.sleepEventSaveError)
+        let notice = try XCTUnwrap(alarms.finalWakeCancellationNotice)
+        repo.reload() // SQLite stores the wake at millisecond precision.
+        XCTAssertEqual(alarms.finalWakeCancellationNotice, notice)
+        XCTAssertFalse(alarms.finalWakeCancellationVerified(in: repo))
+        let failed = await alarms.retryFinalWakeCancellation(notice, in: repo)
+        XCTAssertEqual(failed, .unverified)
+        XCTAssertNotNil(native.target)
+        native.failsCancel = false
+        notifications.retainedDelivered = [AlarmService.reminderNotificationIdentifiers[0]]
+        let residual = await alarms.retryFinalWakeCancellation(try XCTUnwrap(alarms.finalWakeCancellationNotice), in: repo)
+        XCTAssertEqual(residual, .unverified)
+        XCTAssertNil(native.target)
+        notifications.retainedDelivered = ["unrelated"]
+        let retry = try XCTUnwrap(alarms.finalWakeCancellationNotice)
+        let verified = await alarms.retryFinalWakeCancellation(retry, in: repo)
+        XCTAssertEqual(verified, .cancelled)
+        XCTAssertTrue(alarms.finalWakeCancellationVerified(in: repo))
+        XCTAssertNil(alarms.finalWakeCancellationNotice)
+        XCTAssertNil(alarms.lastSchedulingError)
+        XCTAssertNil(alarms.lastSystemAlarmCancellationError)
+        XCTAssertFalse(notifications.removed.contains("unrelated"))
+        XCTAssertEqual(repo.fetchDoseEventsForActiveSession(), doses)
+        XCTAssertEqual(repo.fetchTonightSleepEvents().filter { $0.eventType == "wake_final" }.count, 1)
+        XCTAssertFalse(repo.dose2Skipped)
+        XCTAssertNil(repo.dose2Time)
+    }
+
+    func testFinalWakeRetryRejectsUnreadableWakeAndClearedOrReplacedNight() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2099-08-04T03:00:00Z"))
+        for reset in ["delete", "events", "night", "restore", "all"] {
+            let native = Native(), repo = restoredNight(now: now)
+            let alarms = restoreAlarms(native, Notifications(), now: now)()
+            native.target = now.addingTimeInterval(600)
+            native.ignoresCancel = true
+            XCTAssertTrue(repo.setWakeFinalTime(now))
+            _ = await alarms.completeFinalWake(in: repo, sessionId: repo.activeSessionId, wakeTime: now, fromWakeLog: true)
+            let notice = try XCTUnwrap(alarms.finalWakeCancellationNotice)
+            native.ignoresCancel = false
+            XCTAssertEqual(sqlite3_exec(repo.storage.db, "ALTER TABLE sleep_events RENAME TO unavailable", nil, nil, nil), SQLITE_OK)
+            let blocked = await alarms.retryFinalWakeCancellation(notice, in: repo)
+            XCTAssertEqual(blocked, .unverified)
+            XCTAssertEqual(native.cancellationAttempts, 1)
+            XCTAssertEqual(sqlite3_exec(repo.storage.db, "ALTER TABLE unavailable RENAME TO sleep_events", nil, nil, nil), SQLITE_OK)
+            let pending = try XCTUnwrap(alarms.finalWakeCancellationNotice)
+            switch reset {
+            case "delete": XCTAssertTrue(repo.deleteSleepEvent(id: try XCTUnwrap(repo.fetchTonightSleepEvents().first?.id)))
+            case "events": XCTAssertTrue(repo.clearTonightsEvents())
+            case "night": repo.clearTonight()
+            case "restore": alarms.prepareAfterRestore(repo)
+            default: XCTAssertTrue(repo.clearAllData())
+            }
+            XCTAssertNil(alarms.finalWakeCancellationNotice, reset)
+            XCTAssertNil(repo.sleepEventSaveError, reset)
+            let stale = await alarms.retryFinalWakeCancellation(pending, in: repo)
+            XCTAssertEqual(stale, .notApplicable, reset)
+            XCTAssertNotNil(native.target, reset)
+            XCTAssertEqual(native.cancellationAttempts, 1, reset)
+        }
+    }
+
     func testFinalWakeVerifiesCurrentSessionAndRetriesFailedCleanupAfterRestore() async throws {
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2099-08-04T03:00:00Z"))
         let native = Native(), notifications = Notifications()
@@ -467,11 +545,18 @@ final class SystemDoseAlarmTests: XCTestCase {
         let failed = await alarms.completeFinalWake(in: repo, sessionId: id, wakeTime: now)
         XCTAssertEqual(failed, .unverified)
         XCTAssertNotNil(alarms.lastSchedulingError)
+        let priorNotice = try XCTUnwrap(alarms.finalWakeCancellationNotice)
         XCTAssertNotNil(native.target)
         XCTAssertTrue(notifications.retainedPending.isEmpty)
-        native.ignoresCancel = false
         alarms.prepareAfterRestore(repo)
+        XCTAssertNil(alarms.finalWakeCancellationNotice)
         _ = await alarms.reconcileSession(repo, reason: .appActive)
+        XCTAssertNotNil(alarms.finalWakeCancellationNotice)
+        let staleRetry = await alarms.retryFinalWakeCancellation(priorNotice, in: repo)
+        XCTAssertEqual(staleRetry, .notApplicable)
+        native.ignoresCancel = false
+        _ = await alarms.reconcileSession(repo, reason: .appActive)
+        XCTAssertNil(alarms.finalWakeCancellationNotice)
         XCTAssertTrue(alarms.restoreCancellationVerified)
         XCTAssertFalse(alarms.restorePending)
         let restarted = make()
@@ -499,6 +584,8 @@ final class SystemDoseAlarmTests: XCTestCase {
         }
         while checking && notifications.pendingReadbackCalls == 0 { await Task.yield() }
         guard checking else { return XCTFail("Expected a suspended final wake readback") }
+        XCTAssertFalse(alarms.finalWakeCancellationVerified(in: repo))
+        XCTAssertNil(alarms.finalWakeCancellationForRetry(in: repo))
         let newerTarget = now.addingTimeInterval(180 * 60)
         Task { @MainActor in
             repo.clearTonight()
@@ -513,6 +600,7 @@ final class SystemDoseAlarmTests: XCTestCase {
         XCTAssertEqual(native.cancellationAttempts, 1)
         XCTAssertEqual(native.target, newerTarget)
         XCTAssertNil(alarms.lastSchedulingError)
+        XCTAssertNil(alarms.finalWakeCancellationNotice)
     }
 
     func testWakeBeforeLaterDoseOneDoesNotCancelThatAlarmOnRestore() async throws {
@@ -529,7 +617,7 @@ final class SystemDoseAlarmTests: XCTestCase {
         _ = await alarms.reconcileSession(repo, reason: .test)
         let target = try XCTUnwrap(native.target)
         alarms.prepareAfterRestore(repo)
-        XCTAssertEqual(repo.wakeFinalTime, oldWake)
+        XCTAssertNil(repo.wakeFinalTime)
         _ = await alarms.reconcileSession(repo, reason: .appActive)
         XCTAssertEqual(native.target, target)
         XCTAssertTrue(alarms.alarmScheduled)
@@ -549,8 +637,17 @@ final class SystemDoseAlarmTests: XCTestCase {
         XCTAssertTrue(notifications.retainedPending.isEmpty)
         _ = await alarm.disableDose2Reminders(sessionId: id, activeSessionId: { repo.activeSessionId })
         alarm.prepareAfterRestore(repo)
+        notifications.deliveredReadbackAvailable = false
         _ = await alarm.reconcileSession(repo, reason: .appActive)
         XCTAssertTrue(alarm.dose2RemindersDisabled(sessionId: id))
+        let action = try XCTUnwrap(alarm.finalWakeCancellationForRetry(in: repo))
+        XCTAssertTrue(alarm.restorePending)
+        notifications.deliveredReadbackAvailable = true
+        let result = await alarm.retryFinalWakeCancellation(action, in: repo)
+        XCTAssertEqual(result, .cancelled)
+        XCTAssertTrue(alarm.dose2RemindersDisabled(sessionId: id))
+        XCTAssertTrue(alarm.restoreCancellationVerified)
+        XCTAssertFalse(alarm.restorePending)
         XCTAssertNil(alarm.restoreReview)
         XCTAssertNil(native.target)
     }

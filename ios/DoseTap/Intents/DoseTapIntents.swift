@@ -246,8 +246,9 @@ struct LogSleepEventIntent: AppIntent {
         let repo = SessionRepository.shared
         var cleanupWarning: String?
         let saved = try await Self.record(eventType, in: repo, logger: .shared, finalWakeCommitted: { sessionId, wakeTime in
-            let cleanup = await AlarmService.shared.completeFinalWake(in: repo, sessionId: sessionId, wakeTime: wakeTime)
-            cleanupWarning = cleanup.warning
+            let cleanup = await AlarmService.shared.completeFinalWake(in: repo, sessionId: sessionId,
+                                                                      wakeTime: wakeTime, fromWakeLog: true)
+            if cleanup == .unverified { cleanupWarning = AlarmService.finalWakeWarning }
         }) {
             let prompt: IntentDialog = "Log your final wake and end this sleep session?"
             if #available(iOS 18.0, *) {
@@ -260,7 +261,7 @@ struct LogSleepEventIntent: AppIntent {
             return .result(dialog: "Event not saved. Try again in DoseTap.")
         }
         if let cleanupWarning {
-            return .result(dialog: "Wake saved. \(cleanupWarning)")
+            return .result(dialog: IntentDialog(stringLiteral: cleanupWarning))
         }
         intentLog.info("Siri logged a sleep event")
         return .result(dialog: "Logged \(EventType(eventType.rawValue).displayName).")

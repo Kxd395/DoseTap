@@ -421,6 +421,58 @@ struct PreSleepCard: View {
     }
 }
 
+/// Final wake has no scheduling action, even if the usual alarm is disabled
+/// or the app is still verifying a restored diary.
+private struct FinalWakeAlarmStatusView: View {
+    @ObservedObject var service: AlarmService
+    @ObservedObject var repository: SessionRepository
+    @ObservedObject private var themeManager = ThemeManager.shared
+    @State private var retrying = false
+
+    var body: some View {
+        if let notice = service.finalWakeCancellationForRetry(in: repository) {
+            let theme = themeManager.currentTheme
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Alarm cancellation not confirmed", systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(theme.warningBannerTitleColor)
+                Text("Wake saved. The Dose 2 alarm or reminders may still sound.")
+                    .font(.footnote)
+                    .foregroundStyle(theme.warningBannerBodyColor)
+                Button(retrying ? "Checking cancellation…" : "Retry alarm cancellation") {
+                    retry(notice)
+                }
+                .buttonStyle(.bordered)
+                .disabled(retrying)
+                .accessibilityIdentifier("tonight-retry-final-wake-cancellation")
+                .accessibilityHint("Checks this wake and cancels Dose 2 alerts without changing your dose record.")
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(theme.warningBannerBackground, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.warningBannerBorder))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("tonight-final-wake-cancellation-warning")
+        } else if service.finalWakeCancellationVerified(in: repository) {
+            Label("No future Dose 2 alarm for this night.", systemImage: "bell.slash")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else {
+            Label("Checking Dose 2 alarm cancellation…", systemImage: "clock")
+                .font(.footnote)
+        }
+    }
+
+    private func retry(_ notice: AlarmService.FinalWakeContext) {
+        retrying = true
+        Task {
+            await service.retryFinalWakeCancellation(notice, in: repository)
+            retrying = false
+        }
+    }
+}
+
 /// Shared by the restore receipt and Tonight, including startup after an
 /// interrupted cleanup. Never offer a generic retry for an unknown deadline.
 struct RestoredAlarmStatusView: View {
@@ -432,7 +484,9 @@ struct RestoredAlarmStatusView: View {
     var body: some View {
         if service.restorePending || showResult {
             VStack(alignment: .leading, spacing: 8) {
-                if let review = service.restoreReview {
+                if repository.finalWakeForDose1 != nil {
+                    FinalWakeAlarmStatusView(service: service, repository: repository)
+                } else if let review = service.restoreReview {
                     Label("Review Dose 2 reminders", systemImage: "bell.slash")
                         .font(.headline)
                     Text(service.lastSchedulingError ?? "No Dose 2 alarm is set.")
@@ -512,7 +566,9 @@ struct AlarmIndicatorView: View {
     @State private var isRetryingAlarm = false
     
     var body: some View {
-        if alarmService.restorePending {
+        if sessionRepo.finalWakeForDose1 != nil {
+            FinalWakeAlarmStatusView(service: alarmService, repository: sessionRepo)
+        } else if alarmService.restorePending {
             RestoredAlarmStatusView(service: alarmService, repository: sessionRepo)
         } else if let d1 = dose1Time, sessionRepo.dose2Time == nil, !sessionRepo.dose2Skipped {
             if sessionRepo.isDose1TimeUnknown {
@@ -537,7 +593,7 @@ struct AlarmIndicatorView: View {
                         }.disabled(isRetryingAlarm)
                     }
                 }
-            } else if sessionRepo.wakeFinalTime != nil || sessionRepo.checkInCompleted || sessionRepo.currentContext.phase == .closed {
+            } else if sessionRepo.checkInCompleted || sessionRepo.currentContext.phase == .closed {
                 Label("No future Dose 2 alarm for this night.", systemImage: "bell.slash")
                     .font(.caption)
                     .foregroundStyle(.secondary)

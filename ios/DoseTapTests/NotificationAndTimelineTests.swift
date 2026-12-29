@@ -1676,6 +1676,46 @@ final class AlarmSchedulingTests: XCTestCase {
         XCTAssertNotNil(repo.dose2Time)
     }
 
+    func testFinalWakeRelaunchSurfacesResidualNotificationAndRetryCannotRearm() async throws {
+        let storage = EventStorage.inMemory(), defaults = makeDefaults()
+        let (app, client, now) = try makeUndoFixture(storage: storage, defaults: defaults)
+        let repo = app.sessionRepository
+        let first = try XCTUnwrap(repo.dose1Time)
+        _ = await app.alarmService.scheduleDose2Alarm(at: first.addingTimeInterval(195 * 60), dose1Time: first)
+        XCTAssertFalse(client.requestsByIdentifier.isEmpty)
+        XCTAssertTrue(repo.setWakeFinalTime(now))
+        let events = repo.fetchDoseEventsForActiveSession()
+        client.ignoresRemoval = true
+        client.onAdd = { _ in XCTFail("A saved wake can only cancel reminders") }
+        let restarted = SessionRepository(storage: storage, notificationScheduler: FakeNotificationScheduler(),
+            clock: { now }, timeZoneProvider: { .current })
+        let env = app.clock
+        env.repository = restarted
+        let alarms = makeService(client: client, environment: env, defaults: defaults)
+        XCTAssertFalse(alarms.finalWakeCancellationVerified(in: restarted))
+        XCTAssertNotNil(alarms.finalWakeCancellationForRetry(in: restarted))
+        let report = await alarms.reconcileSession(restarted, reason: .appActive)
+        XCTAssertEqual(report.wakeResult.failure?.code, .verificationFailed)
+        let notice = try XCTUnwrap(alarms.finalWakeCancellationNotice)
+        XCTAssertFalse(client.requestsByIdentifier.isEmpty)
+        client.ignoresRemoval = false
+        restarted.sleepEventSaveError = "Unrelated event failed"
+        let retry = await alarms.retryFinalWakeCancellation(notice, in: restarted)
+        XCTAssertEqual(retry, .cancelled)
+        XCTAssertTrue(client.requestsByIdentifier.isEmpty)
+        XCTAssertNil(alarms.finalWakeCancellationNotice)
+        XCTAssertNil(alarms.finalWakeCancellationForRetry(in: restarted))
+        XCTAssertTrue(alarms.finalWakeCancellationVerified(in: restarted))
+        XCTAssertNil(alarms.targetWakeTime)
+        XCTAssertEqual(restarted.sleepEventSaveError, "Unrelated event failed")
+        XCTAssertEqual(restarted.fetchDoseEventsForActiveSession(), events)
+        XCTAssertEqual(restarted.finalWakeForDose1, now)
+        let removals = client.removedIdentifiers
+        let duplicate = await alarms.retryFinalWakeCancellation(notice, in: restarted)
+        XCTAssertEqual(duplicate, .notApplicable)
+        XCTAssertEqual(client.removedIdentifiers, removals)
+    }
+
     func testFinalWakeStopsNotificationAlarmBeforeCheckInAndBlocksSnoozeAndRetry() async throws {
         let (app, client, now) = try makeUndoFixture()
         let repo = app.sessionRepository, alarms = app.alarmService

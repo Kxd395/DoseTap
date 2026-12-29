@@ -1266,48 +1266,126 @@ public class AlarmService: NSObject, ObservableObject {
         return result
     }
 
-    private var finalWakeCheck: (session: String, wake: Date, generations: [NotificationGroup: UInt64],
-                                 readback: Task<Bool, Never>)?
+    /// The saved wake is the durable reason to reconcile on launch. Neither a
+    /// previous process's success nor a generic scheduling error proves its status.
+    struct FinalWakeContext: Equatable {
+        fileprivate let sessionID: String
+        fileprivate let date: String
+        fileprivate let revision: UInt
+        fileprivate let dose1ID: String
+        fileprivate let first: Date
+        fileprivate let wakeStamp: String
+
+        @MainActor fileprivate init?(_ repo: SessionRepository) {
+            guard let session = repo.activeSessionId, let date = repo.activeSessionDate,
+                  repo.activeSessionEnd == nil, let wake = repo.finalWakeForDose1,
+                  let dose = repo.checkedActiveDoseEvents.first(where: {
+                      CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1
+                  }) else { return nil }
+            sessionID = session
+            self.date = date
+            revision = repo.dataResetGeneration
+            dose1ID = dose.id
+            first = dose.timestamp
+            // Match the diary's precision across a reload of the same wake.
+            wakeStamp = AppFormatters.iso8601Fractional.string(from: wake)
+        }
+    }
+
+    @Published private var finalWakeResult: (context: FinalWakeContext, verified: Bool)?
+    private var finalWakeChanges: AnyCancellable?
+    @Published private var finalWakeCheck: (context: FinalWakeContext, generations: [NotificationGroup: UInt64],
+                                            readback: Task<Bool, Never>)?
+
+    static let finalWakeWarning = "Wake saved. The Dose 2 alarm or reminders may still sound. Retry alarm cancellation in Tonight."
+
+    var finalWakeCancellationNotice: FinalWakeContext? {
+        guard let finalWakeResult, !finalWakeResult.verified else { return nil }
+        return finalWakeResult.context
+    }
+
+    func finalWakeCancellationVerified(in repo: SessionRepository) -> Bool {
+        guard let finalWakeResult else { return false }
+        return finalWakeResult.verified && finalWakeResult.context == FinalWakeContext(repo)
+            && finalWakeCheck?.context != finalWakeResult.context
+    }
+
+    /// A cold launch or interrupted check also lacks proof. Keep a failed
+    /// check actionable until its replacement has actually verified removal.
+    func finalWakeCancellationForRetry(in repo: SessionRepository) -> FinalWakeContext? {
+        guard let current = FinalWakeContext(repo) else { return nil }
+        if current == finalWakeCancellationNotice { return current }
+        guard finalWakeCheck?.context != current, finalWakeResult?.context != current else { return nil }
+        return current
+    }
+
+    private func clearFinalWakeWarning(in repo: SessionRepository) {
+        if repo.sleepEventSaveError == Self.finalWakeWarning { repo.sleepEventSaveError = nil }
+        if lastSchedulingError == Self.finalWakeWarning { lastSchedulingError = nil }
+    }
+
+    private func publishFinalWakeResult(_ context: FinalWakeContext, in repo: SessionRepository,
+                                        verified: Bool, fromWakeLog: Bool) -> Dose2ReminderCompletion {
+        guard context == FinalWakeContext(repo) else { return .notApplicable }
+        finalWakeChanges = repo.sessionDidChange.sink { [weak self, weak repo] in
+            guard let self, let repo, context != FinalWakeContext(repo) else { return }
+            self.finalWakeChanges = nil
+            self.finalWakeResult = nil
+            self.clearFinalWakeWarning(in: repo)
+        }
+        finalWakeResult = (context, verified)
+        if verified {
+            clearFinalWakeWarning(in: repo)
+            return .cancelled
+        }
+        lastSchedulingError = Self.finalWakeWarning
+        if fromWakeLog, repo.sleepEventSaveError == nil { repo.sleepEventSaveError = Self.finalWakeWarning }
+        return .unverified
+    }
+
+    /// A stale button must never fall through to scheduling the current night.
+    @discardableResult
+    func retryFinalWakeCancellation(_ notice: FinalWakeContext, in repo: SessionRepository) async -> Dose2ReminderCompletion {
+        guard notice == finalWakeCancellationForRetry(in: repo) else { return .notApplicable }
+        return await completeFinalWake(in: repo, sessionId: notice.sessionID, wakeTime: repo.finalWakeForDose1)
+    }
 
     /// A committed final wake ends alarm delivery, without resolving medication
     /// or changing the user's reminder choice. Recheck before touching stable IDs.
     @discardableResult
-    func completeFinalWake(in repo: SessionRepository, sessionId: String?, wakeTime: Date?) async -> Dose2ReminderCompletion {
-        guard let sessionId, sessionId == repo.activeSessionId, let date = repo.activeSessionDate,
-              let wakeTime, wakeTime == repo.finalWakeForDose1, repo.activeSessionEnd == nil else { return .notApplicable }
+    func completeFinalWake(in repo: SessionRepository, sessionId: String?, wakeTime: Date?,
+                           fromWakeLog: Bool = false) async -> Dose2ReminderCompletion {
+        guard let context = FinalWakeContext(repo), context.sessionID == sessionId, let wakeTime,
+              context.wakeStamp == AppFormatters.iso8601Fractional.string(from: wakeTime) else { return .notApplicable }
         guard repo.verifyMedicationForAction(),
-              let saved = try? repo.sessionPresentation(sessionID: sessionId, date: date).0,
+              let saved = try? repo.sessionPresentation(sessionID: context.sessionID, date: context.date).0,
               abs(saved.timeIntervalSince(wakeTime)) <= 0.001 else {
-            lastSchedulingError = Dose2ReminderCompletion.unverified.warning
-            return .unverified
+            return publishFinalWakeResult(context, in: repo, verified: false, fromWakeLog: fromWakeLog)
         }
-        let revision = repo.dataResetGeneration
-        if finalWakeCheck?.session != sessionId || finalWakeCheck?.wake != wakeTime ||
-            finalWakeCheck?.generations != scheduleGenerations {
+        if finalWakeCheck?.context != context || finalWakeCheck?.generations != scheduleGenerations {
+            // Superseding this readback must not revive an earlier success.
+            if finalWakeResult?.verified == true { finalWakeResult = nil }
             cancelAllAlarms()
             clearDose2AlarmState()
             restoreReview = nil
             let generations = scheduleGenerations
-            finalWakeCheck = (sessionId, wakeTime, generations, Task {
-                guard generations == scheduleGenerations, revision == repo.dataResetGeneration,
-                      sessionId == repo.activeSessionId, wakeTime == repo.finalWakeForDose1 else { return false }
+            finalWakeCheck = (context, generations, Task {
+                guard generations == scheduleGenerations, context == FinalWakeContext(repo) else { return false }
                 return await verifyAlarmCancellation(additionalIDs: [])
             })
         }
-        guard let check = finalWakeCheck else { return .unverified }
+        guard let check = finalWakeCheck else { return .notApplicable }
         let verified = await check.readback.value
         if finalWakeCheck?.generations == check.generations { finalWakeCheck = nil }
-        guard check.generations == scheduleGenerations, revision == repo.dataResetGeneration,
-              repo.activeSessionId == sessionId, repo.finalWakeForDose1 == wakeTime else { return .notApplicable }
+        guard check.generations == scheduleGenerations, context == FinalWakeContext(repo) else { return .notApplicable }
         guard verified, !wakeScheduleInFlight, !reminderScheduleInFlight else {
-            lastSchedulingError = Dose2ReminderCompletion.unverified.warning
-            return .unverified
+            return publishFinalWakeResult(context, in: repo, verified: false, fromWakeLog: fromWakeLog)
         }
         if restorePending {
             restoreCancellationVerified = true
             finishRestore()
         }
-        return .cancelled
+        return publishFinalWakeResult(context, in: repo, verified: true, fromWakeLog: fromWakeLog)
     }
 
     private func cancelAndVerifyDose2Reminders(sessionId: String, activeSessionId: () -> String?) async -> Dose2ReminderCompletion {
