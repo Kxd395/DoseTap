@@ -37,7 +37,14 @@ and explicit History confirmation; closing alone still does not save a draft.
 
 Tonight provides a Daytime check-in card under Other records, after the nightly
 actions and quick log (DOSETAP-90). It is available
-when a previous night needs review or morning closeout is complete. Record now
+when a previous night needs review or morning closeout is complete, including
+after normal morning check-in closes tonight's single verified session
+(`checkin_completed`) and across reloads or relaunches until evening rollover.
+Verified morning-closed nights keep duplicate Dose 1 and extra-dose actions
+blocked while preserving verified closeout status, Daytime check-in, and
+independent Log Medication with sheet presenters mounted outside the nightly
+action barrier. Read failures remain strictly separated from verified closed
+nights and ambiguous History evidence and are never ignored. Record now
 opens the existing unanswered custom diary directly. A successful durable save
 returns to Tonight with its recording timestamp; cancellation shows no success.
 Review check-ins opens the independent ledger. Reminder setup is reachable from
@@ -158,6 +165,7 @@ edit check-ins, medication records, provider associations or stored/export value
 - For early or expired-window recording, show a concise warning and one continuous three-second hold confirming an already-taken Dose 2 and the displayed occurrence. An accessible, deliberate alternative must preserve explicit consent. Early release, drag away, dismissal, inactivity, changed selection or stale session cannot commit. Do not offer a prospective override of a closed window. A missed dose and a dose taken at an unknown time are different outcomes. Dismissal leaves the outcome unchanged.
 - Default to Now, sampled at confirmation. Earlier tonight reveals 10, 15 and 30 minute shortcuts and a time picker. Never substitute the planned target. Recheck the active session, Dose 1 and prior outcome before writing. A historical record uses the actual timestamp, capture time, originating surface, wake answer and unrounded early/late status. A distinct missed / not taken action never infers administration.
 - Work advisories preserve date-specific exceptions and require acknowledgment of the current schedule. Show adjustments only on request. An advisory alone cannot authorize medication logging. The ordinary in-window review, Morning Check-In and History remain distinct.
+- In the ordinary in-window Dose 2 confirmation, earlier-time bounds and window membership are validated before consuming the single-use challenge. An outside-window earlier time never saves through the in-window form or bypasses the three-second safety hold; the user may return to an in-window time without losing valid consent or explicitly hand off to the three-second hold review. Any expired confirmation (from session change, window closure, schedule change, backgrounding, or commit) disables and replaces the confirm button with a fresh review action.
 
 ### Medication integrity and recovery (DOSETAP-129)
 
@@ -168,10 +176,16 @@ edit check-ins, medication records, provider associations or stored/export value
 - A production upgrade preserves the Watch companion, command receipts, configured snooze ceiling and local SQLite container. No Watch override for early or late recording. Staging does not embed the companion.
 - Phone diagnostic file retention and the file metadata it reads stay out of the Watch binary. The phone manifest covers its own files and metadata on a user-selected restore file. Check the manifests in the built bundles (DOSETAP-121).
 
+### Privacy disclosures, local entitlements, and diagnostics consent (DOSETAP-121, DOSETAP-133)
+
+- Main local phone entitlements (`ios/DoseTap/DoseTap.Local.entitlements`) declare read-only `com.apple.developer.healthkit` and omit unused `com.apple.developer.healthkit.background-delivery`. HealthKit queries remain on-demand `HKSampleQuery` calls with no HealthKit writes or background delivery. `DoseTapStaging` (`DoseTap.Cloud.entitlements`) is unchanged by this local phone hygiene slice.
+- In-app `About` / `PrivacyPolicyView`, `PRIVACY_POLICY.md`, and `docs/privacy-policy.html` stay synchronized with real production behavior: all eight read-only Apple Health categories (sleep analysis, heart rate, respiratory rate, HRV SDNN, resting heart rate, blood oxygen, sleeping wrist temperature, and breathing disturbances), paired Apple Watch (`DoseTapWatch`) WatchConnectivity snapshots and local watch cache/queue (with Watch app removal guidance and separate iOS unpairing backups), optional foreground Nearby iPad Dashboard transfers with explicit six-digit code confirmation and opt-in 30-day Apple Health sleep evidence, and support contact `support@dosetap.app`.
+- Analytics and diagnostics consent copy in Setup (`PrivacyStepView`), Settings (`Privacy & Diagnostics` and `Clear All Data`), and `DiagnosticLoggingSettingsView` discloses before opt-in that both logs default to off, that the Setup toggle enables both On-Device Usage Diagnostics (`Documents/analytics_events.json`, capped at 1,000 entries) and Diagnostic Logging (Tier 1 safety/lifecycle events plus Tier 2 session context under `Documents/diagnostics/sessions/`, pruned after 14 days on launch), that no automatic upload occurs, how to disable or delete them separately, that unfinished Tier 3 controls remain hidden in Release, and that `Clear All Data` retains diagnostic files, local usage diagnostic files, exports, and Apple Health records.
+
 ### Dose completion and morning timing clarification (DOSETAP-67)
 
 - A committed active-session Dose 2 taken/explicit-skip action cancels only the app-owned Dose 2 wake, follow-up and window reminder identifiers. Morning reconciliation performs the same cleanup before attempting the questionnaire write; a questionnaire failure never undoes that dose or reapplies it on retry. Historical-session completion cannot cancel the current session's reminders.
-- Cancellation success requires system-alarm absence and pending/delivered notification readback. An unverified cancellation preserves the medication record and gives separate alarm-status guidance. Alarm open/stop never records a dose. Verification is local API evidence, not signed-phone acceptance.
+- Cancellation success requires system-alarm absence and pending/delivered notification readback. An unverified cancellation preserves the medication record and publishes persistent, session-bound alarm-status guidance owned above replaceable Tonight views so it survives sheet dismissal, primary-button removal, and compact/regular redraws. Retry rechecks the current storage-backed session, outcome, and committed event before cancelling reminders, refuses cancellation on storage read failure or stale/undone/replaced sessions, and never replays a medication write. Alarm open/stop never records a dose. Verification is local API evidence, not signed-phone acceptance.
 - The morning exception question is shown only for early/late actual dose intervals, using shared unrounded timing classification; an alarm target is not a dosing-window boundary. In-window records show their interval without reconfirmation. Unanswered taken-reason values remain absent; explicitly selected Unsure remains an answer. Existing records are not rewritten.
 - New live submissions omit timing reasons and notes that became inapplicable after a time/status correction; History edits preserve existing annotations. Cancellation warnings name the committed outcome: an explicit skip says skipped (not taken), never implying administration.
 - Closing the morning form does not save a partial questionnaire. The control says Cancel (DOSETAP-92). After the first change, Cancel asks before discarding answers and swipe-down cannot close the form; an unchanged form closes directly. Pre-Sleep Check applies the same rule to Cancel, Skip for tonight and swipe-down; remembered settings filled on open are the starting point, not changes. A durable partial-draft/skip workflow remains separate work. General legacy context defaults, per-session window snapshots and dashboard/schedule cleanup remain open.
@@ -269,6 +283,7 @@ Safety constraints (authoritative):
 - An ordinary Dose 2 command must never be promoted to `extra_dose` because another surface committed first. Repository and storage preconditions require an explicit extra-dose confirmation.
 - Extra dose does not update `current_session.dose2_time`.
 - Active-session dose writes must keep `dose_events` and `current_session` consistent in one SQLite transaction. Only a typed committed result may update in-memory state or trigger success feedback; open/full-disk/corruption/statement/commit failures fail closed with retry guidance. The write boundary, failure taxonomy, and restart invariants are specified in `docs/SSOT/dose-state-persistence.md`.
+- A displayed recorded dose time must never imply or substitute a pre-sleep planned amount or default amount when the event's own recorded `amount_mg` metadata is absent or invalid. Tonight session summaries display only explicitly recorded positive finite `amount_mg` metadata; morning reconciliation and night dose editors start optional amount fields blank and unconfirmed without prefilling a plan or default, and time-only records emit no actual `amount_mg` in summaries, reports, or exports without explicit confirmation.
 
 Code references:
 - `SessionRepository.setDose1Time(_:)`
@@ -416,10 +431,10 @@ Transition table (subset):
 
 | Current | Trigger | Guard | Writes | Next |
 | --- | --- | --- | --- | --- |
-| `noDose1` | Take Dose 1 | none | `saveDose1` + `dose_events` + schedule alarms | `beforeWindow` |
-| `beforeWindow` | Take Dose 2 | requires early override | `saveDose2(is_early)` + cancel alarms | `completed` |
-| `active` | Take Dose 2 | none | `saveDose2` + cancel alarms | `completed` |
-| `nearClose` | Take Dose 2 | none | `saveDose2` + cancel alarms | `completed` |
+| `noDose1` | Record Dose 1 | confirm a dose already taken | `saveDose1` + `dose_events` + apply reminder choice | `beforeWindow` |
+| `beforeWindow` | Record Dose 2 already taken | early warning and deliberate hold or accessible equivalent | `saveDose2(is_early)` + cancel alarms | `completed` |
+| `active` | Record Dose 2 | confirm a dose already taken | `saveDose2` + cancel alarms | `completed` |
+| `nearClose` | Record Dose 2 | confirm a dose already taken | `saveDose2` + cancel alarms | `completed` |
 | `closed` | Record Dose 2 already taken | Now or earlier time reviewed, warning confirmed by deliberate hold or accessible equivalent | `saveDose2(actual_time, entry_mode=retrospective)` + cancel alarms | `completed` |
 | `active\|nearClose\|closed` | Skip Dose 2 | none | `saveDoseSkipped` + cancel alarms | `completed` |
 | `active` | Snooze | open active Dose 1 session, no Dose 2, no skip, count < max | `saveSnooze` + reschedule alarm, rollback if alarm fails | `active` |
@@ -980,6 +995,8 @@ Code references:
 
 ---
 
+An in-window review that switches to a previously taken early dose preserves the selected occurrence and optional wake response. Switching screens never saves a medication event or starts the required three-second hold. Cancellation retires the review.
+
 ## Channel Parity (Dose Entry Surfaces)
 
 All dose entry channels MUST use the same policy, transactional persistence, notification, diagnostics, and feedback boundary for the same action. This is a patient-safety invariant.
@@ -997,7 +1014,7 @@ Required outcomes:
 
 | Action | Required committed state | Notification outcome | Confirmation boundary |
 | --- | --- | --- | --- |
-| Take Dose 1 | Dose 1 event and active-session projection agree | Schedule the absolute wake alarm and window reminders; surface any scheduling failure after preserving the committed Dose 1 | Policy must allow the first dose; explicit reviewed occurrence and reminder confirmation required |
+| Record Dose 1 | Dose 1 event and active-session projection agree | Schedule the absolute wake alarm and window reminders; surface any scheduling failure after preserving the committed Dose 1 | Policy must allow the first dose; explicit reviewed occurrence and reminder confirmation required |
 | Take Dose 2 | Dose 2 event and active-session projection agree | Cancel the applicable wake and window notifications after commit | Early, late, after-skip, and extra-dose paths require the matching explicit confirmation |
 | Skip Dose 2 | Durable skip outcome for the active session | Cancel the applicable wake and window notifications after commit | Block before the window opens |
 | Extra dose | New event with index 3 or greater; do not replace Dose 2 | Do not alter Dose 2 projection | Require explicit extra-dose confirmation |
@@ -1018,13 +1035,12 @@ Code references:
 
 ### Feature Flag
 
-`WHOOPService.isEnabled` is a dynamic computed property reading `UserDefaults("whoop_enabled")`.
+`WHOOPService.isAvailableInBuild` is `true` in `DEBUG` builds and `false` in Release builds until a reviewed server-side token broker replaces mobile client-secret handling (DOSETAP-12, DOSETAP-121). `WHOOPService.isEnabled` returns `false` in Release and reads `UserDefaults("whoop_enabled")` in `DEBUG`.
 
-State transitions:
+State transitions (Debug builds):
 - **On connect:** `authorize()` sets `UserDefaults("whoop_enabled") = true` after successful OAuth token exchange.
 - **On disconnect:** `disconnect()` sets `UserDefaults("whoop_enabled") = false` and clears Keychain tokens.
 - **Migration (init):** If tokens exist in Keychain but `whoop_enabled` is `false`, auto-sets to `true`.
-- There is no hardcoded kill switch.
 
 ### OAuth and Token Refresh
 
@@ -1038,11 +1054,11 @@ State transitions:
 
 ### Data Surface Gating
 
-All WHOOP data display is gated behind `WHOOPService.isEnabled` and/or data presence checks:
-- **Dashboard:** WHOOP measurements appear only with recorded WHOOP nights; otherwise its card explains the missing data and connection/range checks. Recovery and HRV appear in detailed WHOOP and recorded-summary cards with observed sample counts, all using the same provider aggregates.
+All WHOOP data display is gated behind `WHOOPService.isAvailableInBuild`, `WHOOPService.isEnabled`, and/or loaded data presence checks:
+- **Release builds (`!WHOOPService.isAvailableInBuild`):** Settings, Setup, About/Privacy, Dashboard Overview/Trends/Additional Measures/Data Review, Night Review, Nearby transfer disclosure, and Physician Report coverage omit unsupported WHOOP connection prompts when no WHOOP data is loaded. Imported historical Studio evidence and Debug provider scope remain preserved.
+- **Debug builds:** WHOOP measurements appear with recorded WHOOP nights; otherwise Dashboard cards explain missing data and connection/range checks. Recovery and HRV appear in detailed WHOOP and recorded-summary cards with observed sample counts, all using the same provider aggregates.
 - **Timeline:** `extractBiometricData()` returns empty arrays when `!WHOOPService.isEnabled`.
-- **Night Review:** `HealthDataCard` WHOOP section guarded behind `WHOOPService.isEnabled`.
-- **Sleep Snapshot:** WHOOP Metrics section guarded behind `averageWhoopRecovery != nil || averageWhoopHRV != nil`.
+- **Night Review:** `HealthDataCard` hides the empty WHOOP section in Release and guards live fetches behind `WHOOPService.isEnabled`.
 
 Code references:
 - `ios/DoseTap/WHOOPService.swift` (`isEnabled`, `authorize()`, `disconnect()`)

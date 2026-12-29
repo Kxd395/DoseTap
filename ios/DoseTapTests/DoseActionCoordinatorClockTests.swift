@@ -661,6 +661,121 @@ final class DoseActionCoordinatorClockTests: XCTestCase {
         guard case .blocked = await coordinator.retryDose1Alarm(sessionId: session, dose1: dose1Time, targetMinutes: 225) else { return XCTFail("Completed dose must block alarm retry") }
     }
 
+
+    func testInWindowEarlierTimeErrorPreservesChallengeBlocksHoldBypassAndAllowsNowOrHoldHandoff() async throws {
+        // 155 minutes after Dose 1: inside the 150-240m window.
+        dateProvider.advance(by: 5 * 60 + 30)
+        let now = dateProvider.now()
+        let early145 = dose1Time.addingTimeInterval(145 * 60)
+        let inWindow150 = dose1Time.addingTimeInterval(150 * 60)
+
+        XCTAssertEqual(
+            Dose2RecordConfirmationSheet.validateEarlierOccurrence(early145, dose1Time: dose1Time, now: now),
+            .outsideWindow(.early, early145)
+        )
+        XCTAssertEqual(
+            Dose2RecordConfirmationSheet.validateEarlierOccurrence(inWindow150, dose1Time: dose1Time, now: now),
+            .valid
+        )
+        if case .invalidBounds = Dose2RecordConfirmationSheet.validateEarlierOccurrence(dose1Time, dose1Time: dose1Time, now: now) {
+        } else {
+            XCTFail("Time equal to Dose 1 must fail bounds validation")
+        }
+        if case .invalidBounds = Dose2RecordConfirmationSheet.validateEarlierOccurrence(now.addingTimeInterval(60), dose1Time: dose1Time, now: now) {
+        } else {
+            XCTFail("Future time must fail bounds validation")
+        }
+
+        // 155m -> 145m (10m ago) -> Now: blocks early write, never bypasses 3s hold, keeps challenge valid.
+        guard case .needsConfirm(.dose2Record(let confirmation)) = await coordinator.takeDose2() else {
+            return XCTFail("Expected ordinary in-window confirmation")
+        }
+        XCTAssertTrue(coordinator.isDose2ConfirmationActive(confirmation))
+        guard case .blocked = await coordinator.confirmDose2(confirmation, occurrence: early145) else {
+            return XCTFail("In-window confirmation must never save an outside-window occurrence")
+        }
+        XCTAssertNil(repository.dose2Time)
+        XCTAssertTrue(coordinator.isDose2ConfirmationActive(confirmation), "Correctable earlier-time error must not silently expire the active challenge")
+
+        // Switching to Now commits one eligible record and consumes single-use consent.
+        guard case .success = await coordinator.confirmDose2(confirmation, occurrence: nil) else {
+            return XCTFail("Switching back to Now should succeed with the still-active confirmation")
+        }
+        XCTAssertEqual(repository.dose2Time, now)
+        XCTAssertFalse(coordinator.isDose2ConfirmationActive(confirmation))
+        let dose2Events = storage.fetchDoseEvents(sessionId: repository.activeSessionId, sessionDate: try XCTUnwrap(repository.activeSessionDate))
+            .filter { $0.eventType == "dose2" }
+        XCTAssertEqual(dose2Events.count, 1)
+
+        // Replay / double-tap after consumption must fail closed with zero extra writes.
+        guard case .blocked = await coordinator.confirmDose2(confirmation, occurrence: nil) else {
+            return XCTFail("Consumed confirmation must not replay")
+        }
+        XCTAssertEqual(
+            storage.fetchDoseEvents(sessionId: repository.activeSessionId, sessionDate: try XCTUnwrap(repository.activeSessionDate))
+                .filter { $0.eventType == "dose2" || $0.eventType == "extra_dose" }.count,
+            1
+        )
+    }
+
+    func testInWindowOutsideTimeHandoffRequiresHoldReviewAndInvalidatesOrdinaryToken() async throws {
+        dateProvider.advance(by: 5 * 60 + 30) // 155m
+        let early145 = dose1Time.addingTimeInterval(145 * 60)
+        guard case .needsConfirm(.dose2Record(let confirmation)) = await coordinator.takeDose2() else {
+            return XCTFail("Expected ordinary confirmation")
+        }
+        let holdReview = try XCTUnwrap(coordinator.transitionToOutsideWindowReview(from: confirmation, occurrence: early145, wakeMethod: .natural))
+        XCTAssertFalse(coordinator.isDose2ConfirmationActive(confirmation))
+        XCTAssertEqual(holdReview.initialEarlier, early145)
+        XCTAssertEqual(holdReview.initialWake, .natural)
+        guard case .blocked = await coordinator.confirmDose2(confirmation, occurrence: nil) else {
+            return XCTFail("Old ordinary token must be invalid after handoff")
+        }
+        XCTAssertNil(repository.dose2Time)
+
+        guard case .success = await coordinator.confirmBedtimeDose2(holdReview, occurrence: holdReview.initialEarlier, wakeMethod: .natural) else {
+            return XCTFail("3-second hold review should commit retrospective early Dose 2")
+        }
+        XCTAssertEqual(repository.dose2Time, early145)
+        let event = try XCTUnwrap(
+            storage.fetchDoseEvents(sessionId: holdReview.sessionId, sessionDate: holdReview.sessionDate)
+                .first { $0.eventType == "dose2" }
+        )
+        let metadata = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try XCTUnwrap(event.metadata).utf8)) as? [String: Any])
+        XCTAssertEqual(metadata["is_early"] as? Bool, true)
+        XCTAssertEqual(metadata["entry_mode"] as? String, DoseEntryMode.retrospective.rawValue)
+        guard case .blocked = await coordinator.confirmBedtimeDose2(holdReview, occurrence: early145) else {
+            return XCTFail("Hold review must be single-use")
+        }
+    }
+
+    func testInWindowConfirmationExpiresOnChangedSessionOrClosedWindowDuringEarlierError() async throws {
+        dateProvider.advance(by: 5 * 60 + 30) // 155m
+        let early145 = dose1Time.addingTimeInterval(145 * 60)
+
+        guard case .needsConfirm(.dose2Record(let staleSessionToken)) = await coordinator.takeDose2() else {
+            return XCTFail("Expected confirmation")
+        }
+        repository.clearTonight()
+        XCTAssertTrue(repository.setDose1Time(dose1Time).isCommitted)
+        guard case .blocked = await coordinator.confirmDose2(staleSessionToken, occurrence: early145) else {
+            return XCTFail("Changed session must reject confirmation")
+        }
+        XCTAssertFalse(coordinator.isDose2ConfirmationActive(staleSessionToken))
+        XCTAssertNil(coordinator.transitionToOutsideWindowReview(from: staleSessionToken, occurrence: early145))
+        XCTAssertNil(repository.dose2Time)
+
+        guard case .needsConfirm(.dose2Record(let expiredWindowToken)) = await coordinator.takeDose2() else {
+            return XCTFail("Expected fresh confirmation")
+        }
+        dateProvider.advance(by: 90 * 60) // 245m -> window closed
+        guard case .blocked = await coordinator.confirmDose2(expiredWindowToken, occurrence: early145) else {
+            return XCTFail("Closed window must invalidate ordinary confirmation")
+        }
+        XCTAssertFalse(coordinator.isDose2ConfirmationActive(expiredWindowToken))
+        XCTAssertNil(repository.dose2Time)
+    }
+
     private func requestAndConfirmDose2(acknowledgedWorkWarning: WorkWakeWarning? = nil) async -> DoseActionCoordinator.ActionResult {
         let response = await coordinator.takeDose2(acknowledgedWorkWarning: acknowledgedWorkWarning)
         guard case .needsConfirm(.dose2Record(let confirmation)) = response else {

@@ -1,4 +1,6 @@
 import XCTest
+import SwiftUI
+import UIKit
 import UserNotifications
 import DoseCore
 import SQLite3
@@ -619,7 +621,7 @@ final class SystemDoseAlarmTests: XCTestCase {
     override func tearDown() async throws {
         for domain in domains { UserDefaults.standard.removePersistentDomain(forName: domain) }
     }
-    private func service(_ native: any SystemDoseAlarmScheduling, _ notifications: Notifications? = nil, now: Date) -> AlarmService {
+    private func service(_ native: any SystemDoseAlarmScheduling, _ notifications: (any AlarmNotificationCenterClient)? = nil, now: Date) -> AlarmService {
         let domain = "SystemDoseAlarmTests.\(UUID())"; domains.append(domain)
         return AlarmService(notificationClient: notifications ?? Notifications(), defaults: UserDefaults(suiteName: domain)!,
             nowProvider: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! },
@@ -816,5 +818,299 @@ final class SystemDoseAlarmTests: XCTestCase {
         XCTAssertEqual(native.target, firstTarget)
         XCTAssertTrue(alarm.alarmScheduled)
         XCTAssertEqual(alarm.targetWakeTime, firstTarget)
+    }
+
+    final class SuspendingNotifications: AlarmNotificationCenterClient {
+        var authorized = true
+        var removed: [String] = []
+        var retainedPending: [UNNotificationRequest] = []
+        var retainedDelivered: [String] = []
+        var deliveredReadbackAvailable = true
+        var failsNotificationRemoval = false
+        var suspendNextPendingReadback = false
+        private(set) var pendingReadbackCalls = 0
+        private var pendingContinuation: CheckedContinuation<Void, Never>?
+
+        func setDelegate(_ delegate: (any UNUserNotificationCenterDelegate)?) {}
+        func setNotificationCategories(_ categories: Set<UNNotificationCategory>) {}
+        func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool { authorized }
+        func authorizationStatus() async -> UNAuthorizationStatus { authorized ? .authorized : .denied }
+        func pendingRequests() async -> [UNNotificationRequest] {
+            pendingReadbackCalls += 1
+            if suspendNextPendingReadback {
+                suspendNextPendingReadback = false
+                await withCheckedContinuation { continuation in
+                    pendingContinuation = continuation
+                }
+            }
+            return retainedPending
+        }
+        func resumePendingReadback() {
+            guard let continuation = pendingContinuation else { return }
+            pendingContinuation = nil
+            continuation.resume()
+        }
+        func deliveredIdentifiers() async -> [String]? {
+            deliveredReadbackAvailable ? retainedDelivered : nil
+        }
+        func add(_ request: UNNotificationRequest) async throws {
+            retainedPending.removeAll { $0.identifier == request.identifier }
+            retainedPending.append(request)
+        }
+        func removePendingRequests(withIdentifiers identifiers: [String]) {
+            removed += identifiers
+            if !failsNotificationRemoval {
+                retainedPending.removeAll { identifiers.contains($0.identifier) }
+            }
+        }
+        func removeDeliveredNotifications(withIdentifiers identifiers: [String]) {
+            removed += identifiers
+            if !failsNotificationRemoval {
+                retainedDelivered.removeAll { identifiers.contains($0) }
+            }
+        }
+    }
+
+    private func mountTonightView(
+        core: DoseTapCore,
+        eventLogger: EventLogger,
+        undoState: UndoStateManager,
+        coordinator: DoseActionCoordinator,
+        repo: SessionRepository,
+        sizeClass: UserInterfaceSizeClass
+    ) -> UIHostingController<AnyView> {
+        let root = AnyView(
+            LegacyTonightView(
+                core: core,
+                eventLogger: eventLogger,
+                undoState: undoState,
+                coordinator: coordinator,
+                sessionRepo: repo
+            )
+            .environmentObject(ThemeManager.shared)
+            .environmentObject(undoState)
+            .environment(\.horizontalSizeClass, sizeClass)
+        )
+        let host = UIHostingController(rootView: root)
+        let width: CGFloat = sizeClass == .regular ? 1024 : 390
+        host.view.frame = CGRect(x: 0, y: 0, width: width, height: 844)
+        host.view.layoutIfNeeded()
+        return host
+    }
+
+    func testResidualNotificationFailureAfterDose2CompletionPersistsAcrossTonightRedrawAndRetriesWithoutReplayingDose() async throws {
+        let settings = UserSettingsManager.shared
+        let previousPrep = settings.prepTimeMinutes
+        let previousSound = settings.soundEnabled
+        settings.prepTimeMinutes = 18 * 60
+        settings.soundEnabled = false
+        defer {
+            settings.prepTimeMinutes = previousPrep
+            settings.soundEnabled = previousSound
+        }
+
+        let first = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-01T22:00:00Z"))
+        let now = first.addingTimeInterval(160 * 60) // 00:40, in-window
+        let residualID = AlarmService.reminderNotificationIdentifiers[0]
+
+        for sizeClass in [UserInterfaceSizeClass.compact, .regular] {
+            for isSkip in [false, true] {
+                let native = Native()
+                let notifications = SuspendingNotifications()
+                let alarm = service(native, notifications, now: now)
+                let storage = EventStorage.inMemory()
+                let repo = SessionRepository(
+                    storage: storage,
+                    notificationScheduler: FakeNotificationScheduler(),
+                    clock: { now },
+                    timeZoneProvider: { TimeZone(secondsFromGMT: 0)! }
+                )
+                XCTAssertTrue(repo.setDose1Time(first, metadata: #"{"dose2_reminder_enabled":true,"reminder_interval_minutes":180}"#, reviewedAlarmChoice: true).isCommitted)
+                let sessionId = try XCTUnwrap(repo.activeSessionId)
+                let sessionDate = try XCTUnwrap(repo.activeSessionDate)
+                let core = DoseTapCore(); core.setSessionRepository(repo)
+                let eventLogger = EventLogger(sessionRepo: repo, clock: { now })
+                let undoState = UndoStateManager()
+                let coordinator = DoseActionCoordinator(
+                    core: core,
+                    alarmService: alarm,
+                    dateProvider: EditClock(instant: now),
+                    eventLogger: eventLogger,
+                    undoState: undoState,
+                    sessionRepo: repo
+                )
+
+                _ = await alarm.scheduleDose2Alarm(at: first.addingTimeInterval(180 * 60), dose1Time: first)
+                if isSkip {
+                    notifications.retainedDelivered = [residualID]
+                } else {
+                    notifications.retainedPending = [
+                        UNNotificationRequest(identifier: residualID, content: UNMutableNotificationContent(), trigger: nil)
+                    ]
+                }
+                notifications.failsNotificationRemoval = true
+                notifications.suspendNextPendingReadback = true
+
+                let host = mountTonightView(
+                    core: core, eventLogger: eventLogger, undoState: undoState,
+                    coordinator: coordinator, repo: repo, sizeClass: sizeClass
+                )
+                XCTAssertEqual(
+                    HomeStateResolver.resolve(
+                        doseStatus: core.currentStatus, currentSessionDate: sessionDate,
+                        activeSessionDate: sessionDate, incompleteSessionDate: nil,
+                        awaitingRolloverMessage: nil, checkInCompleted: false, hasMorningCheckIn: false
+                    ).showsDosePrimaryAction,
+                    true
+                )
+
+                let actionTask: Task<DoseActionCoordinator.ActionResult, Never>
+                if isSkip {
+                    actionTask = Task { @MainActor in await coordinator.skipDose() }
+                } else {
+                    guard case .needsConfirm(.dose2Record(let confirmation)) = await coordinator.takeDose2() else {
+                        return XCTFail("Expected ordinary Dose 2 confirmation")
+                    }
+                    actionTask = Task { @MainActor in await coordinator.confirmDose2(confirmation) }
+                }
+
+                while notifications.pendingReadbackCalls == 0 { await Task.yield() }
+                // Medication already committed and native alarm cancelled while notification readback is suspended.
+                XCTAssertNil(native.target)
+                XCTAssertEqual(core.currentStatus, .completed)
+                // Redraw Tonight into morning closeout (CompactDoseButton removed in both layouts).
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                XCTAssertFalse(
+                    HomeStateResolver.resolve(
+                        doseStatus: core.currentStatus, currentSessionDate: sessionDate,
+                        activeSessionDate: sessionDate, incompleteSessionDate: nil,
+                        awaitingRolloverMessage: nil, checkInCompleted: false, hasMorningCheckIn: false
+                    ).showsDosePrimaryAction
+                )
+
+                notifications.resumePendingReadback()
+                let result = await actionTask.value
+                guard case .attentionRequired(let message) = result else {
+                    return XCTFail("Expected attentionRequired for residual pending notification: \(result)")
+                }
+
+                let notice = try XCTUnwrap(coordinator.completionCleanupNotice, "Feedback must survive CompactDoseButton removal")
+                XCTAssertEqual(notice.sessionId, sessionId)
+                XCTAssertEqual(notice.message, message)
+                if isSkip {
+                    XCTAssertEqual(notice.outcome, .skipped)
+                    XCTAssertTrue(notice.title.contains("skipped (not taken)"))
+                    XCTAssertTrue(message.contains("skipped (not taken)"))
+                    XCTAssertFalse(message.localizedCaseInsensitiveContains("recorded"))
+                } else {
+                    XCTAssertEqual(notice.outcome, .taken(eventName: "Dose 2"))
+                    XCTAssertTrue(message.contains("Do not log the dose again"))
+                }
+
+                let expectedType = isSkip ? "dose2_skipped" : "dose2"
+                let eventsBeforeRetry = storage.fetchDoseEvents(sessionId: sessionId, sessionDate: sessionDate)
+                    .filter { $0.eventType == expectedType }
+                XCTAssertEqual(eventsBeforeRetry.count, 1)
+
+                // Retry clears residual notification without writing a second medication event.
+                notifications.failsNotificationRemoval = false
+                let retryResult = await coordinator.retryCompletionReminderCleanup()
+                guard case .success = retryResult else {
+                    return XCTFail("Expected reminder cleanup retry to verify cancellation: \(retryResult)")
+                }
+                XCTAssertNil(coordinator.completionCleanupNotice)
+                XCTAssertTrue(notifications.retainedPending.isEmpty)
+                XCTAssertTrue(notifications.retainedDelivered.isEmpty)
+                let eventsAfterRetry = storage.fetchDoseEvents(sessionId: sessionId, sessionDate: sessionDate)
+                    .filter { $0.eventType == expectedType }
+                XCTAssertEqual(eventsAfterRetry.count, 1, "Retry must never replay a medication write")
+            }
+        }
+    }
+
+    func testCompletionCleanupRetryRechecksStorageFailureUndoAndNewSession() async throws {
+        let settings = UserSettingsManager.shared
+        let previousPrep = settings.prepTimeMinutes
+        let previousSound = settings.soundEnabled
+        settings.prepTimeMinutes = 18 * 60
+        settings.soundEnabled = false
+        defer {
+            settings.prepTimeMinutes = previousPrep
+            settings.soundEnabled = previousSound
+        }
+
+        let first = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-01T22:00:00Z"))
+        let now = first.addingTimeInterval(160 * 60)
+        let residualID = AlarmService.reminderNotificationIdentifiers[0]
+        let native = Native()
+        let notifications = SuspendingNotifications()
+        let alarm = service(native, notifications, now: now)
+        let storage = EventStorage.inMemory()
+        let repo = SessionRepository(
+            storage: storage,
+            notificationScheduler: FakeNotificationScheduler(),
+            clock: { now },
+            timeZoneProvider: { TimeZone(secondsFromGMT: 0)! }
+        )
+        XCTAssertTrue(repo.setDose1Time(first).isCommitted)
+        let core = DoseTapCore(); core.setSessionRepository(repo)
+        let coordinator = DoseActionCoordinator(core: core, alarmService: alarm, dateProvider: EditClock(instant: now), sessionRepo: repo)
+        notifications.retainedPending = [UNNotificationRequest(identifier: residualID, content: UNMutableNotificationContent(), trigger: nil)]
+        notifications.failsNotificationRemoval = true
+
+        guard case .needsConfirm(.dose2Record(let confirmation)) = await coordinator.takeDose2() else {
+            return XCTFail("Expected confirmation")
+        }
+        guard case .attentionRequired = await coordinator.confirmDose2(confirmation) else {
+            return XCTFail("Expected residual notification warning")
+        }
+        XCTAssertNotNil(coordinator.completionCleanupNotice)
+
+        // 1. Undo clears stale completion notice and blocks stale cleanup.
+        let undoTarget = try XCTUnwrap(repo.medicationUndo)
+        XCTAssertTrue(repo.undoMedication(undoTarget).isCommitted)
+        XCTAssertNil(coordinator.completionCleanupNotice)
+        guard case .blocked = await coordinator.retryCompletionReminderCleanup() else {
+            return XCTFail("Undo must invalidate pending completion cleanup retry")
+        }
+
+        guard case .needsConfirm(.dose2Record(let secondConfirm)) = await coordinator.takeDose2() else {
+            return XCTFail("Expected fresh Dose 2 confirmation")
+        }
+        guard case .attentionRequired = await coordinator.confirmDose2(secondConfirm) else {
+            return XCTFail("Expected residual notification warning")
+        }
+        XCTAssertNotNil(coordinator.completionCleanupNotice)
+
+        // 2. Storage read failure during retry keeps notice visible and never cancels alarms.
+        let removedBeforeFailure = notifications.removed.count
+        XCTAssertEqual(sqlite3_exec(storage.db, "ALTER TABLE current_session RENAME TO broken_current_session", nil, nil, nil), SQLITE_OK)
+        let readFailedRetry = await coordinator.retryCompletionReminderCleanup()
+        guard case .attentionRequired = readFailedRetry else {
+            return XCTFail("Expected attentionRequired on storage read failure: \(readFailedRetry)")
+        }
+        XCTAssertNotNil(coordinator.completionCleanupNotice)
+        XCTAssertEqual(notifications.removed.count, removedBeforeFailure)
+        XCTAssertEqual(sqlite3_exec(storage.db, "ALTER TABLE broken_current_session RENAME TO current_session", nil, nil, nil), SQLITE_OK)
+        repo.refreshForTimeChange()
+
+        // Reload after a read failure must not restore an old Undo authorization.
+        XCTAssertNil(repo.medicationUndo)
+        XCTAssertNotNil(coordinator.completionCleanupNotice)
+
+        // 3. Switching to a new session never cancels the newer session's scheduled alarm.
+        repo.clearTonight()
+        let nextFirst = now
+        XCTAssertTrue(repo.setDose1Time(nextFirst).isCommitted)
+        XCTAssertNotEqual(repo.activeSessionId, undoTarget.sessionId)
+        let newerTarget = nextFirst.addingTimeInterval(180 * 60)
+        native.target = newerTarget
+        XCTAssertNil(coordinator.completionCleanupNotice)
+        guard case .blocked = await coordinator.retryCompletionReminderCleanup() else {
+            return XCTFail("Switched session must block prior session cleanup")
+        }
+        XCTAssertEqual(native.target, newerTarget, "Retry must never cancel a newer session's alarm")
     }
 }
