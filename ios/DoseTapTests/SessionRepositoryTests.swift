@@ -2587,7 +2587,10 @@ final class MorningMedicationReadTests: XCTestCase {
             reason: "Confirm time")
         XCTAssertTrue(repo.saveNightDoseEditPlan(exact, review: original, surface: "morning_check_in",
                                                  source: "morning_reconciliation").isCommitted)
-        vm.reloadAfterDoseEditorSave(feedback: "Corrected", using: repo)
+        vm.reloadAfterDoseEditorSave(result: .attentionRequired(message: AlarmService.finalWakeWarning), using: repo)
+        XCTAssertEqual(vm.doseOrderFeedback?.kind, .warning)
+        XCTAssertEqual(vm.doseOrderFeedback?.message, AlarmService.finalWakeWarning)
+        XCTAssertEqual(vm.doseOrderFeedback?.systemImageName, "exclamationmark.triangle.fill")
         XCTAssertFalse(vm.doseReviewUnavailable)
         XCTAssertFalse(vm.loggedDose2UnknownTime)
         XCTAssertEqual(vm.dose2Timing, .inWindow)

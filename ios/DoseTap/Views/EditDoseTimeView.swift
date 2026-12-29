@@ -91,8 +91,8 @@ struct HistoryRecordsEditor: View {
                             surface: "history_editor",
                             source: "history_user_review",
                             style: .bordered
-                        ) { message in
-                            feedback = message
+                        ) { result in
+                            feedback = DoseActionResultPresentation(result: result).feedback?.message
                             load()
                             resetDraft()
                             onCommitted()

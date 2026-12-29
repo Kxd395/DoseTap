@@ -164,7 +164,7 @@ class MorningCheckInViewModel: ObservableObject {
     @Published var showSleepEnvironmentSection: Bool = false
     @Published var doseReviewUnavailable = false
     @Published var doseOrderReview: HistoryRecordSnapshot?
-    @Published var doseOrderFeedback: String?
+    @Published var doseOrderFeedback: DoseActionFeedback?
     @Published var hasUnconfirmedDose1Draft = false
     @Published var hasUnconfirmedDose2Draft = false
     var suppressEditTracking = false

@@ -607,7 +607,13 @@ final class DoseActionCoordinator: ObservableObject {
             guard repo.verifyMedicationForAction(), repo.activeSessionId == review.sessionId else {
                 return .attentionRequired(message: "Correction saved. Reload Tonight to verify your reminders.")
             }
+            if let wake = repo.finalWakeForDose1 {
+                return await reconcileEditedWake(wake, review: review, in: repo, saved: "Dose correction saved")
+            }
             let cleanup = await alarmService.completeDose2Reminders(sessionId: review.sessionId, activeSessionId: { repo.activeSessionId })
+            guard cleanup != .notApplicable, repo.activeSessionId == review.sessionId else {
+                return .attentionRequired(message: "Correction saved. Reload Tonight to verify your reminders.")
+            }
             if let warning = cleanup.warning {
                 let message = "Dose correction saved. " + warning + " Do not log the dose again."
                 if repo.dose2Time != nil || repo.isDose2TimeUnknown {
@@ -642,19 +648,16 @@ final class DoseActionCoordinator: ObservableObject {
             return .attentionRequired(message: "Changes saved. Reload Tonight to verify your reminders.")
         }
         cancelDose2Confirmation()
-        // An unknown time cannot drive a new alarm. If a final wake is already
-        // recorded, tie cancellation proof (or the retry) to that exact wake.
-        if case .takenUnknownTime = plan.dose1, plan.dose2 == .unrecorded, let wake = repo.finalWakeForDose1 {
-            switch await alarmService.completeFinalWake(in: repo, sessionId: review.sessionId, wakeTime: wake) {
-            case .cancelled:
-                clearCompletionCleanupNotice(forSessionId: review.sessionId)
-                return .attentionRequired(message: "Dose changes saved. Without a Dose 1 time, Dose 2 reminders cannot be scheduled.")
-            case .unverified: return .attentionRequired(message: AlarmService.finalWakeWarning)
-            case .notApplicable: return .attentionRequired(message: "Changes saved. Reload Tonight to verify your reminders.")
-            }
+        // Tie cancellation proof or retry to this exact wake, including edits
+        // which also record or skip Dose 2.
+        if let wake = repo.finalWakeForDose1 {
+            return await reconcileEditedWake(wake, review: review, in: repo, saved: "Dose changes saved")
         }
         if repo.dose2Time != nil || repo.dose2Skipped || repo.dose1TimeForReminders == nil {
             let cleanup = await alarmService.completeDose2Reminders(sessionId: review.sessionId, activeSessionId: { repo.activeSessionId })
+            guard cleanup != .notApplicable, repo.activeSessionId == review.sessionId else {
+                return .attentionRequired(message: "Changes saved. Reload Tonight to verify your reminders.")
+            }
             if let warning = cleanup.warning {
                 if repo.dose2Time != nil || repo.isDose2TimeUnknown {
                     let message = "Dose changes saved. \(warning) Do not log the dose again."
@@ -727,27 +730,40 @@ final class DoseActionCoordinator: ObservableObject {
             return .attentionRequired(message: "Changes saved. Reload Tonight to verify your reminders.")
         }
         cancelDose2Confirmation()
+        if let wake = repo.finalWakeForDose1 {
+            return await reconcileEditedWake(wake, review: review, in: repo, saved: "History saved")
+        }
         guard repo.dose1TimeForReminders != nil, repo.dose2Time == nil, !repo.dose2Skipped else {
-            alarmService.cancelAllAlarms()
-            if let error = alarmService.lastSchedulingError { return .attentionRequired(message: "History saved. \(error)") }
+            let cleanup = await alarmService.completeDose2Reminders(sessionId: review.sessionId, activeSessionId: { repo.activeSessionId })
+            guard repo.activeSessionId == review.sessionId, cleanup == .cancelled else {
+                let warning = cleanup.warning ?? "Reload Tonight to verify your reminders."
+                return .attentionRequired(message: "History saved. \(warning)")
+            }
+            clearCompletionCleanupNotice(forSessionId: review.sessionId)
             return .success(message: "History record saved")
         }
         return await reconcileEditedDose1(review, in: repo, saved: "History saved")
+    }
+
+    private func reconcileEditedWake(_ wake: Date, review: HistoryRecordSnapshot,
+                                     in repo: SessionRepository, saved: String) async -> ActionResult {
+        switch await alarmService.completeFinalWake(in: repo, sessionId: review.sessionId, wakeTime: wake) {
+        case .cancelled:
+            clearCompletionCleanupNotice(forSessionId: review.sessionId)
+            if repo.isDose1TimeUnknown, repo.dose2Time == nil, !repo.dose2Skipped {
+                return .attentionRequired(message: "\(saved). Without a Dose 1 time, Dose 2 reminders cannot be scheduled.")
+            }
+            return .success(message: "\(saved). Final wake recorded. Dose 2 reminders stopped.")
+        case .unverified: return .attentionRequired(message: AlarmService.finalWakeWarning)
+        case .notApplicable: return .attentionRequired(message: "\(saved). Reload Tonight to verify your reminders.")
+        }
     }
 
     private func reconcileEditedDose1(_ review: HistoryRecordSnapshot, in repo: SessionRepository, saved: String) async -> ActionResult {
         let warning = ActionResult.attentionRequired(message: "\(saved). Reload Tonight to verify your reminders.")
         guard repo.verifyMedicationForAction(), repo.activeSessionId == review.sessionId,
               let first = repo.dose1TimeForReminders else { return warning }
-        // A corrected Dose 1 can move before an already recorded final wake.
-        // Verify cancellation before considering any reminder for the new time.
-        if let wake = repo.finalWakeForDose1 {
-            switch await alarmService.completeFinalWake(in: repo, sessionId: review.sessionId, wakeTime: wake) {
-            case .cancelled: return .success(message: "\(saved). Final wake recorded. Dose 2 reminders stopped.")
-            case .unverified: return .attentionRequired(message: AlarmService.finalWakeWarning)
-            case .notApplicable: return warning
-            }
-        }
+        guard repo.finalWakeForDose1 == nil else { return warning }
         if alarmService.dose2RemindersDisabled(sessionId: review.sessionId) {
             return await disableDose1Reminders(sessionId: review.sessionId, dose1: first)
         }

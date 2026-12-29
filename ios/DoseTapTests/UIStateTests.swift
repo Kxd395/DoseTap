@@ -1832,7 +1832,8 @@ final class MorningOutcomeReasonTests: XCTestCase {
             let firstTime = try XCTUnwrap(review.events.first { $0.eventType == "dose1" }?.timestamp)
             let plan = NightDoseEditPlan(dose1: .taken(at: firstTime, approximate: false, amountMg: nil), dose2: .skipped, reason: "Changed to skip")
             XCTAssertTrue(edSeed.repo.saveNightDoseEditPlan(plan, review: review, surface: "morning_check_in", source: "morning_reconciliation").isCommitted)
-            edVM.reloadAfterDoseEditorSave(feedback: "Updated", using: edSeed.repo)
+            edVM.reloadAfterDoseEditorSave(result: .success(message: "Updated"), using: edSeed.repo)
+            XCTAssertEqual(edVM.doseOrderFeedback?.kind, .success)
             XCTAssertTrue(edVM.showsDose2SkippedReason); XCTAssertEqual(edVM.dose2ReasonNotes, "")
         }
     }

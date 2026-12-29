@@ -21,13 +21,8 @@ struct MorningDoseAuditCard: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            if let message = viewModel.doseOrderFeedback {
-                Label(message, systemImage: "checkmark.circle.fill")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(.green)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.green.opacity(0.12)))
+            if let feedback = viewModel.doseOrderFeedback {
+                DoseActionFeedbackBanner(feedback: feedback)
                     .accessibilityIdentifier("morning-dose-order-feedback")
             }
 
@@ -49,8 +44,7 @@ struct MorningDoseAuditCard: View {
                 surface: "morning_check_in",
                 source: "morning_reconciliation"
             ) { result in
-                let feedback = DoseActionResultPresentation(result: result).feedback
-                viewModel.reloadAfterDoseEditorSave(feedback: feedback?.message ?? "Dose changes saved.")
+                viewModel.reloadAfterDoseEditorSave(result: result)
             }
             .nightModePresentation()
         }
@@ -171,8 +165,8 @@ struct MorningDoseAuditCard: View {
                                     surface: "morning_check_in",
                                     source: "morning_reconciliation",
                                     style: .prominent
-                                ) { message in
-                                    viewModel.reloadAfterDoseEditorSave(feedback: message)
+                                ) { result in
+                                    viewModel.reloadAfterDoseEditorSave(result: result)
                                 }
                                 Button("Edit times") { showNightDosesEditor = true }
                                     .buttonStyle(.bordered)

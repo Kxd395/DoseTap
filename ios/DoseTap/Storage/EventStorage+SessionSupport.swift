@@ -4,6 +4,14 @@ import DoseCore
 
 @MainActor
 extension EventStorage {
+    /// Only an explicitly unknown occurrence makes the stored sort key unusable
+    /// for ordering a wake. Missing or conflicting evidence is not that choice.
+    static func isUnknownFirstDoseAnchor(_ first: Date, in events: [DoseCore.StoredDoseEvent]) -> Bool {
+        let rows = events.filter { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 }
+        return rows.count == 1 && rows[0].hasUnknownOccurrenceTime
+            && abs(rows[0].timestamp.timeIntervalSince(first)) < 0.001
+    }
+
     /// Resolve the wake and check-in for one session without borrowing another night's observations.
     func sessionPresentation(sessionID: String, date: String, since first: Date?) throws -> (Date?, Bool) {
         let source = try exportSourceSnapshot(sessionDate: date)
@@ -18,8 +26,12 @@ extension EventStorage {
             $0.sourceTable == "morning_checkins" && belongs($0.columns["session_id"]?.text)
         }
         let latest = wakes.map(\.timestampUTC).max()
-        // An observation before the first dose remains part of History only.
-        if let first, let latest, latest < first { return (nil, checkedIn) }
+        // A wake before an actual later first dose is History only. An unknown
+        // time's synthetic ordering anchor cannot invalidate an explicit wake.
+        if let first, let latest, latest < first {
+            let events = try checkedMedicationRows(on: date, identity: sessionID).filter { belongs($0.sessionId) }
+            if !Self.isUnknownFirstDoseAnchor(first, in: events) { return (nil, checkedIn) }
+        }
         return (latest, checkedIn)
     }
 

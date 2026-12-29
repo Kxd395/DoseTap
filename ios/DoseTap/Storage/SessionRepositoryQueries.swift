@@ -53,7 +53,9 @@ extension SessionRepository {
 
     /// A wake logged before a later Dose 1 does not end that dose's reminders.
     var finalWakeForDose1: Date? {
-        guard let wakeFinalTime, let dose1Time, wakeFinalTime >= dose1Time else { return nil }
+        guard let wakeFinalTime, let dose1Time,
+              wakeFinalTime >= dose1Time || EventStorage.isUnknownFirstDoseAnchor(dose1Time, in: checkedActiveDoseEvents)
+        else { return nil }
         return wakeFinalTime
     }
 
