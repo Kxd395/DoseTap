@@ -151,6 +151,21 @@ edit check-ins, medication records, provider associations or stored/export value
 
 - An unknown Dose 1 time is a report of administration without a usable time. Clear pending Dose 2 alarms and window reminders for that session, verify cancellation, and never use a storage placeholder to schedule, restore, retry or snooze them. Preserve a separate No alarm preference.
 
+### Bedtime Dose 2 recording (DOSETAP-128)
+
+- At bedtime the only optional question is how the person woke. Natural and Alarm are mutually exclusive and initially unanswered. Selecting either never records a dose. Ask timing and skip reasons and free-text notes in Morning Check-In only. Unanswered reasons stay absent. History corrections retain their review and audit requirements.
+- For early or expired-window recording, show a concise warning and one continuous three-second hold confirming an already-taken Dose 2 and the displayed occurrence. An accessible, deliberate alternative must preserve explicit consent. Early release, drag away, dismissal, inactivity, changed selection or stale session cannot commit. Do not offer a prospective override of a closed window. A missed dose and a dose taken at an unknown time are different outcomes. Dismissal leaves the outcome unchanged.
+- Default to Now, sampled at confirmation. Earlier tonight reveals 10, 15 and 30 minute shortcuts and a time picker. Never substitute the planned target. Recheck the active session, Dose 1 and prior outcome before writing. A historical record uses the actual timestamp, capture time, originating surface, wake answer and unrounded early/late status. A distinct missed / not taken action never infers administration.
+- Work advisories preserve date-specific exceptions and require acknowledgment of the current schedule. Show adjustments only on request. An advisory alone cannot authorize medication logging. The ordinary in-window review, Morning Check-In and History remain distinct.
+
+### Medication integrity and recovery (DOSETAP-129)
+
+- Unknown time means a reported occurrence with no usable time. No ordering anchor may create an interval, prospective instruction, alarm, chart marker, spoken countdown, or early/late classification. Unavailable evidence is distinct from an empty night. This applies to Tonight, Timeline, Dashboard, Siri, Watch, exports and status announcements.
+- Current-night History evidence must prevent a second ordinary Dose 1 across relaunch, including when there is no active session. Preserve independent past-night corrections. Failed or incomplete snapshot, ledger and precision reads suppress dependent commands and guidance. Never quarantine or cancel an alarm because a read failed.
+- Undo is bound to the original medication record and session revision. A dependent extra dose invalidates Dose 2 Undo. Stale operations cannot delete another event, orphan a dependent entry or rearm an alarm.
+- An interrupted encrypted restore must preserve verified rollback evidence until migration, application-level readback and integrity checks pass. Unresolved recovery blocks creation of an empty replacement. Reconcile alarm intent after restore without blindly replaying a silenced, snoozed, expired, opted-out or completed alarm. Report alarm status separately from the data restore and offer an explicit recovery action if intent is uncertain.
+- A production upgrade preserves the Watch companion, command receipts, configured snooze ceiling and local SQLite container. No Watch override for early or late recording. Staging does not embed the companion.
+
 ### Dose completion and morning timing clarification (DOSETAP-67)
 
 - A committed active-session Dose 2 taken/explicit-skip action cancels only the app-owned Dose 2 wake, follow-up and window reminder identifiers. Morning reconciliation performs the same cleanup before attempting the questionnaire write; a questionnaire failure never undoes that dose or reapplies it on retry. Historical-session completion cannot cancel the current session's reminders.
@@ -371,7 +386,7 @@ Key transitions:
 - `noDose1` -> `beforeWindow`: Dose 1 taken.
 - `beforeWindow` -> `active`: 150 minutes elapsed since Dose 1.
 - `active` -> `nearClose`: remaining <= 15 minutes.
-- `nearClose` -> `closed`: 240 minutes elapsed since Dose 1. This transition performs no medication write.
+- `nearClose` -> `closed`: more than 240 minutes elapsed since Dose 1. This transition performs no medication write.
 - `active|nearClose` -> `completed`: Dose 2 prospectively recorded or Dose 2 explicitly skipped.
 - `closed` -> `completed`: the user explicitly records an occurrence that already happened or marks Dose 2 missed / not taken.
 - `any` -> `finalizing`: wake final logged; check-in pending.
@@ -403,7 +418,7 @@ Transition table (subset):
 | `beforeWindow` | Take Dose 2 | requires early override | `saveDose2(is_early)` + cancel alarms | `completed` |
 | `active` | Take Dose 2 | none | `saveDose2` + cancel alarms | `completed` |
 | `nearClose` | Take Dose 2 | none | `saveDose2` + cancel alarms | `completed` |
-| `closed` | Record Dose 2 already taken | actual time selected; outside-window warning confirmed | `saveDose2(actual_time, entry_mode=retrospective)` + cancel alarms | `completed` |
+| `closed` | Record Dose 2 already taken | Now or earlier time reviewed, warning confirmed by deliberate hold or accessible equivalent | `saveDose2(actual_time, entry_mode=retrospective)` + cancel alarms | `completed` |
 | `active\|nearClose\|closed` | Skip Dose 2 | none | `saveDoseSkipped` + cancel alarms | `completed` |
 | `active` | Snooze | open active Dose 1 session, no Dose 2, no skip, count < max | `saveSnooze` + reschedule alarm, rollback if alarm fails | `active` |
 | `any` | Wake Final | none | `insertSleepEvent(wake_final)` | `finalizing` |

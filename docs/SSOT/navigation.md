@@ -121,6 +121,10 @@ until a valid retry.
 
 Settings → Daytime reminder provides one explicit Save for the master opt-in, selected weekdays, anchor, saved timezone, quiet hours and independent off-day rule. Clock anchors use a chosen clock time; main-wake anchors use an elapsed-minute offset; work anchors require reviewed shift endpoints or a saved break. “Use current timezone” is an explicit action; travel does not silently replace the saved zone. Enabling requires at least one weekday. Pausing remains available with an empty draft selection and retains the previous valid day selection. Status shows scheduled-through and expandable reasons for unscheduled dates. History keeps original intended time, anchor label and actual assessment time separate. Notification taps open an unanswered current check-in with immutable schedule protocol identity and label.
 
+## Bedtime exceptions (DOSETAP-128)
+
+Early and expired-window reviews open directly from Tonight. Both keep the warning and already-taken confirmation together. The hold takes three seconds. An explicit missed action remains separate. Earlier tonight reveals the time controls. Work-date adjustments are secondary. Reasons and notes belong in the morning dose audit. No medication is recorded by navigation, alarm dismissal or choosing how the person woke.
+
 ## Dose controls and alarm screen (DOSETAP-90, DOSETAP-91, DOSETAP-93)
 
 - The dose button's spoken label always contains its visible text; status is its accessibility value. Before the window opens, the button reads "Waiting for Dose 2 window" with "Tap to review an early Dose 2"; a tap starts the existing early-dose warning and records nothing without confirmation.

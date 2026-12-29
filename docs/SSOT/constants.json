@@ -39,6 +39,10 @@
     "description": "Oral-solid preset/actual value-model version and inclusive retained-offset bounds. Representation checks only; not clinical dose limits or a runtime generator."
   },
   
+  "bedtimeDose2": {
+    "holdSeconds": 3,
+    "earlierMinutes": [10, 15, 30]
+  },
   "doseWindow": {
     "description": "Core dose timing window constraints (non-negotiable medical safety)",
     "minMinutes": {

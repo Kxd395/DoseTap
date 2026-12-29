@@ -59,6 +59,10 @@ There are two independently managed notification groups:
 
 The desired set is time-dependent. Requests whose fire dates are already past are not required. Follow-ups that would occur after the 240-minute Dose 2 window are also omitted.
 
+## Restore and incomplete evidence (DOSETAP-129)
+
+A failed read cannot authorize clearing or rescheduling reminders. Successful database replacement invalidates stale actions and rehydrates the restored session. Evaluate only that session's verified reminder intent. Preserve explicit opt-out, snooze and acknowledgment. When the latest intent cannot be recovered reliably, require an explicit decision with a functional action, including after restart. Never replay a completed or expired alarm or report a verified schedule without system readback.
+
 ## Absolute Deadline
 
 The selected Dose 2 wake target is an absolute Foundation `Date`. Travel, a manual timezone change, or a daylight-saving transition must not change that instant.
