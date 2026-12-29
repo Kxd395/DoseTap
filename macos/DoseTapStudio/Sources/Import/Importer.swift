@@ -61,26 +61,32 @@ final class Importer {
                 continue
             }
 
-            guard let occurredAt = formatter.date(from: columns[1]) ?? wholeSecondsFormatter.date(from: columns[1]) else {
-                print("⚠️ Skipping line \(index + 2): invalid timestamp '\(columns[1])'")
-                continue
-            }
-
             func optionalField(_ name: String) -> String? {
                 guard let position = header.firstIndex(of: name), position < columns.count,
                       !columns[position].isEmpty else { return nil }
                 return columns[position]
             }
+            let isDose = eventType == .dose1_taken || eventType == .dose2_taken
+            let precision = isDose ? MedicationOccurrencePrecision.reportedDose(
+                metadata: columns[2], column: optionalField("time_precision")) : nil
+            let occurrence = formatter.date(from: columns[1]) ?? wholeSecondsFormatter.date(from: columns[1])
+            guard occurrence != nil || precision == .unknown else {
+                print("⚠️ Skipping line \(index + 2): invalid timestamp '\(columns[1])'")
+                continue
+            }
+            // Old CSVs may carry a sort anchor only in the occurrence field.
+            let stored = optionalField("timestamp_stored_utc") ?? (precision == .unknown && !columns[1].isEmpty ? columns[1] : nil)
             let event = DoseEvent(
                 sourceRecordId: optionalField("id"),
                 sourceTable: optionalField("source_table"),
                 sessionId: optionalField("session_id"),
                 sessionDate: optionalField("session_date"),
-                timestampStoredUTC: optionalField("timestamp_stored_utc"),
+                timestampStoredUTC: stored,
                 createdAtStoredUTC: optionalField("created_at_stored_utc"),
                 colorHex: optionalField("color_hex"),
                 eventType: eventType,
-                occurredAtUTC: occurredAt,
+                occurredAtUTC: precision == .unknown ? nil : occurrence,
+                timePrecision: precision?.rawValue,
                 details: columns[2].isEmpty ? nil : columns[2],
                 deviceTime: columns.count > 3 ? columns[3] : nil
             )

@@ -39,7 +39,7 @@ struct CollectedDiaryOverview: View {
                     let reports = group(kind)
                     Text("\(kind.rawValue.capitalized): \(reports.count) nights · Median sleepiness \(value(DiaryMetricSummary(reports.map { $0.sleepiness0To10.map(Double.init) }), unit: "/10")) · Sleep after D2 \(value(DiaryMetricSummary(reports.map(\.estimatedSleepAfterDose2Minutes)), unit: "m"))")
                 }
-                let unknown = selected.filter { $0.dose2Time != nil }.count - group(.natural).count - group(.alarm).count - group(.other).count
+                let unknown = selected.filter { $0.dose2Time != nil || $0.dose2TimeUnknown }.count - group(.natural).count - group(.alarm).count - group(.other).count
                 Text("Dose 2 wake method unknown: \(unknown). No alarm-time inference is used here.").font(.caption)
                 DisclosureGroup("Food answer comparisons") {
                     ForEach([true, false], id: \.self) { fat in

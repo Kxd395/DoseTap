@@ -337,8 +337,8 @@ struct InsightReportBuilder {
             let dose2SkipReasonNotes = redact(session.context?.dose2Outcome?.skipReasonNotes, redaction: redaction)
             let dose2SkipSource = session.context?.dose2Outcome?.skipSource ?? ""
             let dose2ReasonMismatch = (session.context?.dose2Outcome?.reasonMismatch ?? false) ? "true" : "false"
-            let dose2TakenEarly = (session.context?.dose2Outcome?.takenEarly ?? false) ? "true" : "false"
-            let dose2TakenLate = (session.context?.dose2Outcome?.takenLate ?? false) ? "true" : "false"
+            let dose2TakenEarly = session.hasUnknownDoseTime ? "" : (session.context?.dose2Outcome?.takenEarly == true ? "true" : "false")
+            let dose2TakenLate = session.hasUnknownDoseTime ? "" : (session.context?.dose2Outcome?.takenLate == true ? "true" : "false")
             let dose2HasExtraDose = (session.context?.dose2Outcome?.hasExtraDose ?? false) ? "true" : "false"
             let drivingConfidence = session.morning?.drivingConfidence.map(String.init) ?? ""
             let daytimeSleepiness = session.morning?.daytimeSleepiness.map(String.init) ?? ""

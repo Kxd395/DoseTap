@@ -19,7 +19,8 @@ enum EventType: String, Codable, CaseIterable {
         switch Self.normalized(csvValue) {
         case "dose1", "dose_1", "dose1_taken", "dose_1_taken":
             self = .dose1_taken
-        case "dose2", "dose_2", "dose2_taken", "dose_2_taken":
+        case "dose2", "dose_2", "dose2_taken", "dose_2_taken", "dose2_early", "dose_2_early",
+             "dose2_late", "dose_2_late", "dose_2_(early)", "dose_2_(late)":
             self = .dose2_taken
         case "dose2_skipped", "dose_2_skipped":
             self = .dose2_skipped
@@ -49,6 +50,7 @@ enum EventType: String, Codable, CaseIterable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
             .replacingOccurrences(of: "-", with: "_")
+            .replacingOccurrences(of: " ", with: "_")
     }
 }
 
@@ -64,7 +66,14 @@ struct DoseEvent: Codable, Identifiable {
     var createdAtStoredUTC: String? = nil
     var colorHex: String? = nil
     let eventType: EventType
-    let occurredAtUTC: Date
+    var occurredAtUTC: Date?
+    var timePrecision: String? = nil
+    // Import-only grouping fallback. Never replace an original session date.
+    var fallbackSessionDate: String? = nil
+    var unknownDoseTime: Bool {
+        guard eventType == .dose1_taken || eventType == .dose2_taken else { return false }
+        return occurredAtUTC == nil || MedicationOccurrencePrecision.reportedDose(metadata: details, column: timePrecision) == .unknown
+    }
     let details: String?
     let deviceTime: String?
     
@@ -77,6 +86,7 @@ struct DoseEvent: Codable, Identifiable {
         case createdAtStoredUTC = "created_at_stored_utc"
         case colorHex = "color_hex"
         case eventType = "event_type"
+        case timePrecision = "time_precision"
         case occurredAtUTC = "occurred_at_utc"
         case details = "details"
         case deviceTime = "device_time"
@@ -160,6 +170,8 @@ struct StudioNightAggregate: Identifiable {
     let wakeDisruptionCount: Int?
     let hrvMs: Double?
 
+    var dose2TimeUnknown = false
+
     var onTimeFlag: Bool? {
         guard intervalMinutes != nil, let dose1, let dose2, dose2 > dose1 else { return nil }
         return MedicationTiming.classify(dose1: dose1, dose2: dose2) == .inWindow
@@ -175,7 +187,7 @@ struct StudioNightAggregate: Identifiable {
 
     var qualityFlags: [String] {
         var flags: [String] = []
-        if dose1 != nil && dose2 == nil && !dose2Skipped {
+        if dose1 != nil && dose2 == nil && !dose2Skipped && !dose2TimeUnknown {
             flags.append("Dose 2 outcome missing")
         }
         if lightsOutEvents > 1 {

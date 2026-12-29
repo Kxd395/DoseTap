@@ -25,7 +25,11 @@ struct TimelineView: View {
                     VStack(alignment: .leading, spacing: 16) {
                         header(for: selectedSession)
                         replaySummary(for: selectedSession)
-                        replayChart(for: selectedSession)
+                        if selectedSession.dose1Time != nil {
+                            replayChart(for: selectedSession)
+                        } else {
+                            Text("Relative timing is unavailable without a recorded Dose 1 time.")
+                        }
                         replayFeed(for: selectedSession)
                     }
                     .padding()
@@ -107,8 +111,8 @@ struct TimelineView: View {
 
     private func replaySummary(for session: InsightSession) -> some View {
         HStack(spacing: 12) {
-            summaryCard("Dose 1", timeText(session.dose1Time), color: .blue)
-            summaryCard("Dose 2", session.dose2Skipped ? "Skipped" : timeText(session.dose2Time), color: session.dose2Skipped ? .red : .green)
+            summaryCard("Dose 1", session.dose1TimeUnknown ? "Taken, time unknown" : timeText(session.dose1Time), color: .blue)
+            summaryCard("Dose 2", session.dose2Skipped ? "Skipped" : session.dose2TimeUnknown ? "Taken, time unknown" : timeText(session.dose2Time), color: session.dose2Skipped ? .red : .green)
             summaryCard("Interval", session.intervalMinutes.map { "\($0)m" } ?? "—", color: session.isLateDose2 ? .orange : .primary)
             summaryCard("Morning", session.morningSleepQuality.map { "\($0)/5" } ?? "Missing", color: session.morningSleepQuality == nil ? .orange : .indigo)
             summaryCard("Readiness", session.morningReadiness.map { "\($0)/5" } ?? "—", color: .teal)
@@ -276,24 +280,24 @@ struct TimelineView: View {
     }
 
     private func replayPoints(for session: InsightSession) -> [TimelinePoint] {
-        let anchor = session.dose1Time ?? session.startedAt ?? session.events.first?.timestamp
-        guard let anchor else { return [] }
+        guard let anchor = session.dose1Time else { return [] }
 
         return session.events
-            .sorted { $0.timestamp < $1.timestamp }
-            .map { event in
-                let relativeMinutes = Int(event.timestamp.timeIntervalSince(anchor) / 60)
+            .compactMap { event -> TimelinePoint? in
+                guard let timestamp = event.timestamp else { return nil }
+                let relativeMinutes = Int(timestamp.timeIntervalSince(anchor) / 60)
                 return TimelinePoint(
                     id: event.id,
                     title: eventTitle(for: event),
                     lane: eventLane(for: event),
                     relativeMinutes: relativeMinutes,
-                    timestamp: event.timestamp,
+                    timestamp: timestamp,
                     details: event.details,
                     color: eventColor(for: event),
                     isDoseAction: event.kind == .dose1 || event.kind == .dose2 || event.kind == .dose2Skipped
                 )
             }
+            .sorted { $0.timestamp < $1.timestamp }
     }
 
     private func xDomain(for points: [TimelinePoint]) -> ClosedRange<Int> {

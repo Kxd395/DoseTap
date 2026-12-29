@@ -55,10 +55,10 @@ struct LibraryView: View {
                             }
                         }
                         TableColumn("Dose 1") { session in
-                            Text(timeText(for: session.dose1Time))
+                            Text(session.dose1TimeUnknown ? "Taken, time unknown" : timeText(for: session.dose1Time))
                         }
                         TableColumn("Dose 2") { session in
-                            Text(session.dose2Skipped ? "Skipped" : timeText(for: session.dose2Time))
+                            Text(session.dose2Skipped ? "Skipped" : session.dose2TimeUnknown ? "Taken, time unknown" : timeText(for: session.dose2Time))
                         }
                         TableColumn("Interval") { session in
                             Text(session.intervalMinutes.map { "\($0)m" } ?? "—")

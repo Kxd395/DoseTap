@@ -25,6 +25,7 @@ case "$mode" in
       DoseTapTests/ExportIntegrityTests/test_studioExport_preservesCheckInPayloadsAndInventoryRows
       DoseTapTests/ExportRecordFidelityTests/testConflictingSessionsExportAllSourcesWithoutCombinedSummariesOrRecordChanges
       DoseTapTests/ExportRecordFidelityTests/testMedicationOnlySessionReachesActualArchiveWithStoredFields
+      DoseTapTests/ExportRecordFidelityTests/testStoredDosePrecisionSurvivesDashboardTransferAndStudioExport
       DoseTapTests/ExportRecordFidelityTests/testEventIdentityAndProvenanceReachEveryArchiveRepresentation
       DoseTapTests/WHOOPExportStatusTests/testPartialRecoveryPreservesSleepAndFetchEvidenceInProductionArchive
       DoseTapTests/AppleHealthExportMissingnessTests/testBiometricOnlyEvidenceReachesProductionArchiveWithoutSleepClaims

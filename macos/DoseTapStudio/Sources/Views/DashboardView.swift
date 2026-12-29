@@ -426,7 +426,7 @@ struct RecentActivityView: View {
     @ObservedObject var dataStore: DataStore
     
     var body: some View {
-        let recentEvents = Array(dataStore.events.suffix(10).reversed())
+        let recentEvents = Array(dataStore.events.filter { $0.occurredAtUTC != nil }.suffix(10).reversed())
         
         VStack(alignment: .leading, spacing: 12) {
             Text("Recent Activity")
@@ -449,9 +449,11 @@ struct RecentActivityView: View {
                             
                             Spacer()
                             
-                            Text(event.occurredAtUTC, style: .time)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
+                            if let time = event.occurredAtUTC {
+                                Text(time, style: .time)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
                         }
                         .padding(.vertical, 4)
                     }

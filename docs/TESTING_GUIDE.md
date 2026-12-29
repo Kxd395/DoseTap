@@ -210,9 +210,9 @@ file-backed database. It saves an explicit zero through Tonight, saves a
 correction from History, then relaunches and reopens both revisions. The
 build-108 fixture separately verifies that legacy records can still be opened.
 
-A separate iOS job exercises seven production exporter scenarios with synthetic records. XCTest archive attachments pass through `tools/export_studio_fixtures.py`, which rejects missing/ambiguous archives, unsafe paths, symlinks, duplicate members and oversized expansion. It supports XCTest's generated attachment names and the exporter's single-folder ZIP layout.
+A separate iOS job exercises eight production exporter scenarios covering eleven archives with synthetic records. XCTest archive attachments pass through `tools/export_studio_fixtures.py`, which rejects missing/ambiguous archives, unsafe paths, symlinks, duplicate members and oversized expansion. It supports XCTest's generated attachment names and the exporter's single-folder ZIP layout.
 
-`tools/run_ci_studio_tests.sh` requires all seven extracted payloads, builds Studio and runs its full suite. The iOS archive, build-108 upgrade, and raw-only identity round-trip tests must execute and pass; medication, stored-event, WHOOP and Apple Health fixtures also exercise their existing production-archive assertions. The two opt-in native preview tests remain a separate visual review gate.
+`tools/run_ci_studio_tests.sh` requires all eleven extracted payloads, builds Studio and runs its full suite. The iOS archive, build-108 upgrade, raw-only identity and dose-time precision round trips must pass. The four precision fixtures cover an exact pair and unknown times for Dose 1, Dose 2 or both. The medication, stored-event, WHOOP and Apple Health fixtures also exercise their existing production-archive assertions. The two opt-in native preview tests remain a separate visual review gate.
 
 Local reproduction (choose a fresh output directory for every run):
 

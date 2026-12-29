@@ -17,6 +17,7 @@ ARCHIVES = {
     "events": "stored-events-roundtrip.zip",
     "whoop": "whoop-partial-recovery-roundtrip.zip",
     "health": "apple-health-biometrics-only-roundtrip.zip",
+    **{f"dose-precision-{slot}": f"dose-precision-{slot}.zip" for slot in range(4)},
 }
 MAX_SIZE = 64 * 1024 * 1024
 

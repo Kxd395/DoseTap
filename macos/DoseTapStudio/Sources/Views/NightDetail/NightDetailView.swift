@@ -41,8 +41,8 @@ struct NightDetailView: View {
             ],
             spacing: 12
         ) {
-            metricCard(title: "Dose 1", value: timeText(session.dose1Time), accent: .blue)
-            metricCard(title: "Dose 2", value: session.dose2Skipped ? "Skipped" : timeText(session.dose2Time), accent: session.dose2Skipped ? .red : .green)
+            metricCard(title: "Dose 1", value: session.dose1TimeUnknown ? "Taken, time unknown" : timeText(session.dose1Time), accent: .blue)
+            metricCard(title: "Dose 2", value: session.dose2Skipped ? "Skipped" : session.dose2TimeUnknown ? "Taken, time unknown" : timeText(session.dose2Time), accent: session.dose2Skipped ? .red : .green)
             metricCard(title: "Interval", value: session.intervalMinutes.map { "\($0)m" } ?? "—", accent: session.isLateDose2 ? .orange : .primary)
             metricCard(title: "Events", value: "\(session.eventCount)", accent: .purple)
             metricCard(title: "Meds", value: "\(session.medicationCount)", accent: .pink)
@@ -296,7 +296,7 @@ struct NightDetailView: View {
                                 Text(label(for: event))
                                     .font(.subheadline.weight(.semibold))
                                 Spacer()
-                                Text(event.timestamp.formatted(date: .omitted, time: .shortened))
+                                Text(event.timestamp?.formatted(date: .omitted, time: .shortened) ?? "Time unknown")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                             }
@@ -383,6 +383,7 @@ struct NightDetailView: View {
 
     private func dose2TimingFlagText(_ outcome: InsightDose2OutcomeContext?) -> String {
         guard let outcome else { return "—" }
+        if session.hasUnknownDoseTime { return "Timing unavailable" }
         if outcome.takenEarly && outcome.takenLate {
             return "Early + Late flags"
         }
