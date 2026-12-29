@@ -49,6 +49,7 @@ final class SystemDoseAlarmTests: XCTestCase {
         }
     }
     final class Notifications: AlarmNotificationCenterClient {
+        var authorized = false
         var removed: [String] = []
         var retainedPending: [UNNotificationRequest] = []
         var retainedDelivered: [String] = []
@@ -56,11 +57,18 @@ final class SystemDoseAlarmTests: XCTestCase {
         func setDelegate(_ delegate: (any UNUserNotificationCenterDelegate)?) {}
         func setNotificationCategories(_ categories: Set<UNNotificationCategory>) {}
         func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool { false }
-        func authorizationStatus() async -> UNAuthorizationStatus { .denied }
+        func authorizationStatus() async -> UNAuthorizationStatus { authorized ? .authorized : .denied }
         func pendingRequests() async -> [UNNotificationRequest] { retainedPending }
         func deliveredIdentifiers() async -> [String]? { deliveredReadbackAvailable ? retainedDelivered : nil }
-        func add(_ request: UNNotificationRequest) async throws { XCTFail("Wake must use system alarms") }
-        func removePendingRequests(withIdentifiers identifiers: [String]) { removed += identifiers }
+        func add(_ request: UNNotificationRequest) async throws {
+            guard authorized else { return XCTFail("Unexpected notification write") }
+            retainedPending.removeAll { $0.identifier == request.identifier }
+            retainedPending.append(request)
+        }
+        func removePendingRequests(withIdentifiers identifiers: [String]) {
+            removed += identifiers
+            if authorized { retainedPending.removeAll { identifiers.contains($0.identifier) } }
+        }
         func removeDeliveredNotifications(withIdentifiers identifiers: [String]) { removed += identifiers }
     }
     func testResetChecksSupplyPendingDeliveredAndNativeAlarmReadback() async {
@@ -213,6 +221,287 @@ final class SystemDoseAlarmTests: XCTestCase {
             XCTAssertNotNil(result.warning)
         }
     }
+
+    private func restoredNight(storage: EventStorage? = nil, choice: String? = nil,
+                               now: Date, elapsed: TimeInterval = 151 * 60) -> SessionRepository {
+        let repo = SessionRepository(storage: storage ?? .inMemory(), notificationScheduler: FakeNotificationScheduler(),
+            clock: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+        let metadata = choice ?? #"{"dose2_reminder_enabled":true,"reminder_interval_minutes":180}"#
+        XCTAssertTrue(repo.setDose1Time(now.addingTimeInterval(-elapsed), metadata: metadata,
+                                       reviewedAlarmChoice: true).isCommitted)
+        return repo
+    }
+
+    private func restoreAlarms(_ native: Native?, _ notifications: Notifications, now: Date) -> () -> AlarmService {
+        let domain = "SystemDoseAlarmTests.\(UUID())"
+        domains.append(domain)
+        let defaults = UserDefaults(suiteName: domain)!
+        return {
+            AlarmService(notificationClient: notifications, defaults: defaults,
+                nowProvider: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! },
+                configurationProvider: { AlarmConfiguration(notificationsEnabled: true, windowOpenAlert: true,
+                    fifteenMinWarning: true, fiveMinWarning: true, soundEnabled: false, criticalAlertsEnabled: false,
+                    snoozeDurationMinutes: 10, maxSnoozes: 3) }, systemWakeAlarm: native)
+        }
+    }
+
+    func testRestoreRetiredChoiceKeepsVerifiedAbsoluteTargetAndSnoozeAcrossRestart() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2099-08-04T03:00:00Z"))
+        for snooze in [false, true] {
+            let native = Native(), notifications = Notifications()
+            notifications.authorized = true
+            let make = restoreAlarms(native, notifications, now: now), alarm = make()
+            let repo = restoredNight(now: now)
+            let id = try XCTUnwrap(repo.activeSessionId)
+            _ = await alarm.reconcileSession(repo, reason: .test)
+            XCTAssertNil(try repo.storage.pendingAlarmHandoff(sessionID: id))
+            if snooze {
+                XCTAssertTrue(repo.incrementSnoozeIfActive())
+                let result = await alarm.snoozeAlarm(dose1Time: repo.dose1Time)
+                XCTAssertNotNil(result)
+            }
+            let expected = now.addingTimeInterval((snooze ? 39 : 29) * 60)
+            XCTAssertEqual(native.target, expected)
+            alarm.prepareAfterRestore(repo)
+            let report = await alarm.reconcileSession(repo, reason: .manualRetry, forceReschedule: true)
+            XCTAssertNil(report.wakeResult.failure)
+            XCTAssertNil(report.reminderResult.failure)
+            XCTAssertTrue(alarm.alarmScheduled)
+            XCTAssertEqual(native.target, expected)
+            XCTAssertEqual(alarm.snoozeCount, snooze ? 1 : 0)
+            XCTAssertEqual(Set(notifications.retainedPending.map(\.identifier)),
+                           Set(AlarmService.reminderNotificationIdentifiers.dropFirst()))
+            let restarted = make()
+            XCTAssertFalse(restarted.alarmScheduled)
+            _ = await restarted.reconcileSession(repo, reason: .appActive)
+            XCTAssertEqual(native.target, expected)
+            XCTAssertTrue(restarted.alarmScheduled)
+        }
+    }
+
+    func testRestoreWithoutLocalProofRequiresExplicitChoiceEvenWithPendingHandoff() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2099-08-04T03:00:00Z"))
+        let notifications = Notifications()
+        notifications.authorized = true
+        let make = restoreAlarms(nil, notifications, now: now), alarm = make()
+        let repo = restoredNight(now: now)
+        _ = await alarm.disableDose2Reminders(sessionId: "unrelated", activeSessionId: { "unrelated" })
+        alarm.prepareAfterRestore(repo)
+        _ = await alarm.reconcileSession(repo, reason: .manualRetry, forceReschedule: true)
+        XCTAssertNotNil(alarm.restoreReview)
+        let restarted = make()
+        _ = await restarted.reconcileSession(repo, reason: .appActive)
+        let review = try XCTUnwrap(restarted.restoreReview)
+        XCTAssertTrue(notifications.retainedPending.isEmpty)
+        XCTAssertNil(restarted.targetWakeTime)
+        notifications.authorized = false
+        await restarted.resolveRestoredAlarm(review, minutes: 195, in: repo)
+        XCTAssertFalse(restarted.alarmScheduled)
+        XCTAssertNotNil(restarted.lastSchedulingError)
+        notifications.authorized = true
+        let retried = make()
+        _ = await retried.reconcileSession(repo, reason: .manualRetry, forceReschedule: true)
+        XCTAssertEqual(retried.targetWakeTime, now.addingTimeInterval(44 * 60))
+        XCTAssertTrue(retried.alarmScheduled)
+        XCTAssertTrue(notifications.retainedPending.contains { $0.identifier == AlarmService.NotificationID.dose2Alarm })
+        XCTAssertEqual(repo.fetchDoseEventsForActiveSession().count, 1)
+    }
+
+    func testAcknowledgementOrMissingSystemWakeDoesNotReplayOriginalTarget() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2099-08-04T03:00:00Z"))
+        for acknowledged in [true, false] {
+            let native = Native(), notifications = Notifications()
+            notifications.authorized = true
+            let make = restoreAlarms(native, notifications, now: now), alarm = make()
+            let repo = restoredNight(now: now)
+            _ = await alarm.reconcileSession(repo, reason: .test)
+            if acknowledged { alarm.stopRinging(acknowledge: true) } else { native.target = nil }
+            alarm.prepareAfterRestore(repo)
+            _ = await alarm.reconcileSession(repo, reason: .manualRetry)
+            XCTAssertNil(native.target)
+            XCTAssertTrue(notifications.retainedPending.isEmpty)
+            let restarted = make()
+            _ = await restarted.reconcileSession(repo, reason: .appActive)
+            let review = try XCTUnwrap(restarted.restoreReview)
+            await restarted.resolveRestoredAlarm(review, minutes: nil, in: repo)
+            let afterChoice = make()
+            _ = await afterChoice.reconcileSession(repo, reason: .appActive)
+            XCTAssertTrue(afterChoice.dose2RemindersDisabled(sessionId: try XCTUnwrap(repo.activeSessionId)))
+            XCTAssertNil(native.target)
+        }
+    }
+
+    func testRestoreOffAndCompletedCasesVerifyCancellationAndRejectStaleChoice() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2099-08-04T03:00:00Z"))
+        for scenario in ["off", "skipped", "completed", "expired", "unknown", "finalWake"] {
+            let native = Native(), notifications = Notifications()
+            let make = restoreAlarms(native, notifications, now: now), alarm = make()
+            let choice = scenario == "off" ? #"{"dose2_reminder_enabled":false}"#
+                : scenario == "unknown" ? #"{"time_precision":"unknown","dose2_reminder_enabled":true,"reminder_interval_minutes":180}"# : nil
+            let repo = restoredNight(choice: choice, now: now, elapsed: (scenario == "expired" ? 241 : 151) * 60)
+            if scenario == "skipped" { XCTAssertTrue(repo.skipDose2().isCommitted) }
+            if scenario == "completed" { XCTAssertTrue(repo.setDose2Time(now).isCommitted) }
+            if scenario == "finalWake" { XCTAssertTrue(repo.setWakeFinalTime(now)) }
+            native.target = now.addingTimeInterval(600)
+            native.ignoresCancel = true
+            alarm.prepareAfterRestore(repo)
+            let failed = await alarm.reconcileSession(repo, reason: .manualRetry)
+            XCTAssertNotNil(failed.wakeResult.failure)
+            XCTAssertTrue(alarm.restorePending)
+            native.ignoresCancel = false
+            let restarted = make()
+            _ = await restarted.reconcileSession(repo, reason: .appActive)
+            XCTAssertNil(native.target)
+            XCTAssertFalse(restarted.restorePending)
+            XCTAssertNil(restarted.restoreReview)
+            if scenario == "off" { XCTAssertTrue(restarted.dose2RemindersDisabled(sessionId: try XCTUnwrap(repo.activeSessionId))) }
+            if scenario == "finalWake" { XCTAssertEqual(repo.wakeFinalTime, now) }
+        }
+        let native = Native(), repo = restoredNight(now: now)
+        let alarm = restoreAlarms(native, Notifications(), now: now)()
+        alarm.prepareAfterRestore(repo)
+        _ = await alarm.reconcileSession(repo, reason: .test)
+        let stale = try XCTUnwrap(alarm.restoreReview)
+        XCTAssertTrue(repo.skipDose2().isCommitted)
+        await alarm.resolveRestoredAlarm(stale, minutes: 180, in: repo)
+        XCTAssertNil(native.target)
+    }
+
+    func testRestoreInvalidatesUnderlyingUndoAndConfirmationEvenWhenIdentityMatches() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2099-08-04T03:00:00Z"))
+        let repo = restoredNight(now: now)
+        let undo = UndoStateManager()
+        let coordinator = DoseActionCoordinator(core: DoseTapCore(), alarmService: service(Native(), now: now),
+            dateProvider: EditClock(instant: now), undoState: undo, sessionRepo: repo)
+        guard case .needsConfirm(.dose2Record(let prompt)) = await coordinator.takeDose2() else {
+            return XCTFail("Expected an unconsumed Dose 2 review")
+        }
+        let target = try XCTUnwrap(repo.medicationUndo)
+        let when = try XCTUnwrap(repo.dose1Time)
+        let receipt = MedicationMutationReceipt(operation: .dose1, sessionId: target.sessionId,
+            sessionDate: target.sessionDate, timestamp: when, eventID: target.eventID)
+        undo.register(.takeDose1(at: when), receipt: receipt, in: repo, expected: undo.registrationID)
+        XCTAssertTrue(undo.isVisible)
+        coordinator.invalidateAfterRestore()
+        repo.reloadAfterRestore()
+        let result = await undo.performUndoResult()
+        XCTAssertEqual(result, .noAction)
+        guard case .blocked = await coordinator.confirmDose2(prompt) else { return XCTFail("Stale consent") }
+        XCTAssertNil(repo.dose2Time)
+        XCTAssertNotNil(repo.dose1Time)
+
+        let empty = SessionRepository(storage: .inMemory(), notificationScheduler: FakeNotificationScheduler(),
+            clock: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+        coordinator.sessionRepo = empty
+        let stale = try XCTUnwrap(coordinator.prepareDose1Review())
+        coordinator.invalidateAfterRestore()
+        XCTAssertNil(coordinator.prepareDose1ReviewForRetry(stale))
+        XCTAssertNotNil(coordinator.prepareDose1Review())
+    }
+
+    func testRecoveryBlockedAfterSwapKeepsGuardButRejectedPassphraseDoesNot() throws {
+        let now = Date(timeIntervalSince1970: 1_832_502_600)
+        let native = Native(), notifications = Notifications()
+        let make = restoreAlarms(native, notifications, now: now)
+        let service = make()
+        native.target = now.addingTimeInterval(500)
+        XCTAssertThrowsError(try service.protectingRestore { () throws -> Void in
+            throw EncryptedBackupError.invalidPassphraseOrCorrupted
+        })
+        XCTAssertFalse(service.restorePending)
+        XCTAssertFalse(make().restorePending)
+        XCTAssertThrowsError(try service.protectingRestore { () throws -> Void in
+            throw EncryptedBackupError.recoveryRequired
+        })
+        XCTAssertTrue(service.restorePending)
+        XCTAssertTrue(make().restorePending)
+        XCTAssertEqual(native.target, now.addingTimeInterval(500))
+        XCTAssertTrue(notifications.removed.isEmpty)
+    }
+
+    func testInterruptedRestoreCannotReplayAndReadFailureCannotAuthorizeCancellation() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2099-08-04T03:00:00Z"))
+        let repo = restoredNight(now: now), native = Native(), notifications = Notifications()
+        let make = restoreAlarms(native, notifications, now: now), service = make()
+        service.protectingRestore { }
+        let restarted = make()
+        native.target = now.addingTimeInterval(60)
+        XCTAssertEqual(sqlite3_exec(repo.storage.db, "ALTER TABLE dose_events RENAME TO hidden_doses", nil, nil, nil), SQLITE_OK)
+        let failure = await restarted.reconcileSession(repo, reason: .appActive)
+        XCTAssertNotNil(failure.wakeResult.failure)
+        XCTAssertEqual(native.target, now.addingTimeInterval(60))
+        XCTAssertTrue(restarted.restorePending)
+        XCTAssertTrue(notifications.removed.isEmpty)
+        XCTAssertEqual(sqlite3_exec(repo.storage.db, "ALTER TABLE hidden_doses RENAME TO dose_events", nil, nil, nil), SQLITE_OK)
+        _ = await restarted.reconcileSession(repo, reason: .manualRetry)
+        XCTAssertNil(native.target)
+        XCTAssertNotNil(restarted.restoreReview)
+    }
+
+    func testRetiredSnoozedBackupOnAnotherPhoneDoesNotInferDeadlineFromPreferences() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2099-08-04T03:00:00Z"))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = EventStorage(dbPath: folder.appendingPathComponent("source.sqlite").path)
+        let repo = restoredNight(storage: source, now: now)
+        let notifications = Notifications()
+        notifications.authorized = true
+        let original = restoreAlarms(Native(), notifications, now: now)()
+        _ = await original.reconcileSession(repo, reason: .test)
+        XCTAssertNil(try source.pendingAlarmHandoff(sessionID: XCTUnwrap(repo.activeSessionId)))
+        XCTAssertTrue(repo.incrementSnoozeIfActive())
+        let snoozed = await original.snoozeAlarm(dose1Time: repo.dose1Time)
+        XCTAssertNotNil(snoozed)
+        let url = folder.appendingPathComponent("synthetic.dosetapbackup")
+        let phrase = UUID().uuidString
+        _ = try source.createEncryptedBackup(passphrase: phrase, to: url)
+        let destination = EventStorage(dbPath: folder.appendingPathComponent("destination.sqlite").path)
+        let other = SessionRepository(storage: destination, notificationScheduler: FakeNotificationScheduler(),
+            clock: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+        let native = Native()
+        let make = restoreAlarms(native, Notifications(), now: now)
+        let alarm = make()
+        _ = try alarm.protectingRestore { try other.restoreKeepingTonight(from: url, passphrase: phrase) }
+        alarm.prepareAfterRestore(other)
+        _ = await alarm.reconcileSession(other, reason: .manualRetry)
+        XCTAssertNil(native.target)
+        XCTAssertEqual(other.snoozeCount, 1)
+        let restarted = make()
+        _ = await restarted.reconcileSession(other, reason: .appActive)
+        let review = try XCTUnwrap(restarted.restoreReview)
+        await restarted.resolveRestoredAlarm(review, minutes: 210, in: other)
+        XCTAssertEqual(native.target, now.addingTimeInterval(59 * 60))
+        XCTAssertEqual(restarted.snoozeCount, 1)
+        XCTAssertNotNil(restarted.lastSchedulingError, "Safety notification denial remains visible beside the verified wake.")
+    }
+
+    func testOlderEncryptedRestoreCannotReplaceNewerAcknowledgedOutcomes() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2099-08-04T03:00:00Z"))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for skip in [true, false] {
+            let storage = EventStorage(dbPath: folder.appendingPathComponent(UUID().uuidString).path)
+            let repo = restoredNight(storage: storage, now: now)
+            let url = folder.appendingPathComponent(UUID().uuidString)
+            let phrase = UUID().uuidString
+            _ = try storage.createEncryptedBackup(passphrase: phrase, to: url)
+            XCTAssertTrue((skip ? repo.skipDose2() : repo.setDose2Time(now)).isCommitted)
+            let oldRows = repo.fetchDoseEventsForActiveSession()
+            XCTAssertThrowsError(try repo.restoreKeepingTonight(from: url, passphrase: phrase)) { error in
+                XCTAssertTrue(error is SessionRepository.RestoreConflict)
+            }
+            repo.reload()
+            XCTAssertEqual(repo.fetchDoseEventsForActiveSession(), oldRows)
+            let current = folder.appendingPathComponent(UUID().uuidString)
+            _ = try storage.createEncryptedBackup(passphrase: phrase, to: current)
+            _ = try repo.restoreKeepingTonight(from: current, passphrase: phrase)
+            repo.reloadAfterRestore()
+            XCTAssertEqual(repo.fetchDoseEventsForActiveSession(), oldRows)
+        }
+    }
+
     override func tearDown() async throws {
         for domain in domains { UserDefaults.standard.removePersistentDomain(forName: domain) }
     }
