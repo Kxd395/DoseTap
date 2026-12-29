@@ -142,6 +142,12 @@ public struct WorkWakeSchedule: Codable, Equatable, Sendable {
     public var workingWeekdays: Set<Int>?
     /// Present only after explicit consolidation of the weekly planner.
     public var weeklySchedule: TypicalWeekSchedule?
+    /// Older schedules retain their advisories and never start filling answers on upgrade.
+    public var useForMorningCheckIn: Bool?
+    public var showWorkBlockTransitions: Bool?
+    public var shiftHours: [Int: PlannedShiftHours]?
+    public var workdayDemands: [Int: NextDayDemand]?
+    public var workWarningsEnabled: Bool?
     public var wakeMinutes: Int
     public var target: WorkWarningTarget
     public var cutoffMinutes: Int
@@ -163,12 +169,14 @@ public struct WorkWakeSchedule: Codable, Equatable, Sendable {
         TimeZone(identifier: timeZoneIdentifier) != nil && (weeklySchedule?.isValid ?? true) && (0..<1440).contains(wakeMinutes)
             && (0..<1440).contains(cutoffMinutes) && (0...1440).contains(bufferMinutes)
             && (workingWeekdays?.allSatisfy { (1...7).contains($0) } ?? true)
+            && (shiftHours?.allSatisfy { (1...7).contains($0.key) && $0.value.isValid } ?? true)
+            && (workdayDemands?.keys.allSatisfy { (1...7).contains($0) } ?? true)
             && exceptions.values.allSatisfy { $0.wakeMinutes.map { (0..<1440).contains($0) } ?? true }
     }
 
     public func warning(sessionId: String, sessionDate: String, dose1: Date, now: Date, doseTargetMinutes: Int, retrospective: Bool = false) -> WorkWakeWarning? {
         let timing = MedicationTiming.classify(dose1: dose1, dose2: now)
-        guard isValid, timing == .inWindow || (retrospective && timing == .late),
+        guard workWarningsEnabled != false, isValid, timing == .inWindow || (retrospective && timing == .late),
               let timezone = TimeZone(identifier: timeZoneIdentifier) else { return nil }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timezone
@@ -208,5 +216,120 @@ public struct WorkWakeSchedule: Codable, Equatable, Sendable {
         }
         guard now > targetAt else { return nil }
         return WorkWakeWarning(sessionId: sessionId, revision: revision, wakeDate: wakeDate, timeZoneIdentifier: timeZoneIdentifier, requiredWake: wake, targetAt: targetAt, target: target)
+    }
+}
+
+/// Local clock hours. A shift starting on the wake date can finish the following day.
+public struct PlannedShiftHours: Codable, Equatable, Sendable {
+    public var startMinutes: Int
+    public var endMinutes: Int
+
+    public init(startMinutes: Int, endMinutes: Int) {
+        self.startMinutes = startMinutes
+        self.endMinutes = endMinutes
+    }
+
+    public var isValid: Bool {
+        (0..<1440).contains(startMinutes) && (0..<1440).contains(endMinutes) && startMinutes != endMinutes
+    }
+    public var endsNextDay: Bool { endMinutes < startMinutes }
+    public var durationMinutes: Int { isValid ? (endMinutes - startMinutes + 1440) % 1440 : 0 }
+}
+
+/// Stable values shared with the existing check-in. A schedule may leave this unspecified.
+public enum NextDayDemand: String, CaseIterable, Codable, Sendable {
+    case offDay = "off_day"
+    case normalDay = "normal_day"
+    case shift12h = "shift_12h"
+    case shift13h = "shift_13h"
+    case longDrive = "long_drive"
+    case travel = "travel"
+    case recoveryDay = "recovery_day"
+    case unsure = "unsure"
+}
+
+/// Immutable, date-specific context. It is never a reviewed shift or a record of attendance.
+public struct MorningWorkPlan: Codable, Equatable, Sendable {
+    public let wakeDate: String
+    public let timeZoneIdentifier: String
+    public let phase: WorkPhase
+    public let usesException: Bool
+    public let hours: PlannedShiftHours?
+    public let demand: NextDayDemand?
+
+    public func withShiftHours(_ newHours: PlannedShiftHours) -> Self? {
+        guard newHours.isValid, phase == .entering || phase == .between else { return nil }
+        return Self(wakeDate: wakeDate, timeZoneIdentifier: timeZoneIdentifier, phase: phase,
+                    usesException: usesException, hours: newHours, demand: nil)
+    }
+
+    public func belongs(to sessionDate: String) -> Bool {
+        guard let zone = TimeZone(identifier: timeZoneIdentifier),
+              let night = WorkContextDocument.day(sessionDate, zone: timeZoneIdentifier),
+              let wake = WorkContextDocument.day(wakeDate, zone: timeZoneIdentifier),
+              phase != .unknown, hours?.isValid != false,
+              hours == nil || phase == .between || phase == .entering else { return false }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        return calendar.date(byAdding: .day, value: 1, to: night) == wake
+    }
+
+    public var shiftInterval: DateInterval? {
+        guard let hours, hours.isValid, let zone = TimeZone(identifier: timeZoneIdentifier),
+              let day = WorkContextDocument.day(wakeDate, zone: timeZoneIdentifier) else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        func clock(_ minutes: Int, offset: Int) -> Date? {
+            guard let date = calendar.date(byAdding: .day, value: offset, to: day) else { return nil }
+            // Never roll a nonexistent clock reading into another hour or day.
+            let components = DateComponents(hour: minutes / 60, minute: minutes % 60, second: 0)
+            let before = date.addingTimeInterval(-1)
+            guard let value = calendar.nextDate(after: before, matching: components, matchingPolicy: .strict,
+                                                repeatedTimePolicy: .first),
+                  calendar.isDate(value, inSameDayAs: date),
+                  value == calendar.nextDate(after: before, matching: components, matchingPolicy: .strict,
+                                             repeatedTimePolicy: .last) else { return nil }
+            return value
+        }
+        guard let start = clock(hours.startMinutes, offset: 0),
+              let end = clock(hours.endMinutes, offset: hours.endsNextDay ? 1 : 0),
+              end > start else { return nil }
+        return DateInterval(start: start, end: end)
+    }
+}
+
+extension WorkWakeSchedule {
+    private func workPhase(previous: Bool, current: Bool) -> WorkPhase {
+        let transition = showWorkBlockTransitions != false && previous != current
+        return current ? (transition ? .entering : .between) : (transition ? .after : .off)
+    }
+
+    /// The editor previews the recurring week before dated exceptions are applied.
+    public func usualWorkPhase(on weekday: Int) -> WorkPhase? {
+        guard let workingWeekdays, (1...7).contains(weekday) else { return nil }
+        return workPhase(previous: workingWeekdays.contains(weekday == 1 ? 7 : weekday - 1),
+                         current: workingWeekdays.contains(weekday))
+    }
+
+    /// Same wake-date convention as the planner and dated work exceptions.
+    /// The submission time and the device's current time zone do not determine the workday.
+    public func morningPlan(for sessionDate: String) -> MorningWorkPlan? {
+        guard useForMorningCheckIn == true, isValid, let workingWeekdays,
+              let zone = TimeZone(identifier: timeZoneIdentifier),
+              let previous = WorkContextDocument.day(sessionDate, zone: timeZoneIdentifier) else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        guard let wake = calendar.date(byAdding: .day, value: 1, to: previous) else { return nil }
+        let parts = calendar.dateComponents([.year, .month, .day, .weekday], from: wake)
+        guard let year = parts.year, let month = parts.month, let day = parts.day, let weekday = parts.weekday else { return nil }
+        let key = String(format: "%04d-%02d-%02d", year, month, day)
+        let wasWorking = exceptions[sessionDate]?.isWorking ?? workingWeekdays.contains(calendar.component(.weekday, from: previous))
+        let working = exceptions[key]?.isWorking ?? workingWeekdays.contains(weekday)
+        let phase = workPhase(previous: wasWorking, current: working)
+        let usual = workingWeekdays.contains(weekday) == working
+        return MorningWorkPlan(wakeDate: key, timeZoneIdentifier: timeZoneIdentifier, phase: phase,
+                               usesException: exceptions[key] != nil || (showWorkBlockTransitions != false && exceptions[sessionDate] != nil),
+                               hours: working && usual ? shiftHours?[weekday] : nil,
+                               demand: usual ? workdayDemands?[weekday] : nil)
     }
 }
