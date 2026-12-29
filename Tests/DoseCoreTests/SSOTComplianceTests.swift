@@ -288,4 +288,91 @@ final class SSOTComplianceTests: XCTestCase {
         // Verify contexts are independent
         XCTAssertNotEqual(ctx1.phase, ctx2.phase, "Contexts must be computed fresh, not cached")
     }
+
+    // MARK: - DOSETAP-121 / DOSETAP-133 Privacy, Local Entitlements & Policy Hygiene
+
+    func testLocalPhoneEntitlementsOmitUnusedHealthKitBackgroundDelivery() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let entitlementsURL = repoRoot.appendingPathComponent("ios/DoseTap/DoseTap.Local.entitlements")
+        let plistObject = try PropertyListSerialization.propertyList(
+            from: Data(contentsOf: entitlementsURL),
+            format: nil
+        )
+        let entitlements = try XCTUnwrap(plistObject as? [String: Any])
+        XCTAssertEqual(entitlements["com.apple.developer.healthkit"] as? Bool, true)
+        XCTAssertNil(
+            entitlements["com.apple.developer.healthkit.background-delivery"],
+            "Unused HealthKit background-delivery entitlement must not be requested in DoseTap.Local.entitlements"
+        )
+        XCTAssertNil(entitlements["com.apple.developer.icloud-container-identifiers"])
+
+        let healthServiceURL = repoRoot.appendingPathComponent("ios/DoseTap/HealthKitService.swift")
+        let healthServiceSource = try String(contentsOf: healthServiceURL, encoding: .utf8)
+        for unusedAPI in ["enableBackgroundDelivery", "HKObserverQuery", "HKAnchoredObjectQuery"] {
+            XCTAssertFalse(
+                healthServiceSource.contains(unusedAPI),
+                "HealthKitService.swift unexpectedly references \(unusedAPI); review entitlement removal"
+            )
+        }
+    }
+
+    func testPrivacyPolicyDocumentsStayInSyncWithProductionSources() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let markdown = try String(contentsOf: repoRoot.appendingPathComponent("PRIVACY_POLICY.md"), encoding: .utf8)
+        let html = try String(contentsOf: repoRoot.appendingPathComponent("docs/privacy-policy.html"), encoding: .utf8)
+
+        let htmlHeader = html.components(separatedBy: .newlines).prefix(5).joined(separator: "\n")
+        XCTAssertTrue(htmlHeader.contains("Status:"), "docs/privacy-policy.html must preserve its doc_lint Status comment")
+
+        let forbiddenPhrases = [
+            "kevindial@myyahoo.com",
+            "optimal medication reminder timing",
+            "personalized medication reminder timing based on your sleep patterns",
+            "adaptive notifications",
+            "No automatic data deletion policies",
+            "in-app changelog",
+            "No dark retention",
+            "\u{2014}",
+            "\u{2013}",
+        ]
+        let requiredPhrases = [
+            "support@dosetap.app",
+            "sleep analysis",
+            "heart rate",
+            "respiratory rate",
+            "heart rate variability",
+            "resting heart rate",
+            "blood oxygen",
+            "sleeping wrist temperature",
+            "breathing disturbances",
+            "DoseTapWatch",
+            "WatchConnectivity",
+            "Nearby iPad",
+            "analytics_events.json",
+            "Documents/diagnostics/sessions/",
+            "Clear All Data",
+            "disabled in shipping Release builds",
+        ]
+
+        for (name, content) in [("PRIVACY_POLICY.md", markdown), ("docs/privacy-policy.html", html)] {
+            for forbidden in forbiddenPhrases {
+                XCTAssertFalse(
+                    content.localizedCaseInsensitiveContains(forbidden),
+                    "\(name) must not contain stale or disallowed text: \(forbidden)"
+                )
+            }
+            for required in requiredPhrases {
+                XCTAssertTrue(
+                    content.localizedCaseInsensitiveContains(required),
+                    "\(name) is missing required source-supported disclosure: \(required)"
+                )
+            }
+        }
+    }
 }
