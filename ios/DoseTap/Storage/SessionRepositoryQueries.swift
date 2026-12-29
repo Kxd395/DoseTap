@@ -185,14 +185,13 @@ public extension SessionRepository {
 
     /// Fetch dose events for the active session (ordered by timestamp asc).
     func fetchDoseEventsForActiveSession() -> [DoseCore.StoredDoseEvent] {
-        let sessionDate = activeSessionDate ?? currentSessionKey
-        return loadDoseEvents(sessionId: activeSessionId, sessionDate: sessionDate)
+        checkedActiveDoseEvents
     }
 
     /// The active snapshot also holds sort keys for unknown times. Require the
     /// corresponding medication event before scheduling from that snapshot.
     var dose1TimeForReminders: Date? {
-        guard let dose1Time, activeSessionId != nil else { return nil }
+        guard !lastStorageReadFailed, let dose1Time, activeSessionId != nil else { return nil }
         let first = fetchDoseEventsForActiveSession().filter { $0.eventType == "dose1" }
         guard first.count == 1, !first[0].hasUnknownOccurrenceTime,
               abs(first[0].timestamp.timeIntervalSince(dose1Time)) < 0.001 else { return nil }

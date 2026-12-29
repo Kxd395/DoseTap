@@ -145,13 +145,79 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
     
     // MARK: - Load / Reload
     
-    /// True when the latest reload encountered a database initialization or read failure (P0-03).
-    public private(set) var lastStorageReadFailed: Bool = false
+    /// Keep the last acknowledged projection on a failed reload, including precision.
+    @Published public private(set) var lastStorageReadFailed = false
+    @Published public private(set) var hasUnprojectedMedicationEvidence = false
+    private(set) var checkedActiveDoseEvents: [DoseCore.StoredDoseEvent] = []
 
-    /// Reload active session state from storage without destructively deleting acknowledged doses (P0-02).
+    public var canStartOrdinaryDose1: Bool {
+        !lastStorageReadFailed && !hasUnprojectedMedicationEvidence && dose1Time == nil
+    }
+
+    private var wallClockNight: String {
+        sessionKey(for: clock(), timeZone: timeZoneProvider(), rolloverHour: rolloverHour)
+    }
+
+    private func acceptEvidence(_ evidence: EventStorage.MedicationEvidence) {
+        checkedActiveDoseEvents = evidence.activeEvents
+        hasUnprojectedMedicationEvidence = evidence.hasUnprojectedMedication
+        lastStorageReadFailed = false
+    }
+
+    /// Watch publication must be read-only. Alarm and medication decisions must
+    /// also stop if anything changed since the checked projection was published.
+    func medicationProjectionIsCurrent() -> Bool {
+        guard !lastStorageReadFailed,
+              let evidence = try? storage.checkedMedicationEvidence(for: wallClockNight),
+              evidence.violations.isEmpty, evidence.activeEvents == checkedActiveDoseEvents,
+              evidence.hasUnprojectedMedication == hasUnprojectedMedicationEvidence else { return false }
+        let state = evidence.snapshot
+        if evidence.activeID == nil { return activeSessionId == nil && dose1Time == nil }
+        // Undo may leave an open, empty shell in SQLite after clearing the UI.
+        if activeSessionId == nil {
+            return state.dose1Time == nil && state.dose2Time == nil && !state.dose2Skipped && state.snoozeCount == 0
+        }
+        func matches(_ stored: Date?, _ published: Date?) -> Bool {
+            guard let stored, let published else { return stored == published }
+            return abs(stored.timeIntervalSince(published)) <= 0.001
+        }
+        return evidence.activeID == activeSessionId && state.sessionDate == activeSessionDate
+            && matches(state.dose1Time, dose1Time) && matches(state.dose2Time, dose2Time)
+            && state.dose2Skipped == dose2Skipped && state.snoozeCount == snoozeCount
+    }
+
+    @discardableResult
+    func verifyMedicationForAction() -> Bool {
+        guard medicationProjectionIsCurrent() else {
+            if !lastStorageReadFailed {
+                lastStorageReadFailed = true
+                sessionDidChange.send()
+            }
+            return false
+        }
+        return true
+    }
+
     public func reload() {
-        var state = storage.loadCurrentSessionState()
-        lastStorageReadFailed = state.readFailed || storage.databaseInitializationFailure != nil
+        let evidence: EventStorage.MedicationEvidence
+        do {
+            evidence = try storage.checkedMedicationEvidence(for: wallClockNight, recoveringAt: clock())
+        } catch {
+            lastStorageReadFailed = true
+            sessionDidChange.send()
+            scheduleRolloverTimer()
+            return
+        }
+        if let id = evidence.recoveredSessionID {
+            repoLogger.error("Recovered a verified contradiction in the active medication record")
+            Task {
+                await DiagnosticLogger.shared.log(.invariantViolation, sessionId: id) { entry in
+                    entry.invariantName = "dose_state_ssot_recovered"
+                    entry.reason = "reload"
+                }
+            }
+        }
+        let state = evidence.snapshot
 
         if let d1 = state.dose1Time, let d2 = state.dose2Time {
             let delta = d2.timeIntervalSince(d1)
@@ -160,18 +226,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
             }
         }
 
-        if recoverPersistedDoseStateIfNeeded(reason: "reload") {
-            state = storage.loadCurrentSessionState()
-        }
-
-        let resolvedSessionId = state.sessionId ?? state.sessionDate
-        let hasSessionData = resolvedSessionId != nil
-            || state.dose1Time != nil
-            || state.dose2Time != nil
-            || state.snoozeCount > 0
-            || state.dose2Skipped
-        
-        if state.sessionEnd == nil, hasSessionData {
+        if let resolvedSessionId = evidence.activeID {
             activeSessionId = resolvedSessionId
             activeSessionDate = state.sessionDate
             currentSessionKey = state.sessionDate ?? sessionKey(for: clock(), timeZone: timeZoneProvider(), rolloverHour: rolloverHour)
@@ -185,9 +240,9 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
             clearInMemoryState()
         }
         
+        acceptEvidence(evidence)
         sessionDidChange.send()
         evaluateSessionBoundaries(reason: "reload")
-        validateDoseStateInvariant(reason: "reload")
         
         repoLogger.info("SessionRepo reloaded: session=\(self.activeSessionDate ?? "none"), dose1=\(self.dose1Time?.description ?? "nil"), dose2=\(self.dose2Time?.description ?? "nil")")
         scheduleRolloverTimer()
@@ -199,6 +254,8 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
     }
 
     private func clearInMemoryState() {
+        checkedActiveDoseEvents = []
+        hasUnprojectedMedicationEvidence = false
         currentSessionKey = sessionKey(for: clock(), timeZone: timeZoneProvider(), rolloverHour: rolloverHour)
         activeSessionDate = nil
         activeSessionId = nil
@@ -216,8 +273,16 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
     }
 
     private func validateDoseStateInvariant(reason: String) {
-        let violations = storage.validateActiveDoseStateInvariant()
-        guard !violations.isEmpty else { return }
+        guard let evidence = try? storage.checkedMedicationEvidence(for: wallClockNight) else {
+            lastStorageReadFailed = true
+            return
+        }
+        let violations = evidence.violations
+        guard !violations.isEmpty else {
+            acceptEvidence(evidence)
+            return
+        }
+        lastStorageReadFailed = true
 
         let details = violations
             .map { "\($0.code): \($0.message)" }
@@ -231,7 +296,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         }
         #endif
 
-        if let sessionId = activeSessionId ?? activeSessionDate ?? storage.loadCurrentSessionState().sessionDate {
+        if let sessionId = activeSessionId ?? activeSessionDate ?? evidence.snapshot.sessionDate {
             Task {
                 await DiagnosticLogger.shared.log(.invariantViolation, sessionId: sessionId) { entry in
                     entry.invariantName = "dose_state_ssot"
@@ -261,6 +326,10 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         case .committed:
             lastMedicationMutationError = nil
         case .failed(let failure):
+            if failure.stage == .open || (failure.stage == .preflight && failure.code == .statement) {
+                lastStorageReadFailed = true
+                sessionDidChange.send()
+            }
             lastMedicationMutationError = failure
             repoLogger.error(
                 "Medication mutation failed operation=\(failure.operation.rawValue, privacy: .public) stage=\(failure.stage.rawValue, privacy: .public) code=\(failure.code.rawValue, privacy: .public)"
@@ -310,7 +379,8 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
     /// this candidate to the UI.
     private func medicationSessionCandidate(
         for timestamp: Date
-    ) -> MedicationSessionCandidate {
+    ) -> MedicationSessionCandidate? {
+        guard !lastStorageReadFailed else { return nil }
         if let activeSessionDate,
            activeSessionEnd == nil {
             return MedicationSessionCandidate(
@@ -321,7 +391,13 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
             )
         }
 
-        let stored = storage.loadCurrentSessionState()
+        guard let evidence = try? storage.checkedMedicationEvidence(for: wallClockNight),
+              evidence.violations.isEmpty, evidence.activeEvents == checkedActiveDoseEvents,
+              evidence.hasUnprojectedMedication == hasUnprojectedMedicationEvidence else {
+            lastStorageReadFailed = true
+            return nil
+        }
+        let stored = evidence.snapshot
         if stored.sessionEnd == nil,
            let storedSessionDate = stored.sessionDate,
            let storedSessionId = stored.sessionId ?? stored.sessionDate {
@@ -343,35 +419,6 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
             sessionStart: timestamp,
             isNew: true
         )
-    }
-
-    private func recoverPersistedDoseStateIfNeeded(reason: String) -> Bool {
-        let violations = storage.validateActiveDoseStateInvariant()
-        guard !violations.isEmpty else { return false }
-
-        let snapshot = storage.loadCurrentSessionState()
-        guard let sessionDate = snapshot.sessionDate else { return false }
-        let sessionId = snapshot.sessionId ?? sessionDate
-        let details = violations
-            .map { "\($0.code): \($0.message)" }
-            .joined(separator: " | ")
-
-        repoLogger.error("Recovering invalid active dose state reason=\(reason, privacy: .public) details=\(details, privacy: .public)")
-        storage.markCurrentSessionInvalid(
-            sessionDate: sessionDate,
-            sessionId: sessionId,
-            endedAt: clock(),
-            terminalState: "invalid_dose_state"
-        )
-
-        Task {
-            await DiagnosticLogger.shared.log(.invariantViolation, sessionId: sessionId) { entry in
-                entry.invariantName = "dose_state_ssot_recovered"
-                entry.reason = reason
-            }
-        }
-
-        return true
     }
 
     private func updateSessionKeyIfNeeded(reason: String, forceReload: Bool = false) {
@@ -494,7 +541,12 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
             return (resolvedSessionId, activeSessionDate)
         }
 
+        guard verifyMedicationForAction() else { return (currentSessionIdString(), currentSessionKey) }
         let storedState = storage.loadCurrentSessionState()
+        guard !storedState.readFailed else {
+            lastStorageReadFailed = true
+            return (currentSessionIdString(), currentSessionKey)
+        }
         let storedSessionId = storedState.sessionId ?? storedState.sessionDate
         let storedHasSessionData = storedSessionId != nil
             || storedState.dose1Time != nil
@@ -551,9 +603,17 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
 
     /// Close the active session and clear in-memory state.
     func closeActiveSession(at endTime: Date, terminalState: String, reason: String) {
-        guard let sessionId = activeSessionId, let sessionDate = activeSessionDate else { return }
-        
+        guard let sessionId = activeSessionId, let sessionDate = activeSessionDate,
+              verifyMedicationForAction() else { return }
+
         storage.closeSession(sessionId: sessionId, sessionDate: sessionDate, end: endTime, terminalState: terminalState)
+        guard let closed = try? storage.checkedMedicationEvidence(for: wallClockNight),
+              closed.violations.isEmpty, closed.snapshot.sessionId == sessionId,
+              closed.snapshot.sessionEnd != nil, closed.snapshot.terminalState == terminalState else {
+            lastStorageReadFailed = true
+            sessionDidChange.send()
+            return
+        }
         
         Task {
             await DiagnosticLogger.shared.logSessionCompleted(
@@ -571,6 +631,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         AlarmService.shared.resetForNewSession(closingSessionId: sessionId)
         
         clearInMemoryState()
+        acceptEvidence(closed)
         sessionDidChange.send()
         scheduleRolloverTimer()
     }
@@ -593,9 +654,12 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
     }
 
     private func finishDeletingActiveSession(on deletedDate: String?) {
-        guard let deletedDate, activeSessionDate == deletedDate else { return }
-        cancelPendingNotifications()
-        clearInMemoryState()
+        guard let deletedDate else { return }
+        if activeSessionDate == deletedDate {
+            cancelPendingNotifications()
+            clearInMemoryState()
+        }
+        if deletedDate == currentSessionKey { validateDoseStateInvariant(reason: "delete_session") }
     }
 
     /// Async compatibility wrapper for test/API parity.
@@ -627,13 +691,19 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
     @discardableResult
     public func setDose1Time(_ time: Date, metadata: String? = nil, reviewedAlarmChoice: Bool = false) -> MedicationMutationResult {
         evaluateSessionBoundaries(reason: "set_dose1_preflight")
-        let session = medicationSessionCandidate(for: time)
+        guard !lastStorageReadFailed, !hasUnprojectedMedicationEvidence,
+              !reviewedAlarmChoice || canStartOrdinaryDose1,
+              let session = medicationSessionCandidate(for: time) else {
+            return failedMedicationMutation(operation: .dose1,
+                detail: "Check this night's medication record in History before continuing.", sessionId: activeSessionId)
+        }
         let result = recordMedicationMutation(storage.saveDose1(
             timestamp: time,
             sessionId: session.sessionId,
             sessionDateOverride: session.sessionDate,
             sessionStart: session.sessionStart,
-            metadata: metadata, reviewedAlarmChoice: reviewedAlarmChoice
+            metadata: metadata, reviewedAlarmChoice: reviewedAlarmChoice,
+            expectedActiveEvents: checkedActiveDoseEvents
         ))
         guard result.isCommitted else {
             return result
@@ -702,45 +772,13 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         wakeMethod: Dose2WakeKind? = nil
     ) -> MedicationMutationResult {
         evaluateSessionBoundaries(reason: "set_dose2_preflight")
-        let storedState = storage.loadCurrentSessionState()
-        let hasOpenActiveSession = activeSessionId != nil && activeSessionDate != nil && activeSessionEnd == nil
-        let hasOpenStoredDose1 = storedState.sessionEnd == nil
-            && storedState.dose1Time != nil
-            && storedState.sessionDate != nil
-        guard hasOpenActiveSession || hasOpenStoredDose1 else {
-            return failedMedicationMutation(
-                operation: .dose2,
-                detail: "Take Dose 1 before recording Dose 2.",
-                sessionId: storedState.sessionId ?? storedState.sessionDate
-            )
+        guard !lastStorageReadFailed, let activeID = activeSessionId,
+              let activeDate = activeSessionDate, let first = dose1Time, activeSessionEnd == nil else {
+            return failedMedicationMutation(operation: .dose2,
+                detail: "Review the active Dose 1 record before continuing.", sessionId: activeSessionId)
         }
-
-        let session: (sessionId: String, sessionDate: String, sessionStart: Date)
-        if let activeSessionId,
-           let activeSessionDate,
-           activeSessionEnd == nil {
-            session = (
-                sessionId: activeSessionId,
-                sessionDate: activeSessionDate,
-                sessionStart: activeSessionStart ?? dose1Time ?? time
-            )
-        } else if storedState.sessionEnd == nil,
-                  let storedSessionDate = storedState.sessionDate,
-                  let storedSessionId = storedState.sessionId ?? storedState.sessionDate {
-            session = (
-                sessionId: storedSessionId,
-                sessionDate: storedSessionDate,
-                sessionStart: storedState.sessionStart ?? storedState.dose1Time ?? time
-            )
-        } else {
-            return failedMedicationMutation(
-                operation: .dose2,
-                detail: "Take Dose 1 before recording Dose 2.",
-                sessionId: storedState.sessionId ?? storedState.sessionDate
-            )
-        }
-
-        let doseEvents = loadDoseEvents(sessionId: session.sessionId, sessionDate: session.sessionDate)
+        let session = (sessionId: activeID, sessionDate: activeDate, sessionStart: activeSessionStart ?? first)
+        let doseEvents = checkedActiveDoseEvents
         let dose1Event = doseEvents.first { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 }
         guard let firstDoseTime = dose1Event?.timestamp,
               doseEvents.filter({ CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 }).count == 1 else {
@@ -786,7 +824,8 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
             reasonNotes: reasonNotes,
             sessionId: session.sessionId,
             sessionDateOverride: session.sessionDate,
-            wakeMethod: wakeMethod
+            wakeMethod: wakeMethod,
+            expectedActiveEvents: checkedActiveDoseEvents
         ))
         guard result.isCommitted else {
             return result
@@ -839,7 +878,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
     public func incrementSnoozeMutationIfActive() -> MedicationMutationResult {
         evaluateSessionBoundaries(reason: "snooze_preflight")
 
-        guard let sessionId = activeSessionId,
+        guard !lastStorageReadFailed, let sessionId = activeSessionId,
               let sessionDate = activeSessionDate,
               activeSessionEnd == nil,
               dose1Time != nil,
@@ -856,7 +895,8 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         let result = recordMedicationMutation(storage.saveSnooze(
             count: nextCount,
             sessionId: sessionId,
-            sessionDateOverride: sessionDate
+            sessionDateOverride: sessionDate,
+            expectedActiveEvents: checkedActiveDoseEvents
         ))
         guard result.isCommitted else {
             return result
@@ -890,7 +930,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         surface: RegistrationSurface? = nil
     ) -> MedicationMutationResult {
         evaluateSessionBoundaries(reason: "skip_dose2_preflight")
-        guard let sessionId = activeSessionId,
+        guard !lastStorageReadFailed, let sessionId = activeSessionId,
               let sessionDate = activeSessionDate,
               activeSessionEnd == nil,
               dose1Time != nil,
@@ -908,7 +948,8 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
             reasonNotes: reasonNotes,
             surface: surface,
             sessionId: session.sessionId,
-            sessionDateOverride: session.sessionDate
+            sessionDateOverride: session.sessionDate,
+            expectedActiveEvents: checkedActiveDoseEvents
         ))
         guard result.isCommitted else {
             return result
@@ -925,10 +966,10 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
             }
         }
         
-        // Session is considered complete; cancel any pending notifications (including wake alarms)
-        cancelPendingNotifications()
+        // Leave reminders untouched if committed state could not be read back.
+        if !lastStorageReadFailed { cancelPendingNotifications() }
         #if canImport(OSLog)
-        logger.info("Dose 2 skipped; notifications cancelled")
+        logger.info("Dose 2 skipped")
         #endif
         
         sessionDidChange.send()
@@ -1024,7 +1065,10 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
     @discardableResult
     func saveQuickLog(id: String, eventType: String, timestamp: Date, colorHex: String?, notes: String?, finalWake: Bool = false, expectedSessionId: String? = nil) -> Bool {
         evaluateSessionBoundaries(reason: "quick_log_preflight")
-        let session = medicationSessionCandidate(for: timestamp)
+        guard let session = medicationSessionCandidate(for: timestamp) else {
+            sleepEventSaveError = "Event not saved. Reload tonight's record and try again."
+            return false
+        }
         let marksFinalWake = finalWake || normalizeStoredEventType(eventType) == "wake_final"
         do {
             guard expectedSessionId == nil || expectedSessionId == currentSessionIdString() else { throw EventStorage.LocalEventWriteError.notCommitted }
@@ -1263,6 +1307,8 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
             dose1Time = takenAt
             validateDoseStateInvariant(reason: "reconcile_active_dose1")
             sessionDidChange.send()
+        } else if sessionDate == currentSessionKey {
+            reload()
         }
         return result
     }
@@ -1307,6 +1353,8 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
             dose2Skipped = false
             validateDoseStateInvariant(reason: "reconcile_active_dose2")
             sessionDidChange.send()
+        } else if sessionDate == currentSessionKey {
+            reload()
         }
         return result
     }
@@ -1345,6 +1393,8 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
             dose2Time = nil
             validateDoseStateInvariant(reason: "reconcile_active_dose2_skip")
             sessionDidChange.send()
+        } else if sessionDate == currentSessionKey {
+            reload()
         }
         return result
     }
@@ -1416,6 +1466,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         
         // Reset in-memory state
         clearInMemoryState()
+        lastStorageReadFailed = false
         
         // Recompute session key
         currentSessionKey = sessionKey(for: clock(), timeZone: timeZoneProvider(), rolloverHour: rolloverHour)

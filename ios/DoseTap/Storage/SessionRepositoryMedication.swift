@@ -24,7 +24,7 @@ public extension SessionRepository {
             outsideWindowConfirmed: outsideWindowConfirmed, secondTime: secondTime,
             surface: surface, source: source))
         if result.isCommitted {
-            if activeSessionId == review.sessionId { refreshForTimeChange() }
+            if activeSessionId == review.sessionId || review.sessionDate == currentSessionKey { refreshForTimeChange() }
             sessionDidChange.send()
         }
         return result
@@ -43,7 +43,7 @@ public extension SessionRepository {
             targetMinutes: activeDoseTargetMinutes
         ))
         if result.isCommitted {
-            if activeSessionId == review.sessionId { refreshForTimeChange() }
+            if activeSessionId == review.sessionId || review.sessionDate == currentSessionKey { refreshForTimeChange() }
             sessionDidChange.send()
         }
         return result
@@ -65,7 +65,7 @@ public extension SessionRepository {
             confirmed: confirmed, warningConfirmed: warningConfirmed, recordedAt: now,
             bounds: treatmentNightEstimateBounds(for: review.sessionDate, now: now)))
         if result.isCommitted {
-            if review.sessionId == activeSessionId { refreshForTimeChange() }
+            if review.sessionId == activeSessionId || review.sessionDate == currentSessionKey { refreshForTimeChange() }
             sessionDidChange.send()
         }
         return result
@@ -229,7 +229,7 @@ public extension SessionRepository {
             onlyIfMorningOutcomeMissing: missingForSessionId != nil
         ))
         guard result.isCommitted else { return result }
-        if result.receipt?.sessionId == activeSessionId {
+        if result.receipt?.sessionId == activeSessionId || sessionDate == currentSessionKey {
             refreshForTimeChange()
         }
         sessionDidChange.send()
@@ -266,7 +266,7 @@ public extension SessionRepository {
             onlyIfMorningOutcomeMissing: missingForSessionId != nil
         ))
         guard result.isCommitted else { return result }
-        if result.receipt?.sessionId == activeSessionId {
+        if result.receipt?.sessionId == activeSessionId || sessionDate == currentSessionKey {
             refreshForTimeChange()
         }
         sessionDidChange.send()
@@ -308,7 +308,7 @@ public extension SessionRepository {
             onlyIfMorningOutcomeMissing: missingForSessionId != nil
         ))
         guard result.isCommitted else { return result }
-        if result.receipt?.sessionId == activeSessionId {
+        if result.receipt?.sessionId == activeSessionId || sessionDate == currentSessionKey {
             refreshForTimeChange()
         }
         sessionDidChange.send()

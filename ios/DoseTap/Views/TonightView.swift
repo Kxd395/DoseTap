@@ -184,6 +184,33 @@ struct LegacyTonightView: View {
     }
 
     @ViewBuilder private var tonightContent: some View {
+        if sessionRepo.lastStorageReadFailed || sessionRepo.hasUnprojectedMedicationEvidence {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Label(sessionRepo.lastStorageReadFailed ? "Can’t verify tonight’s record" : "Review tonight in History",
+                          systemImage: "exclamationmark.triangle")
+                        .font(.title2.bold())
+                        .accessibilityAddTraits(.isHeader)
+                    if sessionRepo.lastStorageReadFailed {
+                        Text("Your medication records couldn’t be read. Unlock your phone and retry before relying on the dose status or reminders.")
+                    } else {
+                        Text("History already has medication information for tonight. Review that night before starting another record.")
+                    }
+                    Button("Reload Tonight") { sessionRepo.refreshForTimeChange() }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .accessibilityIdentifier("tonight-retry-evidence")
+                }
+                .padding()
+            }
+            .navigationTitle("Tonight")
+            .background(themeManager.currentTheme.backgroundColor.ignoresSafeArea())
+        } else {
+            verifiedTonightContent
+        }
+    }
+
+    @ViewBuilder private var verifiedTonightContent: some View {
         let homeState = resolvedHomeState
 
         ScrollView {
