@@ -66,12 +66,22 @@ public struct DashboardCompanionPhysicianReport: Sendable {
         for night in nights {
             let stratum = evidence.stratum(for: night, report: report)
             let comparison = night.pattern.pattern.label + " | " + stratum.label + " [" + stratum.id + "]"
-            let first = night.administrations.first { $0.slot == 1 }?.occurredAt
-            let second = night.administrations.first { $0.slot == 2 }?.occurredAt
+            let first = night.administrations.first { $0.slot == 1 }?.exactOccurredAt
+            let second = night.administrations.first { $0.slot == 2 }?.exactOccurredAt
             let episode = report.episode(for: night)
             let outcome = report.outcome(for: night)
-            let untimed = night.administrations.filter { $0.occurredAt == nil }
-                .map { "Dose \($0.slot) reported with unknown time." }.joined(separator: " ")
+            let iso = ISO8601DateFormatter()
+            let nonExactNotes = night.administrations.compactMap { admin -> String? in
+                switch admin.precision {
+                case .unknown:
+                    return "Dose \(admin.slot) reported with unknown time (time_precision=unknown)."
+                case .approximate:
+                    let stamp = admin.occurredAt.map(iso.string(from:)) ?? "unavailable"
+                    return "Dose \(admin.slot) reported with approximate time (\(stamp), time_precision=approximate)."
+                case .exact:
+                    return admin.occurredAt == nil ? "Dose \(admin.slot) reported with unknown time (time_precision=unknown)." : nil
+                }
+            }.joined(separator: " ")
             let identity = "Treatment date \(night.treatmentDate); observation \(night.id); \(night.pattern.pattern.label)."
             func append(_ name: String, _ metric: DashboardMetricValue, observedAt: Date?, endpoint: Date?,
                         source: String, version: String, detail: String, recordIDs: [String]) {
@@ -79,7 +89,7 @@ public struct DashboardCompanionPhysicianReport: Sendable {
                 let excluded = !insidePeriod(observedAt, endpoint) && metric.value != nil
                 let reason: String
                 if excluded, let value = metric.value {
-                    reason = " A required occurrence is unknown or outside the report period. Source value \(value) \(metric.unit)."
+                    reason = " A required occurrence is unknown, approximate or outside the report period. Source value \(value) \(metric.unit)."
                 } else { reason = "" }
                 let state = PhysicianMetricState(rawValue: metric.state.rawValue) ?? .needsReview
                 observations.append(.init(id: night.id + ":" + name, observedAt: observedAt, metricID: name,
@@ -89,16 +99,16 @@ public struct DashboardCompanionPhysicianReport: Sendable {
             }
             append("dose.interval", night.pattern.interval, observedAt: first, endpoint: second,
                 source: "Patient-recorded administrations", version: DashboardDosePattern.version,
-                detail: [night.pattern.interval.reason, untimed].filter { !$0.isEmpty }.joined(separator: " "),
+                detail: [night.pattern.interval.reason, nonExactNotes].filter { !$0.isEmpty }.joined(separator: " "),
                 recordIDs: night.sourceRecordIDs)
             let count = DashboardMetricValue(value: night.pattern.countComplete && night.pattern.pattern != .needsReview ? Double(night.pattern.reportedCount) : nil,
                 state: night.pattern.pattern == .needsReview ? .needsReview : night.pattern.countComplete ? .available : .unavailable,
                 reason: night.pattern.countComplete ? "confirmed_reported_count" : "count_completion_unknown", unit: "doses")
-            let placed = untimed.isEmpty && night.administrations.count == night.pattern.reportedCount
+            let placed = night.administrations.allSatisfy { $0.exactOccurredAt != nil } && night.administrations.count == night.pattern.reportedCount
             append("dose.reported-count", count, observedAt: placed ? first : nil,
                 endpoint: night.pattern.reportedCount == 2 ? second : first,
                 source: "Patient-recorded dose history", version: DashboardDosePattern.version,
-                detail: [count.reason, untimed].filter { !$0.isEmpty }.joined(separator: " "), recordIDs: night.sourceRecordIDs + (night.reviewRevisionID.map { [$0.uuidString] } ?? []))
+                detail: [count.reason, nonExactNotes].filter { !$0.isEmpty }.joined(separator: " "), recordIDs: night.sourceRecordIDs + (night.reviewRevisionID.map { [$0.uuidString] } ?? []))
             // Validate the named episode boundaries against all the sleep used in its total.
             let asleep = episode?.intervals.filter(\.asleep) ?? []
             let onset = asleep.map(\.start).min(), lastSleep = asleep.map(\.end).max()
@@ -190,7 +200,7 @@ public struct DashboardCompanionPhysicianReport: Sendable {
                 definitionVersion: Self.version, lines: [issue], recordIDs: []))
         }
         preview = try .init(period: period, observations: observations, notes: [], questions: [], appVersion: appVersion,
-            generatedAt: snapshot.capturedAt, coverageDescription: selected + " " + provider + " " + scope + " Unknown occurrence times remain unplaced; treatment dates do not manufacture timestamps.",
+            generatedAt: snapshot.capturedAt, coverageDescription: selected + " " + provider + " " + scope + " Unknown and approximate occurrence times remain excluded from exact timing and unplaced; treatment dates do not manufacture timestamps.",
             contexts: contexts, includePartialMetrics: inspection.includePartialMetrics)
     }
     public func matches(snapshot: CloudDashboardSnapshot, nights: [DashboardCompanionProjection.Night],

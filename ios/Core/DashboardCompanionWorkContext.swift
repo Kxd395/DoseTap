@@ -119,7 +119,7 @@ public struct DashboardCompanionContextEvidence: Sendable {
     public let contentByObservationID: [String: [DashboardContentObservation]]
     public func stratum(for night: DashboardCompanionProjection.Night, report: DashboardCompanionProjection) -> DashboardContextStratum {
         guard night.identityResolved, night.pattern.pattern != .needsReview else { return .unknown(observationID: night.id) }
-        let points = night.administrations.compactMap(\.occurredAt) + (report.episode(for: night)?.intervals.flatMap { [$0.start, $0.end] } ?? [])
+        let points = night.administrations.compactMap(\.exactOccurredAt) + (report.episode(for: night)?.intervals.flatMap { [$0.start, $0.end] } ?? [])
         guard let start = points.min(), let end = points.max(), start < end else { return .unknown(observationID: night.id) }
         return timeline.stratum(observationID: night.id, start: start, end: end, content: contentByObservationID[night.id] ?? [])
     }

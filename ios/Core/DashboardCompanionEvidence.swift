@@ -29,7 +29,7 @@ public extension DashboardCompanionProjection {
         if definition == .mainProviderEpisode {
             return .providerEpisode(totalMinutes: source?.totalSleepMinutes, source: .appleHealth, freshness: freshness)
         }
-        let start = night.administrations.first { $0.slot == 2 }?.occurredAt
+        let start = night.administrations.first { $0.slot == 2 }?.exactOccurredAt
         let reported = outcome(for: night)?.answers.finalWakeAt
         let end = reported ?? source?.finalWake
         let coverage = start.flatMap { lower in end.flatMap { SleepIntervalCoverage.calculate(start: lower, end: $0, intervals: source?.intervals ?? []) } }
@@ -40,7 +40,7 @@ public extension DashboardCompanionProjection {
     func contextStratum(for night: Night, timeline supplied: DashboardContextTimeline? = nil) -> DashboardContextStratum {
         guard night.identityResolved, let timeline = supplied ?? (try? contextTimeline()) else { return .unknown(observationID: night.id) }
         let source = episode(for: night)
-        let points = night.administrations.compactMap(\.occurredAt) + (source?.intervals.flatMap { [$0.start, $0.end] } ?? [])
+        let points = night.administrations.compactMap(\.exactOccurredAt) + (source?.intervals.flatMap { [$0.start, $0.end] } ?? [])
         guard let start = points.min(), let end = points.max(), start < end else { return .unknown(observationID: night.id) }
         return timeline.stratum(observationID: night.id, start: start, end: end, content: content(for: night))
     }
@@ -58,7 +58,7 @@ public extension DashboardCompanionProjection {
     func replay(for night: Night, timeZone: TimeZone, filterDescription: String) -> DashboardReplaySnapshot {
         let session = night.sessionID ?? night.id
         var markers = night.administrations.compactMap { value -> DashboardReplayMarker? in
-            guard let at = value.occurredAt else { return nil }
+            guard let at = value.exactOccurredAt else { return nil }
             return .init(id: value.id, sessionID: session, kind: value.slot == 1 ? .dose1 : value.slot == 2 ? .dose2 : .extraDose,
                          occurredAt: at, source: "Recorded administration", sourceRecordID: value.id)
         }

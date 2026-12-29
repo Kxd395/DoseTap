@@ -15,7 +15,8 @@ struct CompanionSleepPatterns: View {
         let context = try? report.contextTimeline()
         return nights.map { night in
             SleepRow(night: night, metric: report.sleepMetric(for: night, definition: definition),
-                     context: report.contextStratum(for: night, timeline: context))
+                     context: report.contextStratum(for: night, timeline: context),
+                     doseTiming: night.doseTimingPresentation())
         }
     }
     var body: some View {
@@ -40,27 +41,36 @@ struct CompanionSleepPatterns: View {
                               y: .value("Observed sleep, minutes", row.metric.metric.value!))
                         .foregroundStyle(.teal)
                         .symbol(by: .value("Reported count", row.symbol))
+                        .accessibilityLabel("\(row.doseTiming.chartIntervalLabel ?? row.night.treatmentDate); sleep \(number(row.metric.metric.value)) minutes")
                 }.chartSymbolScale(["Two": BasicChartSymbolShape.circle, "One": .square, "Zero": .triangle, "Unresolved": .diamond]).chartLegend(.hidden).frame(height: chartHeight)
-            .chartYAxis { AxisMarks(values: .automatic(desiredCount: typeSize.isAccessibilitySize ? 3 : 5)) }.chartYAxisLabel("Sleep (minutes)").chartXAxisLabel("Paired elapsed interval (minutes)").chartYScale(domain: 0...max(60, (rows.compactMap { $0.metric.metric.value }.max() ?? 60) * 1.1))
-                Text("Unpaired observations — categorical companion, same sleep scale").font(.headline)
+            .chartYAxis { AxisMarks(values: .automatic(desiredCount: typeSize.isAccessibilitySize ? 3 : 5)) }.chartYAxisLabel("Sleep (minutes)").chartXAxisLabel("Exact paired elapsed interval (minutes)").chartYScale(domain: 0...max(60, (rows.compactMap { $0.metric.metric.value }.max() ?? 60) * 1.1))
+                Text("Unpaired observations — categorical companion, same sleep scale (includes approximate and unknown dose times)").font(.headline)
                 categoryChart(rows.filter { $0.night.pattern.interval.value == nil })
             }
-            Text("Circle: two reported · Square: one reported · Triangle: confirmed zero · Diamond: unresolved. Missing values are never plotted at zero. Counts are descriptive, not medication instructions.").font(.caption)
+            Text("Circle: two reported · Square: one reported · Triangle: confirmed zero · Diamond: unresolved. Missing values are never plotted at zero. Approximate and unknown dose times stay outside numeric spacing. Counts are descriptive, not medication instructions.").font(.caption)
             comparisonRows
             Text("Exact observations").font(.headline)
             ForEach(rows) { row in
                 Button { inspection.selectedObservationID = row.id } label: {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("\(row.night.treatmentDate) · \(row.night.pattern.pattern.label)").bold()
+                        Text(row.doseTiming.summary)
+                            .font(.caption)
+                            .foregroundStyle(row.night.hasApproximateDoseTime || row.night.hasUnknownDoseTime ? .orange : .secondary)
                         Text("\(number(row.metric.metric.value)) minutes · \(row.metric.metric.state.rawValue) · \(row.metric.metric.reason)")
                         Text("Boundary: \(row.metric.boundaryBasis.rawValue) · Covered \(number(row.metric.coveredMinutes)) / \(number(row.metric.intervalMinutes)) min · Unmeasured \(number(row.metric.unmeasuredMinutes)) min")
                         Text("\(row.context.label) · \(row.id)").font(.caption)
+                        if !row.night.sourceRecordIDs.isEmpty {
+                            Text("Source IDs: \(row.night.sourceRecordIDs.joined(separator: ", "))").font(.caption.monospaced()).foregroundStyle(.secondary)
+                        }
                         if let episode = report.episode(for: row.night) {
                             Text("\(episode.source) · Query through \(episode.queryEnd.formatted()) · \(episode.derivationVersion ?? "Definition unavailable")").font(.caption)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
                         .background(inspection.selectedObservationID == row.id ? Color.teal.opacity(0.15) : Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
-                }.buttonStyle(.plain).accessibilityIdentifier("companion-observation-\(row.id)")
+                }.buttonStyle(.plain)
+                    .accessibilityLabel("\(row.night.treatmentDate), \(row.night.pattern.pattern.label). \(row.doseTiming.accessibilityLabel) Sleep \(number(row.metric.metric.value)) minutes, \(row.metric.metric.state.rawValue).")
+                    .accessibilityIdentifier("companion-observation-\(row.id)")
             }
             if rows.isEmpty { Text("No observations match the current range and filters. Missing records do not establish no sleep or no dose.") }
         }
@@ -70,6 +80,7 @@ struct CompanionSleepPatterns: View {
             PointMark(x: .value("Treatment date", row.night.treatmentDate), y: .value("Sleep minutes", row.metric.metric.value!))
                 .symbol(by: .value("Reported count", row.symbol))
                 .foregroundStyle(.teal)
+                .accessibilityLabel("\(row.night.treatmentDate), \(row.night.pattern.pattern.label): sleep \(number(row.metric.metric.value)) minutes. \(row.doseTiming.accessibilityLabel)")
         }.chartSymbolScale(["Two": BasicChartSymbolShape.circle, "One": .square, "Zero": .triangle, "Unresolved": .diamond]).chartLegend(.hidden).frame(height: chartHeight)
             .chartYAxis { AxisMarks(values: .automatic(desiredCount: typeSize.isAccessibilitySize ? 3 : 5)) }.chartYAxisLabel("Sleep (minutes)").chartXAxisLabel("Treatment date; exact records below")
     }
@@ -78,6 +89,7 @@ struct CompanionSleepPatterns: View {
             PointMark(x: .value("Dose pattern", row.night.pattern.pattern.label), y: .value("Sleep minutes", row.metric.metric.value!))
                 .symbol(by: .value("Reported count", row.symbol))
                 .foregroundStyle(.teal)
+                .accessibilityLabel("\(row.night.treatmentDate), \(row.night.pattern.pattern.label): sleep \(number(row.metric.metric.value)) minutes. \(row.doseTiming.accessibilityLabel)")
         }.chartSymbolScale(["Two": BasicChartSymbolShape.circle, "One": .square, "Zero": .triangle, "Unresolved": .diamond]).chartLegend(.hidden).frame(height: chartHeight)
             .chartYAxis { AxisMarks(values: .automatic(desiredCount: typeSize.isAccessibilitySize ? 3 : 5)) }.chartYScale(domain: 0...max(60, (rows.compactMap { $0.metric.metric.value }.max() ?? 60) * 1.1))
             .chartYAxisLabel("Sleep (minutes)")
@@ -99,6 +111,7 @@ struct CompanionSleepPatterns: View {
         let night: DashboardCompanionProjection.Night
         let metric: DashboardSleepMetricProjection
         let context: DashboardContextStratum
+        let doseTiming: DashboardCompanionDoseTimingPresentation
         var id: String { night.id }
         var symbol: String {
             switch night.pattern.pattern {

@@ -91,7 +91,7 @@ struct CompanionPhysicianView: View {
                 ForEach(recent) { observation($0, value) }
             }
             DisclosureGroup("All selected source detail and review appendix") {
-                Text("Unknown occurrence times remain unplaced and may fall outside the report period. Serious and ambiguous reports remain visible.").font(.caption)
+                Text("Unknown and approximate occurrence times remain excluded from exact timing and unplaced; they may fall outside the report period. Serious and ambiguous reports remain visible.").font(.caption)
                 ForEach(value.observations) { observation($0, value) }
             }
             Text("Captured \(date(value.generatedAt, value)) • \(value.id.uuidString)").font(.caption).textSelection(.enabled)
@@ -117,7 +117,7 @@ struct CompanionPhysicianView: View {
         } label: {
             VStack(alignment: .leading) {
                 Text(metricTitle(value.metricID))
-                Text("\(value.observedAt.map { date($0, report) } ?? "Unknown occurrence time") • \(value.state.label)").font(.caption)
+                Text("\(value.observedAt.map { date($0, report) } ?? "Unplaced (unknown or approximate time)") • \(value.state.label)").font(.caption)
                 if let amount = value.value { Text("\(amount.formatted()) \(value.unit)") }
                 if value.requiresReview { Label("Retained for review", systemImage: "exclamationmark.triangle") }
             }

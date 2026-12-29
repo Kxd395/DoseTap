@@ -10,9 +10,12 @@ struct DoseTimingOverview: View {
     private var stats: DashboardReportStatistics { DashboardReportStatistics(days: nights) }
     private var selectedNight: DashboardReportDoseDay? {
         guard let selectedDate else { return nil }
-        return nights.filter { $0.intervalMinutes != nil }.min {
+        return nights.filter { $0.chartPointAccessibilityLabel != nil }.min {
             abs(plotDate($0.treatmentDate).timeIntervalSince(selectedDate)) < abs(plotDate($1.treatmentDate).timeIntervalSince(selectedDate))
         }
+    }
+    private var excludedNonExactCount: Int {
+        stats.count(.approximateTime) + stats.count(.timeUnknown)
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
@@ -30,20 +33,20 @@ struct DoseTimingOverview: View {
                 metric("Median recorded spacing", stats.median.map(intervalText) ?? "Not available", detail: "n = \(stats.values.count) usable pairs", icon: "arrow.left.and.right")
                 metric("Average recorded spacing", stats.mean.map(intervalText) ?? "Not available", detail: "Same \(stats.values.count) usable pairs", icon: "sum")
                 metric("Dates with dose records", "\(nights.count)", detail: "Recorded dates, not expected doses", icon: "calendar")
-                metric("Usable dose pairs", "\(stats.values.count)", detail: "Positive, unambiguous timestamps", icon: "checkmark.circle")
+                metric("Usable dose pairs", "\(stats.values.count)", detail: "Positive, exact, unambiguous timestamps", icon: "checkmark.circle")
             }
             GroupBox {
                 VStack(alignment: .leading, spacing: 16) {
                     Label("Interval by treatment night", systemImage: "chart.xyaxis.line").font(.title3.bold())
-                    Text("Touch the chart to select the nearest recorded pair, or use Night review.").font(.subheadline).foregroundStyle(.secondary)
-                    if stats.values.isEmpty { ContentUnavailableView("No usable pairs", systemImage: "clock.badge.questionmark", description: Text("Missing or conflicting times are not plotted as zero.")) }
+                    Text("Exact dose pairs only. Touch the chart to select the nearest exact pair, or use Night review.").font(.subheadline).foregroundStyle(.secondary)
+                    if stats.values.isEmpty { ContentUnavailableView("No exact usable pairs", systemImage: "clock.badge.questionmark", description: Text("Missing, approximate, unknown or conflicting times are excluded and never plotted as zero.")) }
                     else {
                         Chart {
                             ForEach(nights) { night in
-                                if let minutes = night.intervalMinutes {
+                                if let minutes = night.intervalMinutes, let label = night.chartPointAccessibilityLabel {
                                     PointMark(x: .value("Treatment night", plotDate(night.treatmentDate)), y: .value("Minutes", minutes))
                                         .foregroundStyle(.cyan).symbolSize(36)
-                                        .accessibilityLabel("\(night.treatmentDate): \(intervalText(minutes))")
+                                        .accessibilityLabel(label)
                                 }
                             }
                             if let median = stats.median {
@@ -56,7 +59,11 @@ struct DoseTimingOverview: View {
                         }.chartXSelection(value: $selectedDate)
                             .chartXAxis { AxisMarks(values: .automatic(desiredCount: 6)) { _ in AxisGridLine(); AxisValueLabel(format: .dateTime.month(.abbreviated).day()) } }
                             .chartYAxisLabel("Elapsed minutes").frame(height: 310)
-                        Text("Dashed line: median. Gaps stay gaps; dots are recorded pairs, not sleep measurements.").font(.caption).foregroundStyle(.secondary)
+                        Text("Dashed line: median. Gaps stay gaps; dots are exact recorded pairs, not sleep measurements.").font(.caption).foregroundStyle(.secondary)
+                        if excludedNonExactCount > 0 {
+                            Label("\(excludedNonExactCount) night(s) with approximate or unknown dose time are excluded from exact spacing; inspect them in Night review.", systemImage: "clock.badge.exclamationmark")
+                                .font(.caption).foregroundStyle(.orange)
+                        }
                         if let night = selectedNight {
                             Button { onSelect(night) } label: {
                                 Label("Review \(night.treatmentDate) · \(night.intervalMinutes.map(intervalText) ?? "Unknown")", systemImage: "arrow.up.right.square")
@@ -83,11 +90,12 @@ struct DoseTimingOverview: View {
                     VStack(alignment: .leading, spacing: 14) {
                         Label("Record completeness", systemImage: "list.clipboard").font(.headline)
                         ForEach(DashboardDoseDayState.allCases, id: \.rawValue) { state in
-                            HStack { Label(state.rawValue, systemImage: state == .paired ? "checkmark.circle" : "info.circle"); Spacer(); Text("\(stats.count(state))").bold().monospacedDigit() }
+                            HStack { Label(state.rawValue, systemImage: stateIcon(state)); Spacer(); Text("\(stats.count(state))").bold().monospacedDigit() }
                                 .foregroundStyle(state == .conflict ? .orange : .primary)
+                                .accessibilityElement(children: .combine)
                         }
                         Divider()
-                        Text("Counts describe \(nights.count) dates containing dose events. A missing pair is not a confirmed skipped dose. Dates with no dose events are outside this denominator.")
+                        Text("Counts describe \(nights.count) dates containing dose events. Approximate and unknown dose times remain recorded for review but are excluded from exact spacing statistics. A missing pair is not a confirmed skipped dose. Dates with no dose events are outside this denominator.")
                             .font(.caption).foregroundStyle(.secondary)
                         Text("Shortest / longest: \(stats.minimum.map(intervalText) ?? "—") / \(stats.maximum.map(intervalText) ?? "—")").font(.subheadline)
                     }.padding(8)
@@ -116,6 +124,15 @@ struct DoseTimingOverview: View {
             .background(Color.cyan.opacity(0.08), in: RoundedRectangle(cornerRadius: 18))
             .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.cyan.opacity(0.2)))
     }
+    private func stateIcon(_ state: DashboardDoseDayState) -> String {
+        switch state {
+        case .paired: return "checkmark.circle"
+        case .approximateTime: return "clock.badge.exclamationmark"
+        case .timeUnknown: return "clock.badge.questionmark"
+        case .conflict: return "exclamationmark.triangle"
+        case .missing, .skipped: return "info.circle"
+        }
+    }
     private func plotDate(_ key: String) -> Date {
         let format = DateFormatter(); format.calendar = Calendar(identifier: .gregorian)
         format.locale = Locale(identifier: "en_US_POSIX"); format.timeZone = .current; format.dateFormat = "yyyy-MM-dd"
@@ -124,25 +141,56 @@ struct DoseTimingOverview: View {
 }
 
 func intervalText(_ minutes: Double) -> String {
-    let value = Int(minutes.rounded()); return "\(value / 60)h \(value % 60)m"
+    DashboardReportDoseDay.formatIntervalMinutes(minutes)
 }
 
 struct DoseNightDetail: View {
     let night: DashboardReportDoseDay
     @Environment(\.dismiss) private var dismiss
+    private var slots: [DashboardDoseSlotPresentation] {
+        [night.doseTimePresentation(slot: 1), night.doseTimePresentation(slot: 2)]
+    }
     var body: some View {
         NavigationStack {
             List {
                 Section("Treatment night") { Text(night.treatmentDate).font(.title2.bold()); Text(night.status) }
                 Section("Reported administration times") {
-                    LabeledContent("Dose 1", value: night.dose1TimeUnknown ? "Taken, time unknown" : night.dose1At?.formatted(date: .abbreviated, time: .shortened) ?? "Not available unambiguously")
-                    LabeledContent("Dose 2", value: night.dose2TimeUnknown ? "Taken, time unknown" : night.dose2At?.formatted(date: .abbreviated, time: .shortened) ?? "Not available unambiguously")
+                    ForEach(slots, id: \.slot) { item in
+                        VStack(alignment: .leading, spacing: 4) {
+                            LabeledContent("Dose \(item.slot)") {
+                                Text(item.displayValue)
+                                    .foregroundStyle(item.isApproximate || item.isUnknown ? .orange : .primary)
+                            }
+                            if item.isApproximate {
+                                Label("Approximate time · excluded from exact spacing", systemImage: "clock.badge.exclamationmark")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            } else if item.isUnknown {
+                                Label("Time unknown · excluded from exact spacing", systemImage: "clock.badge.questionmark")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(item.accessibilityLabel)
+                        .accessibilityIdentifier("night-detail-dose-\(item.slot)")
+                    }
                     Text("Times shown in \(TimeZone.current.identifier). Dates are shown explicitly across midnight.").font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Recorded spacing") {
-                    Text(night.intervalMinutes.map(intervalText) ?? "Excluded from spacing statistics").font(.title2.bold())
-                    Text("The difference uses reported dose occurrence times, never report capture time. Conflicting identities or duplicate doses are not silently selected. Review or correct source records on the iPhone.")
+                    Text(night.detailSpacingHeadline).font(.title2.bold())
+                    Text("Only exact dose occurrence times contribute to spacing statistics, never approximate estimates, unknown times or report capture time. Conflicting identities or duplicate doses are not silently selected. Review or correct source records on the iPhone.")
                     Text("Historical regimen and reminder settings are not classified here. A reported interval does not establish whether medication was taken within a prescribed window.").foregroundStyle(.secondary)
+                }
+                Section("Source evidence") {
+                    LabeledContent("Session ID", value: night.doseSessionID ?? "Not available")
+                    LabeledContent("Dose 1 precision", value: night.dose1Precision?.rawValue ?? "Not available")
+                    LabeledContent("Dose 2 precision", value: night.dose2Precision?.rawValue ?? "Not available")
+                    if !night.sourceRecordIDs.isEmpty {
+                        DisclosureGroup("Source record identifiers") {
+                            ForEach(night.sourceRecordIDs, id: \.self) { id in
+                                Text(id).font(.caption.monospaced()).textSelection(.enabled)
+                            }
+                        }
+                    }
                 }
             }.navigationTitle("Night detail").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }.preferredColorScheme(.dark)

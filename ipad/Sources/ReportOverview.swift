@@ -19,7 +19,7 @@ struct ReportOverview: View {
             }
             LazyVGrid(columns: typeSize.isAccessibilitySize ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum: 290))], spacing: 18) {
                 card("Dose timing", icon: "clock", value: stats.median.map(intervalText) ?? "Not available",
-                     detail: "Median recorded spacing · \(stats.values.count) usable pairs in this range", color: .cyan)
+                     detail: "Median recorded spacing · \(stats.values.count) exact usable pairs in this range", color: .cyan)
                 card("Medications", icon: "pills", value: "\(report.medications.count) records",
                      detail: "All available calendar dates · \(report.unknownMedicationTimeCount) taken times unknown", color: .teal)
                 card("Sleep & check-ins", icon: "moon.stars", value: "Recorded answers",
@@ -46,7 +46,7 @@ struct ReportOverview: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Label("Latest recorded dose night", systemImage: "calendar.badge.clock").font(.headline)
                         Text(latest.treatmentDate).font(.title2.bold())
-                        Text("\(latest.status) · \(latest.intervalMinutes.map(intervalText) ?? "Spacing unavailable")")
+                        Text("\(latest.status) · \(latest.intervalMinutes.map(intervalText) ?? (latest.state == .approximateTime || latest.state == .timeUnknown ? "Excluded from exact spacing" : "Spacing unavailable"))")
                         Button("Open night review") { open("Night review") }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(14)
                 }

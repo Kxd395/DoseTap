@@ -1,5 +1,11 @@
 import Foundation
 
+public struct DashboardCompanionDoseTimingPresentation: Equatable, Sendable {
+    public let summary: String
+    public let accessibilityLabel: String
+    public let chartIntervalLabel: String?
+}
+
 /// Typed reporting inputs retain stable source identities and frozen capture time.
 public struct DashboardCompanionProjection: Sendable {
     public struct Night: Identifiable, Sendable {
@@ -11,6 +17,75 @@ public struct DashboardCompanionProjection: Sendable {
         public let sourceRecordIDs: [String]
         public let reviewRevisionID: UUID?
         public let identityResolved: Bool
+
+        public var hasApproximateDoseTime: Bool {
+            administrations.contains { $0.precision == .approximate }
+        }
+        public var hasUnknownDoseTime: Bool {
+            administrations.contains { $0.precision == .unknown || $0.occurredAt == nil }
+        }
+
+        public func doseTimingPresentation(timeZone: TimeZone = .current, locale: Locale = .current) -> DashboardCompanionDoseTimingPresentation {
+            let formatter = DateFormatter()
+            formatter.dateStyle = .medium
+            formatter.timeStyle = .short
+            formatter.timeZone = timeZone
+            formatter.locale = locale
+            let ordered = administrations.sorted { $0.slot == $1.slot ? $0.id < $1.id : $0.slot < $1.slot }
+            var visualParts: [String] = []
+            var voiceParts: [String] = []
+            for admin in ordered {
+                let name = admin.slot <= 2 ? "Dose \(admin.slot)" : "Extra dose"
+                switch admin.precision {
+                case .unknown:
+                    visualParts.append("\(name): Taken, time unknown")
+                    voiceParts.append("\(name) taken, time unknown, excluded from exact spacing")
+                case .approximate:
+                    if let at = admin.occurredAt {
+                        let text = formatter.string(from: at)
+                        visualParts.append("\(name): Approximate · \(text)")
+                        voiceParts.append("\(name) approximate time \(text), excluded from exact spacing")
+                    } else {
+                        visualParts.append("\(name): Approximate time unavailable")
+                        voiceParts.append("\(name) approximate time unavailable, excluded from exact spacing")
+                    }
+                case .exact:
+                    if let at = admin.occurredAt {
+                        let text = formatter.string(from: at)
+                        visualParts.append("\(name): \(text)")
+                        voiceParts.append("\(name) exact time \(text)")
+                    } else {
+                        visualParts.append("\(name): Taken, time unknown")
+                        voiceParts.append("\(name) taken, time unknown, excluded from exact spacing")
+                    }
+                }
+            }
+            let intervalVisual: String
+            let intervalVoice: String
+            let chartLabel: String?
+            if pattern.interval.state == .available, let minutes = pattern.interval.value {
+                let formatted = DashboardReportDoseDay.formatIntervalMinutes(minutes)
+                intervalVisual = "Exact spacing \(formatted)"
+                intervalVoice = "Exact dose spacing \(formatted)"
+                chartLabel = "\(treatmentDate): exact dose spacing \(formatted)"
+            } else if pattern.interval.reason == "occurrence_time_approximate" {
+                intervalVisual = "Exact spacing unavailable (approximate time)"
+                intervalVoice = "Exact spacing unavailable because a dose time is approximate"
+                chartLabel = nil
+            } else if pattern.interval.reason == "occurrence_time_missing" {
+                intervalVisual = "Exact spacing unavailable (time unknown)"
+                intervalVoice = "Exact spacing unavailable because a dose time is unknown"
+                chartLabel = nil
+            } else {
+                let readable = pattern.interval.reason.replacingOccurrences(of: "_", with: " ")
+                intervalVisual = "Spacing: \(readable)"
+                intervalVoice = "Exact spacing not available: \(readable)"
+                chartLabel = nil
+            }
+            let summary = (visualParts + [intervalVisual]).joined(separator: " · ")
+            let accessibility = (voiceParts + [intervalVoice]).joined(separator: ". ") + "."
+            return .init(summary: summary, accessibilityLabel: accessibility, chartIntervalLabel: chartLabel)
+        }
     }
     let sourceSnapshot: CloudDashboardSnapshot
     public let sourceID: String
@@ -70,10 +145,11 @@ public struct DashboardCompanionProjection: Sendable {
             for row in evidence {
                 let kind = CompanionDoseKind(canonicalizing: try row.required("event_type"))
                 let id = try row.required("id")
-                let unknown = kind?.countsAsTakenDose == true
-                    && MedicationOccurrencePrecision.reportedDose(metadata: row.text("metadata")) == .unknown
+                let precision: MedicationOccurrencePrecision = kind?.countsAsTakenDose == true
+                    ? (MedicationOccurrencePrecision.reportedDose(metadata: row.text("metadata")) ?? .exact)
+                    : .exact
                 let at: Date?
-                if unknown {
+                if precision == .unknown {
                     at = nil
                 } else if let timestamp = Self.timestamp(row.text("timestamp")), timestamp <= snapshot.capturedAt {
                     at = timestamp
@@ -84,9 +160,9 @@ public struct DashboardCompanionProjection: Sendable {
                 switch kind {
                 case .dose1, .dose2:
                     administrations.append(.init(id: id, sessionID: sessionID ?? key,
-                        slot: kind == .dose1 ? 1 : 2, occurredAt: at))
+                        slot: kind == .dose1 ? 1 : 2, occurredAt: at, precision: precision))
                 case .dose2Skipped: skipped = true
-                case .extraDose: administrations.append(.init(id: id, sessionID: sessionID ?? key, slot: 3, occurredAt: at))
+                case .extraDose: administrations.append(.init(id: id, sessionID: sessionID ?? key, slot: 3, occurredAt: at, precision: precision))
                 case .snooze, .historyCorrection: break
                 case nil: invalid = true
                 }
