@@ -478,7 +478,9 @@ final class DoseTapUITests: XCTestCase {
         exact.tap()
         let grams = app.textFields["bottle-partial-exact-grams"]
         // Wait for the selection to take effect before scrolling the newly inserted field.
-        let applied = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Exact g"), object: partial)
+        // SwiftUI exposes Picker selections in the label on newer systems and the value on others.
+        let selected = NSPredicate(format: "value == %@ OR label ENDSWITH %@", "Exact g", "Exact g")
+        let applied = XCTNSPredicateExpectation(predicate: selected, object: partial)
         XCTAssertEqual(XCTWaiter.wait(for: [applied], timeout: 5), .completed)
         reveal(grams)
         XCTAssertTrue(grams.exists && grams.isHittable)

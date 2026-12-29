@@ -401,6 +401,44 @@ final class SessionRepositoryTests: XCTestCase {
         XCTAssertEqual(SessionRepository(storage: store, clock: { now }).currentContext.phase, .finalizing)
     }
 
+    func testFinalWakeBeforeUnknownDoseOneAnchorPublishesAndSurvivesReload() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-01T23:00:00Z"))
+        let wake = now.addingTimeInterval(-7200)
+        let store = EventStorage.inMemory()
+        let repo = SessionRepository(storage: store, clock: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+        XCTAssertTrue(repo.setDose1Time(wake.addingTimeInterval(-1800)).isCommitted)
+        let review = try repo.historySnapshot(sessionDate: XCTUnwrap(repo.activeSessionDate))
+        let plan = NightDoseEditPlan(dose1: .takenUnknownTime(amountMg: nil), dose2: .unrecorded, reason: "Unknown time")
+        XCTAssertTrue(repo.saveNightDoseEditPlan(plan, review: review, surface: "history", source: "test").isCommitted)
+        XCTAssertGreaterThan(try XCTUnwrap(repo.dose1Time), wake)
+        XCTAssertNil(repo.dose1TimeForReminders)
+        XCTAssertTrue(repo.setWakeFinalTime(wake))
+        XCTAssertEqual(repo.wakeFinalTime, wake)
+        XCTAssertEqual(repo.finalWakeForDose1, wake)
+        XCTAssertEqual(store.loadCurrentSessionState().terminalState, "finalizing_wake")
+        XCTAssertEqual(repo.currentContext.phase, .finalizing)
+        repo.reload()
+        XCTAssertEqual(repo.finalWakeForDose1, wake)
+        XCTAssertEqual(repo.currentContext.phase, .finalizing)
+        XCTAssertNil(repo.dose1TimeForReminders)
+        XCTAssertEqual(store.fetchSleepEvents(forSession: review.sessionDate).filter { $0.eventType == "wake_final" }.count, 1)
+    }
+
+    func testEarlierWakeDoesNotFinalizeAKnownLaterFirstDose() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-01T23:00:00Z"))
+        let store = EventStorage.inMemory()
+        let repo = SessionRepository(storage: store, clock: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+        let first = now.addingTimeInterval(-3600)
+        XCTAssertTrue(repo.setDose1Time(first).isCommitted)
+        XCTAssertTrue(repo.setWakeFinalTime(now.addingTimeInterval(-7200)))
+        XCTAssertNil(repo.wakeFinalTime)
+        XCTAssertNotEqual(store.loadCurrentSessionState().terminalState, "finalizing_wake")
+        repo.reload()
+        XCTAssertNil(repo.finalWakeForDose1)
+        XCTAssertEqual(repo.dose1TimeForReminders, first)
+        XCTAssertNotEqual(repo.currentContext.phase, .finalizing)
+    }
+
     func test_alternateWakeLogCommitsFinalizingStateAndRollsBackOnFailure() {
         let store = EventStorage.inMemory()
         let now = ISO8601DateFormatter().date(from: "2026-09-11T23:00:00Z")!
