@@ -6,6 +6,21 @@ import os
 enum DiaryRecoveryNotice {
     static let key = "missingDiaryAfterDeviceSetup"
 
+    static func migrateSetupIfNeeded(defaults: UserDefaults) {
+        let setupKey = SetupWizardService.setupCompletedKey
+        guard defaults.object(forKey: setupKey) == nil else { return }
+
+        let hasLegacySetupData =
+            defaults.data(forKey: "DoseTapUserConfig") != nil ||
+            defaults.object(forKey: "target_interval_minutes") != nil ||
+            defaults.object(forKey: "notifications_enabled") != nil ||
+            defaults.object(forKey: "user_medications_json") != nil
+
+        if hasLegacySetupData {
+            defaults.set(true, forKey: setupKey)
+        }
+    }
+
     static func recordOpening(defaults: UserDefaults, completedSetup: Bool, existed: Bool, opened: Bool) {
         if completedSetup && !existed && opened {
             defaults.set(true, forKey: key)
@@ -43,11 +58,15 @@ struct DiaryPreferences {
         "preSleepLog.usualSleepingSetup.v1", "preSleepLog.usualRoomSetup.v1",
         "DoseTapUserConfig", "weeklyPlanner_currentPlan", "default_adderall_formulation",
         "default_adderall_dose", "alarmService_schedule_v1", "alarmService_targetWakeTime",
-        "sleepPlan.schedule.v1", "sleepPlan.settings.v1", "sleepPlan.tonightOverrides.v1"
+        "sleepPlan.schedule.v1", "sleepPlan.settings.v1", "sleepPlan.tonightOverrides.v1",
+        "alarmService_no_alarm_session_v1", "alarmService_adoptedDose1Event", "dismissedIncompleteSessions"
     ]
 
     private func legacy(_ key: String) -> Data? {
         if let data = defaults.data(forKey: key) { return data }
+        if key == "dismissedIncompleteSessions", let dates = defaults.stringArray(forKey: key) {
+            return try? JSONEncoder().encode(dates)
+        }
         if key == "alarmService_targetWakeTime", let value = defaults.object(forKey: key) as? TimeInterval {
             return Data(String(value).utf8)
         }
@@ -63,19 +82,67 @@ struct DiaryPreferences {
     }
 
     func data(forKey key: String) -> Data? {
+        do { return try readData(forKey: key) }
+        catch {
+            Self.log.error("Failed to read a protected local preference")
+            return nil
+        }
+    }
+
+    /// A failed read is distinct from a missing value. Never replace an
+    /// unreadable copy with an older value from a restored defaults domain.
+    func readData(forKey key: String) throws -> Data? {
         guard Self.keys.contains(key) else { return nil }
         guard let directory else { return legacy(key) }
-        return Self.fileLock.withLock {
+        return try Self.fileLock.withLock {
             let file = directory.appendingPathComponent(key)
             if FileManager.default.fileExists(atPath: file.path) {
-                do { return try Data(contentsOf: file) }
-                catch { Self.log.error("Failed to read a local preference") }
-                return nil
+                let data = try Data(contentsOf: file)
+                // A crash after the atomic write but before scrubbing defaults
+                // can leave the same information in both locations.
+                if defaults.object(forKey: key) != nil {
+                    do {
+                        try Self.exclude(directory)
+                        try Self.exclude(file)
+                        defaults.removeObject(forKey: key)
+                    } catch {
+                        Self.log.error("Failed to verify backup exclusion for a migrated preference")
+                    }
+                }
+                return data
             }
             guard let data = legacy(key) else { return nil }
             // Keep the previous value until a protected copy has been verified.
             _ = write(data, to: file)
             return data
+        }
+    }
+
+    func string(forKey key: String) -> String? {
+        data(forKey: key).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    @discardableResult
+    func set(_ value: String, forKey key: String) -> Bool {
+        guard Self.keys.contains(key) else { return false }
+        guard directory != nil else {
+            defaults.set(value, forKey: key)
+            return defaults.string(forKey: key) == value
+        }
+        return set(Data(value.utf8), forKey: key)
+    }
+
+    var dismissedSessions: [String] {
+        guard let data = data(forKey: "dismissedIncompleteSessions") else { return [] }
+        return (try? JSONDecoder().decode([String].self, from: data)) ?? []
+    }
+
+    func saveDismissedSessions(_ dates: [String]) {
+        let key = "dismissedIncompleteSessions"
+        if directory == nil {
+            defaults.set(dates, forKey: key)
+        } else if let bytes = try? JSONEncoder().encode(dates) {
+            _ = set(bytes, forKey: key)
         }
     }
 

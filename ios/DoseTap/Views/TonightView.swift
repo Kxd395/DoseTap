@@ -869,23 +869,21 @@ struct LegacyTonightView: View {
 
     // MARK: - Persistent Banner Dismissal
 
-    private static let dismissedSessionsKey = "dismissedIncompleteSessions"
-
     /// Persist that a user dismissed the incomplete-session banner for this date.
     static func dismissIncompleteSession(_ sessionDate: String) {
-        var dismissed = UserDefaults.standard.stringArray(forKey: dismissedSessionsKey) ?? []
+        let preferences = DiaryPreferences.store()
+        var dismissed = preferences.dismissedSessions
         if !dismissed.contains(sessionDate) {
             dismissed.append(sessionDate)
             // Keep only the 30 most recent dismissals to avoid unbounded growth
             if dismissed.count > 30 { dismissed = Array(dismissed.suffix(30)) }
-            UserDefaults.standard.set(dismissed, forKey: dismissedSessionsKey)
+            preferences.saveDismissedSessions(dismissed)
         }
     }
 
     /// Check if a session date has been permanently dismissed.
     static func isDismissed(_ sessionDate: String) -> Bool {
-        let dismissed = UserDefaults.standard.stringArray(forKey: dismissedSessionsKey) ?? []
-        return dismissed.contains(sessionDate)
+        DiaryPreferences.store().dismissedSessions.contains(sessionDate)
     }
 }
 

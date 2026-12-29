@@ -7,6 +7,87 @@ import DoseCore
 final class PrivacyAndReleaseHygieneTests: XCTestCase {
     private let fixedNow = Date(timeIntervalSince1970: 1_798_500_000)
 
+    func testSetupAppliesDeclinedNotificationChoiceBeforePublishingCompletion() throws {
+        let domain = "setup-test-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let wizard = SetupWizardService()
+        wizard.userConfig.notifications.notificationsAuthorized = false
+        wizard.userConfig.notifications.acknowledgedNotificationRisk = true
+        var notifications = true
+        wizard.finishSetup(defaults: defaults) {
+            XCTAssertFalse(wizard.userConfig.setupCompleted)
+            XCTAssertFalse(defaults.bool(forKey: SetupWizardService.setupCompletedKey))
+            notifications = wizard.userConfig.notifications.notificationsAuthorized
+        }
+        XCTAssertFalse(notifications)
+        XCTAssertTrue(defaults.bool(forKey: SetupWizardService.setupCompletedKey))
+        XCTAssertTrue(wizard.userConfig.setupCompleted)
+        wizard.finishSetup(defaults: defaults) { XCTFail("Repeated completion reapplied settings") }
+    }
+
+    func testSetupUsesWallClockMinutesAtOvernightDurationBoundaries() throws {
+        let calendar = Calendar(identifier: .gregorian)
+        let wizard = SetupWizardService()
+        wizard.userConfig.sleepSchedule.usualBedtime = try XCTUnwrap(
+            calendar.date(from: DateComponents(year: 2026, month: 11, day: 6, hour: 23, minute: 55)))
+        for (hour, minute, valid, warning) in [(3, 54, false, false), (3, 55, true, false),
+                                                (11, 55, true, false), (11, 56, true, true)] {
+            wizard.userConfig.sleepSchedule.usualWakeTime = try XCTUnwrap(
+                calendar.date(from: DateComponents(year: 2026, month: 11, day: 7, hour: hour, minute: minute)))
+            XCTAssertEqual(wizard.canProceed, valid)
+            XCTAssertEqual(!wizard.validationWarnings.isEmpty, warning)
+        }
+    }
+
+    func testSetupMigrationPreservesExplicitIncompleteState() throws {
+        let domain = "recovery-notice-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        DiaryRecoveryNotice.migrateSetupIfNeeded(defaults: defaults)
+        XCTAssertNil(defaults.object(forKey: SetupWizardService.setupCompletedKey))
+        defaults.set(false, forKey: "notifications_enabled")
+        defaults.set(false, forKey: SetupWizardService.setupCompletedKey)
+        DiaryRecoveryNotice.migrateSetupIfNeeded(defaults: defaults)
+        XCTAssertFalse(defaults.bool(forKey: SetupWizardService.setupCompletedKey))
+        defaults.removeObject(forKey: SetupWizardService.setupCompletedKey)
+        DiaryRecoveryNotice.migrateSetupIfNeeded(defaults: defaults)
+        XCTAssertTrue(defaults.bool(forKey: SetupWizardService.setupCompletedKey))
+    }
+
+    func testMigrationResumesAfterProtectedWriteAndLeavesUnreadableRecordsUntouched() throws {
+        let suite = "diary-interruption-test-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = URL.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let key = "alarmService_no_alarm_session_v1"
+        let store = DiaryPreferences(defaults: defaults, directory: directory)
+        defaults.set("previous", forKey: key)
+        defaults.set(["day1"], forKey: "dismissedIncompleteSessions")
+        XCTAssertEqual(store.string(forKey: key), "previous")
+        XCTAssertEqual(store.dismissedSessions, ["day1"])
+        XCTAssertNil(defaults.object(forKey: "dismissedIncompleteSessions"))
+        store.saveDismissedSessions(["day2"])
+        XCTAssertEqual(store.dismissedSessions, ["day2"])
+        XCTAssertTrue(store.set("active", forKey: key))
+        defaults.set("obsolete", forKey: key)
+        store.protectLegacyData()
+        XCTAssertEqual(store.string(forKey: key), "active")
+        XCTAssertNil(defaults.object(forKey: key))
+        XCTAssertEqual(try directory.appendingPathComponent(key)
+            .resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        let blocked = "alarmService_adoptedDose1Event"
+        try FileManager.default.createDirectory(at: directory.appendingPathComponent(blocked),
+                                                withIntermediateDirectories: false)
+        defaults.set("preserve", forKey: blocked)
+        XCTAssertThrowsError(try store.readData(forKey: blocked))
+        store.protectLegacyData()
+        XCTAssertEqual(defaults.string(forKey: blocked), "preserve")
+    }
+
     func testRestoredSettingsWithoutDiaryRequireAnExplicitRecoveryDecision() throws {
         let domain = "recovery-notice-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))

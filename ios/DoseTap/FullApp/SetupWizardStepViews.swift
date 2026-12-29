@@ -27,19 +27,9 @@ struct SleepScheduleStepView: View {
                 .background(Color(UIColor.secondarySystemGroupedBackground))
                 .cornerRadius(12)
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Toggle("My bedtime varies significantly", isOn: $config.varyBedtime)
-                        .font(.subheadline)
-
-                    if config.varyBedtime {
-                        Text("You can change your reminder times later.")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                }
-                .padding(16)
-                .background(Color(UIColor.secondarySystemGroupedBackground))
-                .cornerRadius(12)
+                Text("If your bedtime varies, you can set different reminder times for each day.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
 
                 NavigationLink {
                     SleepPlanDetailView()

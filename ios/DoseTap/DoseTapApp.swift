@@ -61,7 +61,7 @@ struct DoseTapApp: App {
         #if DEBUG
         appLifecycleLog.debug("App initialized (simplified)")
         #endif
-        Self.migrateSetupStateIfNeeded()
+        DiaryRecoveryNotice.migrateSetupIfNeeded(defaults: .standard)
         DiaryPreferences.store().protectLegacyData()
         _ = SettingsStagedExportStorage.cleanupStaleStagedExports(includeInterruptedShares: true)
         Task { _ = await DiagnosticLogger.shared.cleanupStaleExportedArchives() }
@@ -419,22 +419,6 @@ struct DoseTapApp: App {
     }
 
     // MARK: - Setup / Install Quality
-
-    private static func migrateSetupStateIfNeeded() {
-        let defaults = UserDefaults.standard
-        let setupKey = SetupWizardService.setupCompletedKey
-        guard defaults.object(forKey: setupKey) == nil else { return }
-
-        let hasLegacySetupData =
-            defaults.data(forKey: "DoseTapUserConfig") != nil ||
-            defaults.object(forKey: "target_interval_minutes") != nil ||
-            defaults.object(forKey: "notifications_enabled") != nil ||
-            defaults.object(forKey: "user_medications_json") != nil
-
-        if hasLegacySetupData {
-            defaults.set(true, forKey: setupKey)
-        }
-    }
 
     private func runPostSetupBootstrapTasksIfNeeded() async {
         guard isSetupComplete, !didRunPostSetupBootstrap else { return }
