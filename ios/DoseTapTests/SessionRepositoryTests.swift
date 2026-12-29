@@ -2115,3 +2115,98 @@ final class SessionRepositoryTests: XCTestCase {
         return nil
     }
 }
+
+@MainActor
+final class MorningMedicationReadTests: XCTestCase {
+    func testMetadataFaultOrPartialScanCannotTurnAnOrderingAnchorIntoAnExactClock() throws {
+        let first = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-10T22:00:00Z"))
+        var now = first
+        let store = EventStorage.inMemory()
+        let repo = SessionRepository(storage: store, notificationScheduler: FakeNotificationScheduler(),
+                                     clock: { now }, timeZoneProvider: { .gmt })
+        XCTAssertTrue(repo.setDose1Time(first).isCommitted)
+        let key = try XCTUnwrap(repo.activeSessionDate)
+        let id = try XCTUnwrap(repo.activeSessionId)
+        now = first.addingTimeInterval(5 * 3600)
+        let plan = NightDoseEditPlan(dose1: .taken(at: first, approximate: false, amountMg: 3750),
+                                     dose2: .takenUnknownTime(amountMg: 3250), reason: "Unknown time")
+        XCTAssertTrue(repo.saveNightDoseEditPlan(plan, review: try repo.historySnapshot(sessionDate: key),
+                                                 surface: "morning_check_in", source: "morning_reconciliation").isCommitted)
+        let original = try repo.historySnapshot(sessionDate: key)
+        XCTAssertNotNil(store.loadCurrentSessionState().dose2Time)
+        let vm = MorningCheckInViewModel(sessionId: id, sessionDate: key, loadRememberedSettings: false)
+        vm.notes = "Independent answer"
+        vm.nightType = .workNight
+        func assertUnavailable(_ model: MorningCheckInViewModel, line: UInt = #line) {
+            XCTAssertTrue(model.doseReviewUnavailable, line: line)
+            XCTAssertNil(model.loggedDose1Time, line: line)
+            XCTAssertNil(model.loggedDose2Time, line: line)
+            XCTAssertNil(model.reconcileDose1AmountMg, line: line)
+            XCTAssertNil(model.reconcileDose2AmountMg, line: line)
+            XCTAssertFalse(model.loggedDose2Skipped, line: line)
+            XCTAssertNil(model.doseOrderReview, line: line)
+            XCTAssertNil(model.recordedDoseIntervalText, line: line)
+            XCTAssertNil(model.dose2Timing, line: line)
+            XCTAssertFalse(model.showsDose2TakenReason, line: line)
+            XCTAssertFalse(model.showsDose2SkippedReason, line: line)
+            XCTAssertFalse(model.hasUntouchedMissingDose, line: line)
+            XCTAssertEqual(model.applyDoseReconciliation(using: repo)?.isCommitted, false, line: line)
+        }
+
+        let db = try XCTUnwrap(store.db)
+        XCTAssertEqual(sqlite3_set_authorizer(db, { _, action, table, column, _, _ in
+            action == SQLITE_READ && table.map { String(cString: $0) } == "dose_events"
+                && column.map { String(cString: $0) } == "metadata" ? SQLITE_DENY : SQLITE_OK
+        }, nil), SQLITE_OK)
+        vm.configureDoseReconciliationState(using: repo)
+        XCTAssertNotNil(store.loadCurrentSessionState().dose2Time, "The session clock alone is still readable")
+        assertUnavailable(vm)
+        sqlite3_set_authorizer(db, nil, nil)
+        vm.retryDoseReview(using: repo)
+        XCTAssertFalse(vm.doseReviewUnavailable)
+        XCTAssertTrue(vm.loggedDose2UnknownTime)
+        XCTAssertEqual(vm.reconcileDose1AmountMg, 3750)
+        XCTAssertEqual(vm.reconcileDose2AmountMg, 3250)
+        XCTAssertNil(vm.recordedDoseIntervalText)
+        XCTAssertNil(vm.dose2Timing)
+        XCTAssertEqual(vm.notes, "Independent answer")
+        XCTAssertEqual(vm.nightType, .workNight)
+
+        // Reading row one succeeds. Computing row two deliberately fails inside
+        // sqlite3_step, with no change to main.dose_events.
+        XCTAssertEqual(sqlite3_exec(db, """
+            CREATE TEMP VIEW dose_events AS
+            SELECT id, event_type, timestamp, session_date, session_id,
+                CASE WHEN event_type = 'dose2' THEN abs(-9223372036854775808) ELSE metadata END AS metadata
+            FROM main.dose_events
+            """, nil, nil, nil), SQLITE_OK)
+        var stmt: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(db, "SELECT metadata FROM dose_events", -1, &stmt, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_step(stmt), SQLITE_ROW)
+        XCTAssertEqual(sqlite3_step(stmt), SQLITE_ERROR)
+        sqlite3_finalize(stmt)
+        vm.configureDoseReconciliationState(using: repo)
+        assertUnavailable(vm)
+        XCTAssertEqual(sqlite3_exec(db, "DROP VIEW temp.dose_events", nil, nil, nil), SQLITE_OK)
+        vm.retryDoseReview(using: repo)
+        XCTAssertTrue(vm.loggedDose2UnknownTime)
+        XCTAssertNil(vm.recordedDoseIntervalText)
+        XCTAssertEqual(vm.notes, "Independent answer")
+        XCTAssertEqual(try repo.historySnapshot(sessionDate: key).events.map(\.id), original.events.map(\.id))
+
+        let other = MorningCheckInViewModel(sessionId: UUID().uuidString, sessionDate: key, loadRememberedSettings: false)
+        other.configureDoseReconciliationState(using: repo)
+        assertUnavailable(other)
+
+        let exact = NightDoseEditPlan(dose1: plan.dose1,
+            dose2: .taken(at: first.addingTimeInterval(165 * 60), approximate: false, amountMg: 3250),
+            reason: "Confirm time")
+        XCTAssertTrue(repo.saveNightDoseEditPlan(exact, review: original, surface: "morning_check_in",
+                                                 source: "morning_reconciliation").isCommitted)
+        vm.reloadAfterDoseEditorSave(feedback: "Corrected", using: repo)
+        XCTAssertFalse(vm.doseReviewUnavailable)
+        XCTAssertFalse(vm.loggedDose2UnknownTime)
+        XCTAssertEqual(vm.dose2Timing, .inWindow)
+        XCTAssertNotNil(vm.recordedDoseIntervalText)
+    }
+}

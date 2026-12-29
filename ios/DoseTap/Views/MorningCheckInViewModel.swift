@@ -152,6 +152,7 @@ class MorningCheckInViewModel: ObservableObject {
     @Published var showNarcolepsySection: Bool = false
     @Published var showSleepTherapySection: Bool = false
     @Published var showSleepEnvironmentSection: Bool = false
+    @Published var doseReviewUnavailable = false
     @Published var doseOrderReview: HistoryRecordSnapshot?
     @Published var doseOrderFeedback: String?
     @Published var hasUnconfirmedDose1Draft = false
@@ -368,11 +369,11 @@ class MorningCheckInViewModel: ObservableObject {
     }
 
     var prioritizesDoseReview: Bool {
-        needsMorningDoseAudit || showsDose2SkippedReason || doseOrderFeedback != nil
+        doseReviewUnavailable || needsMorningDoseAudit || showsDose2SkippedReason || doseOrderFeedback != nil
     }
 
     var needsMorningDoseAudit: Bool {
-        if isHistory { return false }
+        if isHistory || doseReviewUnavailable { return false }
         let dose1Missing = loggedDose1Time == nil && !loggedDose1Skipped
         let dose2Missing = !loggedDose1Skipped && loggedDose2Time == nil && !loggedDose2Skipped
         let flaggedTiming = dose2Timing == .early || dose2Timing == .late
@@ -381,7 +382,7 @@ class MorningCheckInViewModel: ObservableObject {
     }
 
     var hasUntouchedMissingDose: Bool {
-        guard !isHistory, !hasCommittedDoseReconciliation else { return false }
+        guard !isHistory, !hasCommittedDoseReconciliation, !doseReviewUnavailable else { return false }
         if loggedDose1Time == nil && !loggedDose1Skipped && dose1Reconciliation == .leaveAsIs {
             return true
         }

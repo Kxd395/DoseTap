@@ -13,6 +13,36 @@ public extension SessionRepository {
         try storage.historySnapshot(sessionDate: sessionDate)
     }
 
+    /// A current_session timestamp can be an ordering anchor for an unknown
+    /// occurrence. Use the same complete ledger read for both time and precision.
+    internal func morningMedicationSnapshot(sessionID: String, sessionDate: String) throws -> HistoryRecordSnapshot {
+        try storage.withSQLiteTransaction {
+            let review = try storage.historySnapshot(sessionDate: sessionDate)
+            let current = storage.loadCurrentSessionState()
+            guard !current.readFailed, review.sessionDate == sessionDate,
+                  review.sessionId == sessionID || (review.isNew && review.events.isEmpty) else {
+                throw EventStorage.MedicationReadError.incomplete
+            }
+            let types = try review.events.map { event in
+                guard let type = CanonicalDoseEventType(canonicalizing: event.eventType) else {
+                    throw EventStorage.MedicationReadError.incomplete
+                }
+                return type
+            }
+            guard types.filter({ $0 == .dose1 || $0 == .dose1Skipped }).count <= 1,
+                  types.filter({ $0 == .dose2 || $0 == .dose2Skipped }).count <= 1 else {
+                throw EventStorage.MedicationReadError.incomplete
+            }
+            if current.sessionDate == sessionDate, current.sessionEnd == nil {
+                guard (current.sessionId ?? sessionDate) == sessionID,
+                      storage.activeDoseViolations(snapshot: current, events: review.events).isEmpty else {
+                    throw EventStorage.MedicationReadError.incomplete
+                }
+            }
+            return review
+        }
+    }
+
     internal func correctMorningDoseOrder(review: HistoryRecordSnapshot, firstTime: Date?,
                                           outsideWindowConfirmed: Bool,
                                           secondTime: Date? = nil,

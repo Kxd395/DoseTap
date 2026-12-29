@@ -67,25 +67,27 @@ extension MorningCheckInViewModel {
         }
     }
 
-    func configureDoseReconciliationState(using sessionRepo: SessionRepository = .shared) {
-        let doseLog = sessionRepo.fetchDoseLog(forSession: sessionDate)
-        let doseEvents = sessionRepo.fetchDoseEvents(forSessionDate: sessionDate)
-
-        // Never prefill planned or default mg into unconfirmed dose reconciliation fields.
+    func configureDoseReconciliationState(using repository: SessionRepository? = nil) {
+        let sessionRepo = repository ?? .shared
+        let review = try? sessionRepo.morningMedicationSnapshot(sessionID: sessionId, sessionDate: sessionDate)
+        doseReviewUnavailable = review == nil
+        doseOrderReview = review
+        let doseEvents = review?.events ?? []
+        func event(_ type: CanonicalDoseEventType) -> DoseCore.StoredDoseEvent? {
+            doseEvents.first { CanonicalDoseEventType(canonicalizing: $0.eventType) == type }
+        }
+        let first = event(.dose1)
+        let second = event(.dose2)
+        loggedDose1Time = first?.timestamp
+        loggedDose2Time = second?.timestamp
+        loggedDose1Approximate = first?.hasApproximateOccurrence == true
+        loggedDose2Approximate = second?.hasApproximateOccurrence == true
+        loggedDose1UnknownTime = first?.hasUnknownOccurrenceTime == true
+        loggedDose2UnknownTime = second?.hasUnknownOccurrenceTime == true
+        loggedDose1Skipped = event(.dose1Skipped) != nil
+        loggedDose2Skipped = event(.dose2Skipped) != nil
         let recordedDose1 = Self.parseDoseAmount(from: doseEvents, eventType: "dose1")
         let recordedDose2 = Self.parseDoseAmount(from: doseEvents, eventType: "dose2")
-
-        loggedDose1Time = doseLog?.dose1Time
-        loggedDose2Time = doseLog?.dose2Time
-        loggedDose1Approximate = doseEvents.contains { $0.eventType == "dose1" && $0.hasApproximateOccurrence }
-        loggedDose2Approximate = doseEvents.contains { $0.eventType == "dose2" && $0.hasApproximateOccurrence }
-        loggedDose1UnknownTime = doseEvents.contains { $0.eventType == "dose1" && $0.hasUnknownOccurrenceTime }
-        loggedDose2UnknownTime = doseEvents.contains { $0.eventType == "dose2" && $0.hasUnknownOccurrenceTime }
-        loggedDose1Skipped = doseEvents.contains { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1Skipped }
-        loggedDose2Skipped = doseLog?.dose2Skipped ?? doseEvents.contains(where: { $0.eventType == "dose2_skipped" })
-
-        let review = try? sessionRepo.historySnapshot(sessionDate: sessionDate)
-        doseOrderReview = review?.sessionId == sessionId || sessionId == sessionDate ? review : nil
 
         // Missing evidence is not consent to create an administration.
         dose1Reconciliation = .leaveAsIs
@@ -99,18 +101,28 @@ extension MorningCheckInViewModel {
         dose2Reconciliation = .leaveAsIs
     }
 
+    func retryDoseReview(using repository: SessionRepository? = nil) {
+        let wasSuppressed = suppressEditTracking
+        suppressEditTracking = true
+        defer { suppressEditTracking = wasSuppressed }
+        configureDoseReconciliationState(using: repository)
+        if !doseReviewUnavailable { submissionErrorMessage = nil }
+    }
+
     /// Reloads dose state after an out-of-band dose editor save without falsely marking
     /// the morning questionnaire answers dirty.
-    func reloadAfterDoseEditorSave(feedback: String, using sessionRepo: SessionRepository = .shared) {
-        suppressEditTracking = true
-        defer { suppressEditTracking = false }
-        configureDoseReconciliationState(using: sessionRepo)
+    func reloadAfterDoseEditorSave(feedback: String, using sessionRepo: SessionRepository? = nil) {
+        retryDoseReview(using: sessionRepo)
         doseOrderFeedback = feedback
     }
 
     /// Nil means no medication action was selected, not a fabricated commit receipt.
     func applyDoseReconciliation(using sessionRepo: SessionRepository? = nil) -> MedicationMutationResult? {
         let sessionRepo = sessionRepo ?? .shared
+        guard !doseReviewUnavailable else {
+            return .failed(.init(operation: .reconcileDoseState, code: .precondition, stage: .preflight,
+                                 detail: "Retry the medication review before saving. Your morning answers are still here."))
+        }
         if hasUnconfirmedDose1Draft || hasUnconfirmedDose2Draft {
             return .failed(.init(operation: .reconcileDoseState, code: .precondition, stage: .preflight,
                                  detail: "Tap “Use this estimate” to keep the dose time you picked, or tap “Cancel estimate” to leave it unrecorded."))
