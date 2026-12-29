@@ -92,7 +92,7 @@
       "value": 3,
       "description": "Default maximum number of snoozes per session. The setup UI offers the listed choices; the broader persistence normalization range is defensive tolerance, not an approved UI range.",
       "configurable": true,
-      "setupChoices": [1, 2, 3, 5],
+      "setupChoices": [1, 2, 3],
       "persistenceNormalizationRange": [0, 10],
       "implementationNote": "A persisted value of zero disables snooze, but zero is not offered by the current setup picker.",
       "default": 3
