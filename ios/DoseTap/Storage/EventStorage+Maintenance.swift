@@ -167,17 +167,15 @@ extension EventStorage {
             storageLog.error("Failed to clear sleep events: database unavailable")
             return false
         }
-        let sql = "DELETE FROM sleep_events"
-        var errMsg: UnsafeMutablePointer<CChar>?
-        let rc = sqlite3_exec(db, sql, nil, nil, &errMsg)
-        if let errMsg {
-            let message = String(cString: errMsg)
-            sqlite3_free(errMsg)
-            storageLog.error("Failed to clear sleep events sqlite=\(rc, privacy: .public) detail=\(message, privacy: .private)")
-            return false
-        }
-        guard rc == SQLITE_OK else {
-            storageLog.error("Failed to clear sleep events sqlite=\(rc, privacy: .public)")
+        do {
+            try withSQLiteTransaction {
+                guard sqlite3_exec(db, "DELETE FROM sleep_events", nil, nil, nil) == SQLITE_OK else {
+                    throw StorageDeleteError.stepFailed("clear sleep events", "Delete failed")
+                }
+                try reconcileDeletedWake()
+            }
+        } catch {
+            storageLog.error("Failed to clear sleep events")
             return false
         }
         storageLog.info("All sleep events cleared")
@@ -290,16 +288,48 @@ extension EventStorage {
     }
 
     /// Delete a specific sleep event by ID with optional outbound CloudKit tombstone.
-    public func deleteSleepEvent(id: String, recordCloudKitDeletion: Bool = true) {
+    @discardableResult
+    public func deleteSleepEvent(id: String, recordCloudKitDeletion: Bool) -> Bool {
         do {
-            try deleteRecordByIdOrThrow(
-                table: "sleep_events",
-                id: id,
-                tombstoneRecordType: recordCloudKitDeletion ? "DoseTapSleepEvent" : nil
-            )
+            try withSQLiteTransaction {
+                if recordCloudKitDeletion {
+                    try enqueueCloudKitTombstoneOrThrow(recordType: "DoseTapSleepEvent", recordName: id)
+                }
+                try deleteRecordByIdInCurrentTransactionOrThrow(table: "sleep_events", id: id)
+                guard sqlite3_changes(db) == 1 else {
+                    throw StorageDeleteError.stepFailed("delete sleep event", "Expected one deleted row")
+                }
+                try reconcileDeletedWake()
+            }
             storageLog.debug("Sleep event deleted: \(id, privacy: .private)")
+            return true
         } catch {
             storageLog.error("Failed to delete sleep event \(id, privacy: .private): \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// Run inside the deletion transaction. Never reopen a closed or checked-in session.
+    /// An earlier, still-valid wake can continue to finalize the same night.
+    private func reconcileDeletedWake() throws {
+        let state = loadCurrentSessionState()
+        guard !state.readFailed else { throw ExportReadError.unreadable }
+        guard state.sessionEnd == nil, state.terminalState == "finalizing_wake",
+              let date = state.sessionDate, let id = state.sessionId ?? state.sessionDate else { return }
+        let (wake, checkedIn) = try sessionPresentation(sessionID: id, date: date, since: state.dose1Time)
+        guard wake == nil, !checkedIn else { return }
+        try executeMedicationStatement("""
+            UPDATE current_session SET terminal_state = NULL, updated_at = CURRENT_TIMESTAMP
+            WHERE id = 1 AND COALESCE(session_id, session_date) = ? AND session_end_utc IS NULL
+              AND terminal_state = 'finalizing_wake'
+            """, at: .update, requireChanges: true) { stmt in
+            sqlite3_bind_text(stmt, 1, id, -1, SQLITE_TRANSIENT)
+        }
+        try executeMedicationStatement("""
+            UPDATE sleep_sessions SET terminal_state = NULL, updated_at = CURRENT_TIMESTAMP
+            WHERE session_id = ? AND end_utc IS NULL AND terminal_state = 'finalizing_wake'
+            """, at: .update, requireChanges: true) { stmt in
+            sqlite3_bind_text(stmt, 1, id, -1, SQLITE_TRANSIENT)
         }
     }
 
@@ -556,6 +586,7 @@ extension EventStorage {
                         throw StorageDeleteError.stepFailed("clear sleep event", "Expected one deleted row")
                     }
                 }
+                try reconcileDeletedWake()
             }
             return true
         } catch {

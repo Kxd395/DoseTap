@@ -115,9 +115,11 @@ class EventLogger: ObservableObject {
     }
     
     /// Delete a specific event by ID
-    func deleteEvent(id: UUID) {
+    @discardableResult
+    func deleteEvent(id: UUID) -> Bool {
+        guard sessionRepo.deleteSleepEvent(id: id.uuidString) else { return false }
         events.removeAll { $0.id == id }
-        sessionRepo.deleteSleepEvent(id: id.uuidString)
+        return true
     }
 
     /// Delete a specific event and return a snapshot that can be used to restore it
@@ -149,7 +151,7 @@ class EventLogger: ObservableObject {
             return nil
         }
 
-        deleteEvent(id: id)
+        guard deleteEvent(id: id) else { return nil }
 
         return DeletedEventSnapshot(
             id: id.uuidString,

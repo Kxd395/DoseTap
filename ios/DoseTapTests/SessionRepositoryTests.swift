@@ -194,6 +194,107 @@ final class SessionRepositoryTests: XCTestCase {
         XCTAssertTrue(repository.logSleepEvent(eventType: "bathroom", timestamp: now))
     }
 
+    func testEarlierWakeRemainsInHistoryButCannotEndLaterDoseSessionOnRelaunch() throws {
+        let store = EventStorage.inMemory()
+        let first = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-11T23:00:00Z"))
+        let clock = { first.addingTimeInterval(120) }
+        let zone = { TimeZone(secondsFromGMT: 0)! }
+        let repo = SessionRepository(storage: store, clock: clock, timeZoneProvider: zone)
+        let prior = first.addingTimeInterval(-60)
+        XCTAssertTrue(repo.setWakeFinalTime(prior))
+        XCTAssertTrue(repo.setDose1Time(first).isCommitted)
+        XCTAssertNil(repo.wakeFinalTime)
+        XCTAssertNil(repo.awaitingRolloverMessage)
+        let reopened = SessionRepository(storage: store, clock: clock, timeZoneProvider: zone)
+        XCTAssertEqual(reopened.activeSessionId, repo.activeSessionId)
+        XCTAssertEqual(reopened.dose1Time, first)
+        XCTAssertNil(reopened.wakeFinalTime)
+        XCTAssertNil(reopened.awaitingRolloverMessage)
+        XCTAssertEqual(reopened.currentContext.phase, .beforeWindow)
+        XCTAssertEqual(reopened.fetchTonightSleepEvents().map(\.timestamp), [prior])
+        XCTAssertTrue(reopened.setWakeFinalTime(clock()))
+        let ended = SessionRepository(storage: store, clock: clock, timeZoneProvider: zone)
+        XCTAssertEqual(ended.wakeFinalTime, clock())
+        XCTAssertEqual(ended.currentContext.phase, .finalizing)
+        let latest = try XCTUnwrap(ended.fetchTonightSleepEvents().first { $0.timestamp == clock() })
+        ended.deleteSleepEvent(id: latest.id)
+        XCTAssertNil(ended.wakeFinalTime)
+        XCTAssertNil(ended.awaitingRolloverMessage)
+        XCTAssertNil(store.loadCurrentSessionState().terminalState)
+        XCTAssertEqual(ended.fetchTonightSleepEvents().map(\.timestamp), [prior])
+        XCTAssertEqual(ended.currentContext.phase, .beforeWindow)
+    }
+
+    func testClearingWakeDoesNotClearMedicationOrRetainFinalizingState() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-11T23:15:00Z"))
+        for all in [false, true] {
+            let store = EventStorage.inMemory()
+            let repo = SessionRepository(storage: store, clock: { now })
+            let first = now.addingTimeInterval(-900)
+            XCTAssertTrue(repo.setDose1Time(first).isCommitted)
+            let id = repo.activeSessionId
+            XCTAssertTrue(repo.setWakeFinalTime(now))
+            XCTAssertEqual(repo.currentContext.phase, .finalizing)
+            XCTAssertTrue(all ? repo.clearAllSleepEvents() : repo.clearTonightsEvents())
+            XCTAssertNil(repo.wakeFinalTime)
+            XCTAssertNil(repo.awaitingRolloverMessage)
+            XCTAssertNil(store.loadCurrentSessionState().terminalState)
+            XCTAssertEqual(repo.activeSessionId, id)
+            XCTAssertEqual(repo.currentContext.phase, .beforeWindow)
+            XCTAssertEqual(repo.dose1Time, first)
+            XCTAssertNil(repo.dose2Time)
+            let reopened = SessionRepository(storage: store, clock: { now })
+            XCTAssertEqual(reopened.currentContext.phase, .beforeWindow)
+            XCTAssertEqual(reopened.activeSessionId, id)
+        }
+    }
+
+    func testRejectedWakeDeletionRollsBackObservationAndBothSessionMarkers() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-11T23:15:00Z"))
+        let store = EventStorage.inMemory()
+        let repo = SessionRepository(storage: store, clock: { now })
+        let first = now.addingTimeInterval(-900)
+        XCTAssertTrue(repo.setDose1Time(first).isCommitted)
+        XCTAssertTrue(repo.setWakeFinalTime(now))
+        let wake = try XCTUnwrap(repo.fetchTonightSleepEvents().first)
+        let reject = """
+            CREATE TRIGGER reject_wake_clear BEFORE UPDATE OF terminal_state ON sleep_sessions
+            WHEN OLD.terminal_state = 'finalizing_wake' AND NEW.terminal_state IS NULL
+            BEGIN SELECT RAISE(ABORT, 'test'); END
+            """
+        XCTAssertEqual(sqlite3_exec(store.db, reject, nil, nil, nil), SQLITE_OK)
+        XCTAssertFalse(repo.deleteSleepEvent(id: wake.id))
+        XCTAssertNotNil(repo.sleepEventSaveError)
+        XCTAssertFalse(repo.clearTonightsEvents())
+        XCTAssertFalse(repo.clearAllSleepEvents())
+        XCTAssertEqual(store.loadCurrentSessionState().terminalState, "finalizing_wake")
+        XCTAssertEqual(repo.fetchTonightSleepEvents().map(\.id), [wake.id])
+        XCTAssertEqual(repo.wakeFinalTime, now)
+        XCTAssertEqual(SessionRepository(storage: store, clock: { now }).currentContext.phase, .finalizing)
+        XCTAssertEqual(sqlite3_exec(store.db, "DROP TRIGGER reject_wake_clear", nil, nil, nil), SQLITE_OK)
+        XCTAssertTrue(repo.deleteSleepEvent(id: wake.id))
+        XCTAssertNil(repo.sleepEventSaveError)
+        XCTAssertEqual(repo.dose1Time, first)
+        XCTAssertEqual(repo.currentContext.phase, .beforeWindow)
+    }
+
+    func testDeletingLatestWakeKeepsEarlierEligibleWakeAcrossRelaunch() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-11T23:15:00Z"))
+        let store = EventStorage.inMemory()
+        let repo = SessionRepository(storage: store, clock: { now })
+        let earlier = now.addingTimeInterval(-60)
+        XCTAssertTrue(repo.setDose1Time(now.addingTimeInterval(-900)).isCommitted)
+        XCTAssertTrue(repo.setWakeFinalTime(earlier))
+        XCTAssertTrue(repo.setWakeFinalTime(now))
+        let latest = try XCTUnwrap(repo.fetchTonightSleepEvents().first { $0.timestamp == now })
+        XCTAssertTrue(repo.deleteSleepEvent(id: latest.id))
+        XCTAssertEqual(repo.wakeFinalTime, earlier)
+        XCTAssertEqual(store.loadCurrentSessionState().terminalState, "finalizing_wake")
+        let restored = SessionRepository(storage: store, clock: { now })
+        XCTAssertEqual(restored.wakeFinalTime, earlier)
+        XCTAssertEqual(restored.currentContext.phase, .finalizing)
+    }
+
     func test_alternateWakeLogCommitsFinalizingStateAndRollsBackOnFailure() {
         let store = EventStorage.inMemory()
         let now = ISO8601DateFormatter().date(from: "2026-09-11T23:00:00Z")!

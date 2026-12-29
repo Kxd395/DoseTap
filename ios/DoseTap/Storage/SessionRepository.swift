@@ -186,12 +186,17 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
 
         if !state.readFailed, state.sessionEnd == nil,
            let id = state.sessionId ?? state.sessionDate, let date = state.sessionDate,
-           activeSessionId != id || activeSessionDate != date {
+           activeSessionId != id || activeSessionDate != date || dose1Time != state.dose1Time
+               || wakeFinalTime != nil || state.terminalState == "finalizing_wake" {
             do {
-                (wakeFinalTime, checkInCompleted) = try sessionPresentation(sessionID: id, date: date)
+                // The currently published first dose can still belong to the outgoing session.
+                (wakeFinalTime, checkInCompleted) = try storage.sessionPresentation(
+                    sessionID: id, date: date, since: state.dose1Time)
                 awaitingRolloverMessage = wakeFinalTime != nil && !checkInCompleted ? "Wake logged. Complete check-in to close the session." : nil
-                dose1TimezoneOffsetMinutes = nil
-                lastLoggedPhase = nil
+                if activeSessionId != id || activeSessionDate != date {
+                    dose1TimezoneOffsetMinutes = nil
+                    lastLoggedPhase = nil
+                }
             } catch {
                 lastStorageReadFailed = true
                 sessionDidChange.send()
@@ -711,6 +716,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         dose2Skipped = false
         snoozeCount = 0
         wakeFinalTime = nil
+        awaitingRolloverMessage = nil
         checkInCompleted = false
         
         // Record timezone offset when Dose 1 is taken (track both autoupdating and default time zones)
@@ -985,7 +991,8 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
             sleepEventSaveError = "Event not saved. Reload tonight's record and try again."
             return false
         }
-        let marksFinalWake = finalWake || normalizeStoredEventType(eventType) == "wake_final"
+        let marksFinalWake = (finalWake || normalizeStoredEventType(eventType) == "wake_final")
+            && (dose1Time.map { timestamp >= $0 } ?? true)
         do {
             guard expectedSessionId == nil || expectedSessionId == currentSessionIdString() else { throw EventStorage.LocalEventWriteError.notCommitted }
             guard timestamp.timeIntervalSince1970.isFinite, CanonicalDoseEventType(canonicalizing: eventType) == nil else {
@@ -1431,13 +1438,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         return true
     }
     
-    /// Clear all sleep events (preserves dose logs)
-    @discardableResult
-    public func clearAllSleepEvents() -> Bool {
-        guard storage.clearAllSleepEvents() else { return false }
-        sessionDidChange.send(); return true
-    }
-    /// Clear old data older than specified days
+    /// Clear data older than the specified number of days.
     @discardableResult
     public func clearOldData(olderThanDays days: Int) -> Bool {
         guard case let .committed(deletedDate) = storage.pruneOldSessionData(olderThanDays: days) else { return false }
@@ -1445,5 +1446,4 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         sessionDidChange.send()
         return true
     }
-    
 }

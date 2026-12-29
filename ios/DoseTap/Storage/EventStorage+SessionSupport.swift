@@ -4,6 +4,25 @@ import DoseCore
 
 @MainActor
 extension EventStorage {
+    /// Resolve the wake and check-in for one session without borrowing another night's observations.
+    func sessionPresentation(sessionID: String, date: String, since first: Date?) throws -> (Date?, Bool) {
+        let source = try exportSourceSnapshot(sessionDate: date)
+        let unambiguous = !source.identityResolution.isRawOnly
+        func belongs(_ id: String?) -> Bool {
+            id == sessionID || (unambiguous && (id == nil || id == date))
+        }
+        let wakes = try eventExportRecords(sessionDate: date).filter {
+            $0.sourceTable == "sleep_events" && belongs($0.sessionId) && normalizeStoredEventType($0.eventType) == "wake_final"
+        }
+        let checkedIn = source.records.contains {
+            $0.sourceTable == "morning_checkins" && belongs($0.columns["session_id"]?.text)
+        }
+        let latest = wakes.map(\.timestampUTC).max()
+        // An observation before the first dose remains part of History only.
+        if let first, let latest, latest < first { return (nil, checkedIn) }
+        return (latest, checkedIn)
+    }
+
     // MARK: - Session Date Calculation
 
     /// Get current session date (tonight)
