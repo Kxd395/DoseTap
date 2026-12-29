@@ -1,6 +1,6 @@
 # iPhone App Store submission record
 
-Candidate 0.5.5 (123) for `com.dosetap.ios`. These are proposed answers for the [offline iPhone build](../tools/iphone_release.md). Recheck them against the exact exported product, seller practices and territory choices each time. Record the answers Apple accepted separately.
+Candidate 0.5.5 (124) for `com.dosetap.ios`. These are proposed answers for the [offline iPhone build](../tools/iphone_release.md). Recheck them against the exact exported product, seller practices and territory choices each time. Record the answers Apple accepted separately.
 
 ## What the reviewer can test
 
@@ -16,6 +16,8 @@ DoseTap is a personal iPhone diary for recording prescribed nighttime medication
 Use only screenshots taken with fictional records and without personal or provider data. Keep the website's separately consented examples out of App Store Connect. Check text truncation, version and actual availability of every pictured feature on this build.
 
 ## App privacy
+
+Last food and Amounts & preparations use the same [DailyMed label](https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=1e0ae43a-037f-42af-8e23-a0e51d75abe8). Both links open externally. Neither link includes diary values or user identifiers. Verify the signed package excludes the old manufacturer PDF link. Recheck the privacy answers and content rights if the app begins downloading or embedding outside content.
 
 Apple validation reported 90683 when the HealthKit-enabled archive included only the read purpose string. The Store product now includes both strings. The second explains that the diary never writes to Apple Health. The authorization request passes an empty set of write types. Confirm the two strings on the exported product and inspect the permission sheet during device testing.
 

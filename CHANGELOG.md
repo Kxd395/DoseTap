@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 0.5.5 (124) Prescribing information
+
+- Last food and Amounts & preparations now open the same XYWAV label on DailyMed. The link sends no diary information. Recording, reminders and work schedules are unchanged.
+
 ### 0.5.5 (123) Morning work schedule
 
 - Set recurring workdays and optional shift hours in Settings under Weekly Schedule. Choose whether Morning Check-In shows the first shift and first day or night off separately.

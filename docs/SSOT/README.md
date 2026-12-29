@@ -3,7 +3,7 @@
 Status: Current behavior authority
 Last verified: 2026-12-29
 SSOT revision: 0.5.5
-App version defined in this revision's Xcode project: 0.5.5 (123)
+App version defined in this revision's Xcode project: 0.5.5 (124)
 
 The iPhone TestFlight candidate follows 0.5.4 (122). The development app keeps the paired Watch path and its existing diary backup settings. The separately packaged Store app uses the same bundle ID. Installing one over the other changes the active build and recovery policy.
 

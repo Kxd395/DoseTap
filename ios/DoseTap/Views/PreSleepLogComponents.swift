@@ -4,6 +4,19 @@ import SwiftUI
 
 // MARK: - Reusable Components
 
+/// Open the public prescribing information outside DoseTap. Never include diary fields in the URL.
+struct XYWAVLabelLink: View {
+    private static let labelURL = URL(
+        string: "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=1e0ae43a-037f-42af-8e23-a0e51d75abe8"
+    )!
+
+    var body: some View {
+        Link("XYWAV label on DailyMed", destination: Self.labelURL)
+            .font(.caption)
+            .accessibilityHint("Opens the prescribing information in your browser.")
+    }
+}
+
 struct QuestionSection<Content: View>: View {
     let title: String
     let icon: String

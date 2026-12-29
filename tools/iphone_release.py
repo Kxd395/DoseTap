@@ -245,7 +245,8 @@ def verify_local_binary(binary, links):
     image = binary.read_bytes()
     for marker in (b"--release-artifact-smoke", b"release-artifact-first-ui-v1.txt"):
         require(marker not in image, "Unexpected simulator smoke marker in device executable")
-    for endpoint in (b"api.dosetap.com", b"auth.dosetap.com", b"api.prod.whoop.com", b"_dt-report._tcp"):
+    for endpoint in (b"api.dosetap.com", b"auth.dosetap.com", b"api.prod.whoop.com", b"_dt-report._tcp",
+                     b"pp.jazzpharma.com"):
         require(endpoint not in image, f"Unexpected executable endpoint: {endpoint.decode()}")
 
 

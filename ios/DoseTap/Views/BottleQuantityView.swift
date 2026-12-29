@@ -60,7 +60,7 @@ struct BottleQuantityView: View {
                     }.buttonStyle(.borderless)
                 }
                 Text("XYWAV mixed with water must be used within 24 hours. If not taken within that time, discard it according to the label. The app does not automatically carry a preparation into tomorrow or mark it discarded.").font(.footnote)
-                Link("XYWAV preparation instructions", destination: URL(string: "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=1e0ae43a-037f-42af-8e23-a0e51d75abe8")!)
+                XYWAVLabelLink()
             }
             if let value = model.supply {
                 Section("Quantity history") {

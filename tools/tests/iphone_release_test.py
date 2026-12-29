@@ -221,7 +221,8 @@ class PackagingTests(unittest.TestCase):
                               "AuthenticationServices", "BackgroundTasks"):
                 with self.assertRaises(ValueError):
                     release.verify_local_binary(executable, framework + ".framework")
-            for marker in (b"api.dosetap.com", b"--release-artifact-smoke", b"release-artifact-first-ui-v1.txt"):
+            for marker in (b"api.dosetap.com", b"--release-artifact-smoke", b"release-artifact-first-ui-v1.txt",
+                           b"https://pp.jazzpharma.com/pi/xywav.en.USPI.pdf"):
                 executable.write_bytes(marker)
                 with self.assertRaises(ValueError):
                     release.verify_local_binary(executable, "")
