@@ -600,6 +600,7 @@ changing appearance must not transfer a navigation item between tab controllers.
 - The saved manual appearance is preserved during automation and restored at wake-up. Selecting a theme manually overrides automation for that session, including across app restart; the next session can automate again. Turning automation off restores the saved appearance; turning it back on explicitly resumes eligibility.
 - Launch, foreground, committed session changes, and the visible clock reconcile appearance from current session state. Historical-only records and failed/unconfirmed medication actions cannot start it. While visible, the wake boundary is checked once per second; after suspension it is checked on foreground, without requiring background execution.
 - Quick Log events and all dosing confirmation/hold behavior remain unchanged.
+- The in-app Dose 2 alarm uses the active theme background and a single Night Mode filter. Its warning and three controls remain reachable by scrolling at large text sizes. Stop acknowledges the alarm. Record Dose 2 opens review. Neither action records a dose on its own (DOSETAP-90, DOSETAP-93).
 - Night Mode also applies to Tonight's presented sheets (Pre-Sleep Check, morning check-in, medication and daytime entry, dose review and resolution sheets) and the in-app alarm screen. These are separate presentations that do not inherit the root filter (DOSETAP-93). System confirmation dialogs keep system styling.
 
 ## Time Boundary Model

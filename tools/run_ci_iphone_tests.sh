@@ -11,6 +11,9 @@ case "$mode" in
       DoseTapUITests/DoseTapUITests/testDose1ReviewNoAlarm
       DoseTapUITests/DoseTapUITests/testDose2ConfirmationCancelBackgroundAndExplicitSave
       DoseTapUITests/DoseTapUITests/testDose2ConfirmationFromAlarmScreen
+      DoseTapUITests/AlarmReadabilityUITests/testNight
+      DoseTapUITests/AlarmReadabilityUITests/testNightLargestText
+      DoseTapUITests/AlarmReadabilityUITests/testNightLargestTextCancelReview
       DoseTapUITests/DoseTapUITests/testBedtimeLateNowRequiresFullHoldWithoutWakeAnswer
       DoseTapUITests/DoseTapUITests/testBedtimeLateShortPressAndEarlierHold
       DoseTapUITests/DoseTapUITests/testBedtimeEarlierHandoffPreservesWakeAndRequiresHold
@@ -79,7 +82,7 @@ DT_SCHEME="$scheme" tools/dt-test all "${args[@]}" \
   CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" 2>&1 | tee "$output/tests.log"
 for test in "${tests[@]}"; do
   method="${test##*/}"
-  if ! grep -Eq "Test [Cc]ase .*${method}.* passed" "$output/tests.log"; then
+  if ! grep -Eq "Test [Cc]ase .*[^[:alnum:]_]${method}[^[:alnum:]_].* passed" "$output/tests.log"; then
     echo "Required test did not pass: $test" >&2; exit 1
   fi
 done
