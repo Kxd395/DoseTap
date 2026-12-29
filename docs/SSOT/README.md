@@ -685,6 +685,10 @@ Quick-log success, list insertion, cooldown and haptics follow a committed SQLit
 
 General medication entries report storage failure separately from duplicate review. The picker retains unsaved entries and explicit duplicate consent, removes only committed entries from a partially saved batch, and dismisses only when every entry commits. Retrying a failed batch must not replay its saved prefix. These entries do not change Dose 1/2 state or alarms. Deletion/edit failure handling, export preservation and staging sync acceptance remain separate work.
 
+Siri and Shortcuts require local device authentication before reading dose status or logging a sleep event. Sleep shortcuts use the same event logger and cooldowns as Tonight. Final wake requires explicit confirmation and a fresh check of the session identity and reset generation. Cancelling the prompt leaves the night unchanged.
+
+The iPhone Store edition keeps the alarm schedule, the session-specific No alarm choice and the initial alarm event identifier with the protected diary preferences. A boolean restore guard remains available during startup to block scheduling before protected storage can be verified. An unreadable choice requires a retry. Ordinary notification authorization and AlarmKit authorization are checked separately.
+
 ## Manual daytime check-ins (DOSETAP-58)
 
 Tonight's Daytime check-in card and History → Daytime check-in offer a manual

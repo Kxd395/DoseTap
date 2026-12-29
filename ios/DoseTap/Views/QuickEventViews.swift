@@ -241,9 +241,6 @@ struct WakeUpButton: View {
     private let sessionRepo = SessionRepository.shared
     @State private var showConfirmation = false
     
-    // Wake Up cooldown (1 hour per SSOT)
-    private let cooldownSeconds: TimeInterval = 3600
-
     private var hasDoseOrEventContext: Bool {
         sessionRepo.dose1Time != nil || !eventLogger.events.isEmpty
     }
@@ -264,6 +261,13 @@ struct WakeUpButton: View {
     }
     
     var body: some View {
+        let end = eventLogger.cooldownEnd(for: "Wake Up")
+        TimelineView(.explicit([Date(), end].compactMap { $0 }.sorted())) { context in
+            wakeButton(isOnCooldown: end.map { context.date < $0 } ?? false)
+        }
+    }
+
+    private func wakeButton(isOnCooldown: Bool) -> some View {
         Button {
             // Show confirmation dialog first
             showConfirmation = true
@@ -299,8 +303,8 @@ struct WakeUpButton: View {
         }
         .disabled(isOnCooldown)
         .opacity(isOnCooldown ? 0.5 : 1.0)
-        .accessibilityLabel(wakeButtonAccessibilityLabel)
-        .accessibilityHint(wakeButtonAccessibilityHint)
+        .accessibilityLabel(wakeButtonAccessibilityLabel(isOnCooldown))
+        .accessibilityHint(wakeButtonAccessibilityHint(isOnCooldown))
         .accessibilityAddTraits(.isButton)
         .confirmationDialog(
             confirmationTitle,
@@ -322,7 +326,7 @@ struct WakeUpButton: View {
         eventLogger.logEvent(
             name: "Wake Up",
             color: .yellow,
-            cooldownSeconds: cooldownSeconds,
+            cooldownSeconds: EventLogger.finalWakeCooldown,
             persist: false
         )
 
@@ -333,12 +337,7 @@ struct WakeUpButton: View {
         }
     }
     
-    private var isOnCooldown: Bool {
-        guard let end = eventLogger.cooldownEnd(for: "Wake Up") else { return false }
-        return Date() < end
-    }
-
-    private var wakeButtonAccessibilityLabel: String {
+    private func wakeButtonAccessibilityLabel(_ isOnCooldown: Bool) -> String {
         if isOnCooldown {
             return "Wake up and end session, on cooldown"
         }
@@ -347,7 +346,7 @@ struct WakeUpButton: View {
             : "Start morning check-in. No dose or events logged yet."
     }
 
-    private var wakeButtonAccessibilityHint: String {
+    private func wakeButtonAccessibilityHint(_ isOnCooldown: Bool) -> String {
         if isOnCooldown { return "Wait for cooldown to end before logging another wake-up." }
         return hasDoseOrEventContext
             ? "Double tap to log your wake time and open the morning check-in."

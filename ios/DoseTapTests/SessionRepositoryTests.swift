@@ -1,4 +1,5 @@
 import XCTest
+import AppIntents
 import SwiftUI
 import SQLite3
 @testable import DoseTap
@@ -23,6 +24,32 @@ final class TestClock {
 /// These tests verify that delete operations properly broadcast state changes.
 @MainActor
 final class SessionRepositoryTests: XCTestCase {
+    func testShortcutsRequireAuthenticationAndShareCooldownAndFinalWakeConfirmation() async throws {
+        XCTAssertEqual(CheckDoseStatusIntent.authenticationPolicy, .requiresLocalDeviceAuthentication)
+        XCTAssertEqual(LogSleepEventIntent.authenticationPolicy, .requiresLocalDeviceAuthentication)
+        let now = Date()
+        let repo = SessionRepository(storage: .inMemory(), clock: { now })
+        let logger = EventLogger(sessionRepo: repo, clock: { now })
+        XCTAssertTrue(logger.logEvent(name: "Brief Wake", color: .gray, cooldownSeconds: 60))
+        let duplicate = try await LogSleepEventIntent.record(.briefWake, in: repo, logger: logger) {
+            XCTFail("A brief wake should never present a final wake confirmation")
+        }
+        XCTAssertFalse(duplicate)
+        do {
+            _ = try await LogSleepEventIntent.record(.wakeFinal, in: repo, logger: logger) { throw CancellationError() }
+            XCTFail("Cancelled confirmation returned normally")
+        } catch is CancellationError { }
+        XCTAssertNil(repo.wakeFinalTime)
+        var confirmations = 0
+        let saved = try await LogSleepEventIntent.record(.wakeFinal, in: repo, logger: logger) { confirmations += 1 }
+        XCTAssertTrue(saved)
+        XCTAssertEqual(confirmations, 1)
+        XCTAssertNotNil(repo.wakeFinalTime)
+        XCTAssertTrue(logger.isOnCooldown("Wake Up"))
+        XCTAssertNil(repo.dose1Time)
+        XCTAssertNil(repo.dose2Time)
+    }
+
     func test_quickLogsBeforeDose1AndBeforeDose2WindowKeepMedicationSeparate() {
         let store = EventStorage.inMemory()
         var now = ISO8601DateFormatter().date(from: "2026-09-24T23:00:00Z")!

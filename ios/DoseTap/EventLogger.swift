@@ -10,6 +10,7 @@ let appLogger = Logger(subsystem: "com.dosetap.app", category: "UI")
 @MainActor
 class EventLogger: ObservableObject {
     static let shared = EventLogger()
+    static let finalWakeCooldown: TimeInterval = 3600
     
     @Published var events: [LoggedEvent] = []
     @Published var cooldowns: [String: Date] = [:]
