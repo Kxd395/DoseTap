@@ -11,34 +11,35 @@ private let settingsActionsLog = Logger(subsystem: "com.dosetap.app", category: 
 extension SettingsView {
     @MainActor
     func validateNotificationAuthorization() async {
-        let status = await notificationAuthorizationStatus()
-        switch status {
-        case .authorized, .provisional, .ephemeral:
-            return
-        case .notDetermined:
-            let granted = await AlarmService.shared.requestPermission()
-            if !granted {
-                settings.notificationsEnabled = false
-                notificationPermissionMessage = "DoseTap cannot play notification alarms until you grant notification permission."
-                showingNotificationPermissionAlert = true
-            }
-        case .denied:
-            settings.notificationsEnabled = false
-            notificationPermissionMessage = "Notifications are denied for DoseTap in iOS Settings. Enable them to receive wake alarms when the app is backgrounded or the phone is locked."
-            showingNotificationPermissionAlert = true
-        @unknown default:
-            settings.notificationsEnabled = false
-            notificationPermissionMessage = "DoseTap could not verify notification permission. Please enable notifications in iOS Settings."
+        let status = await SystemAlarmNotificationCenterClient().authorizationStatus()
+        if let message = await Self.enableDoseNotifications(status: status, settings: settings,
+                                                            alarms: .shared, repository: .shared) {
+            notificationPermissionMessage = message
             showingNotificationPermissionAlert = true
         }
     }
 
-    func notificationAuthorizationStatus() async -> UNAuthorizationStatus {
-        await withCheckedContinuation { continuation in
-            UNUserNotificationCenter.current().getNotificationSettings { settings in
-                continuation.resume(returning: settings.authorizationStatus)
-            }
+    @MainActor
+    static func enableDoseNotifications(status: UNAuthorizationStatus, settings: UserSettingsManager,
+                                        alarms: AlarmService, repository: SessionRepository) async -> String? {
+        guard settings.notificationsEnabled else { return nil }
+        let granted: Bool
+        switch status {
+        case .authorized, .provisional, .ephemeral: granted = true
+        case .notDetermined: granted = await alarms.requestPermission()
+        case .denied: granted = false
+        @unknown default: granted = false
         }
+        guard settings.notificationsEnabled else { return nil }
+        if granted {
+            // Recheck the current night after the prompt. Only notification denial resets this switch.
+            let report = await alarms.reconcileSession(repository, reason: .manualRetry)
+            let errors = [report.wakeResult, report.reminderResult].compactMap { $0.failure?.code }
+            guard settings.notificationsEnabled,
+                  errors.contains(.authorizationDenied) || errors.contains(.authorizationRequired) else { return nil }
+        }
+        settings.notificationsEnabled = false
+        return "Allow notifications for DoseTap in iOS Settings to receive Dose 2 reminders."
     }
 
     func openSystemNotificationSettings() {

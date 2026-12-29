@@ -17,11 +17,14 @@ private final class InMemoryAlarmNotificationCenter: AlarmNotificationCenterClie
     // This fake never delivers requests; expose that known empty store explicitly.
     func deliveredIdentifiers() async -> [String]? { [] }
     private var requestsByIdentifier: [String: UNNotificationRequest] = [:]
+    var pendingIDs: Set<String> { Set(requestsByIdentifier.keys) }
+    var requestPermission: () -> Bool = { true }
+    var status: UNAuthorizationStatus = .authorized
 
     func setDelegate(_ delegate: (any UNUserNotificationCenterDelegate)?) {}
     func setNotificationCategories(_ categories: Set<UNNotificationCategory>) {}
-    func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool { true }
-    func authorizationStatus() async -> UNAuthorizationStatus { .authorized }
+    func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool { requestPermission() }
+    func authorizationStatus() async -> UNAuthorizationStatus { status }
 
     func add(_ request: UNNotificationRequest) async throws {
         requestsByIdentifier[request.identifier] = request
@@ -38,6 +41,161 @@ private final class InMemoryAlarmNotificationCenter: AlarmNotificationCenterClie
     }
 
     func removeDeliveredNotifications(withIdentifiers identifiers: [String]) {}
+}
+
+@MainActor
+final class DoseNotificationSettingsTests: XCTestCase {
+    private final class DeniedSystemAlarm: SystemDoseAlarmScheduling {
+        var authorizationDescription: String { "Denied" }
+        func requestAuthorization() async throws { throw SystemDoseAlarmError.permission }
+        func schedule(at date: Date) async throws { XCTFail("Alarm permission denied") }
+        func deadline(includingAlerting: Bool) throws -> Date? { nil }
+        func cancel() throws {}
+    }
+
+    private let settings = UserSettingsManager.shared
+    private var notifications: InMemoryAlarmNotificationCenter!
+    private let domain = "DoseNotificationSettingsTests.\(UUID())"
+    private var previousEnabled = false
+    private var alarms: AlarmService!
+    private var repository: SessionRepository!
+    private var now: Date!
+
+    override func setUp() async throws {
+        previousEnabled = settings.notificationsEnabled
+        settings.notificationsEnabled = true
+        notifications = InMemoryAlarmNotificationCenter()
+        let instant = try XCTUnwrap(ISO8601DateFormatter().date(from: "2099-08-04T03:00:00Z"))
+        now = instant
+        let utc = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        repository = SessionRepository(storage: .inMemory(), notificationScheduler: FakeNotificationScheduler(),
+                                       clock: { instant }, timeZoneProvider: { utc })
+        alarms = try makeAlarms()
+    }
+
+    private func makeAlarms(system: (any SystemDoseAlarmScheduling)? = nil) throws -> AlarmService {
+        let instant = try XCTUnwrap(now)
+        let utc = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        return AlarmService(notificationClient: notifications, defaults: try XCTUnwrap(UserDefaults(suiteName: domain)),
+            nowProvider: { instant }, timeZoneProvider: { utc }, configurationProvider: {
+                AlarmConfiguration(notificationsEnabled: UserSettingsManager.shared.notificationsEnabled,
+                    windowOpenAlert: true, fifteenMinWarning: true, fiveMinWarning: true, soundEnabled: false,
+                    criticalAlertsEnabled: false, snoozeDurationMinutes: 10, maxSnoozes: 3)
+            }, systemWakeAlarm: system)
+    }
+
+    override func tearDown() async throws {
+        settings.notificationsEnabled = previousEnabled
+        UserDefaults.standard.removePersistentDomain(forName: domain)
+    }
+
+    private func recordFirstDose(elapsed: Int = 151, withAlarm: Bool = true) {
+        let choice = withAlarm ? #"{"dose2_reminder_enabled":true,"reminder_interval_minutes":180}"#
+                               : #"{"dose2_reminder_enabled":false}"#
+        XCTAssertTrue(repository.setDose1Time(now.addingTimeInterval(Double(-elapsed * 60)), metadata: choice,
+                                              reviewedAlarmChoice: true).isCommitted)
+    }
+
+    private func enable(_ status: UNAuthorizationStatus) async -> String? {
+        settings.notificationsEnabled = true
+        return await SettingsView.enableDoseNotifications(status: status, settings: settings,
+                                                          alarms: alarms, repository: repository)
+    }
+
+    func testReenableRestoresOnlyFutureRequestsAtTheReviewedDeadline() async throws {
+        recordFirstDose()
+        await alarms.reconcileSession(repository, reason: .test)
+        let target = try XCTUnwrap(alarms.targetWakeTime)
+        XCTAssertEqual(target, now.addingTimeInterval(29 * 60))
+        for status in [UNAuthorizationStatus.authorized, .provisional, .ephemeral, .notDetermined] {
+            settings.notificationsEnabled = false
+            let disabled = await alarms.disableDoseNotifications()
+            XCTAssertEqual(disabled, .cancelled)
+            XCTAssertTrue(notifications.pendingIDs.isEmpty)
+            var requested = false
+            notifications.requestPermission = {
+                requested = true
+                return true
+            }
+            let message = await enable(status)
+            XCTAssertNil(message)
+            XCTAssertEqual(requested, status == .notDetermined)
+            XCTAssertEqual(alarms.targetWakeTime, target)
+            XCTAssertTrue(alarms.alarmScheduled && alarms.reminderScheduled)
+            XCTAssertEqual(notifications.pendingIDs, Set(AlarmService.wakeNotificationIdentifiers +
+                [AlarmService.NotificationID.windowWarning15, AlarmService.NotificationID.windowWarning5]))
+        }
+    }
+
+    func testDenialAndSwitchingOffDuringThePromptDoNotReconcile() async {
+        recordFirstDose()
+        notifications.requestPermission = {
+            XCTFail("Already denied")
+            return true
+        }
+        let denied = await enable(.denied)
+        XCTAssertNotNil(denied)
+        XCTAssertFalse(settings.notificationsEnabled)
+        notifications.requestPermission = { false }
+        let declined = await enable(.notDetermined)
+        XCTAssertNotNil(declined)
+        XCTAssertFalse(settings.notificationsEnabled)
+        notifications.requestPermission = { [settings] in
+            settings.notificationsEnabled = false
+            return true
+        }
+        let superseded = await enable(.notDetermined)
+        XCTAssertNil(superseded)
+        XCTAssertFalse(settings.notificationsEnabled)
+        XCTAssertNil(alarms.targetWakeTime)
+        XCTAssertTrue(notifications.pendingIDs.isEmpty)
+    }
+
+    func testPermissionRevokedDuringReconciliationResetsTheSwitch() async {
+        recordFirstDose()
+        notifications.status = .denied
+        let message = await enable(.authorized)
+        XCTAssertNotNil(message)
+        XCTAssertFalse(settings.notificationsEnabled)
+        XCTAssertTrue(notifications.pendingIDs.isEmpty)
+    }
+
+    func testDeniedSystemAlarmDoesNotDisableAuthorizedWindowNotifications() async throws {
+        alarms = try makeAlarms(system: DeniedSystemAlarm())
+        recordFirstDose()
+        let message = await enable(.authorized)
+        XCTAssertNil(message)
+        XCTAssertTrue(settings.notificationsEnabled)
+        XCTAssertFalse(alarms.alarmScheduled)
+        XCTAssertNotNil(alarms.lastSchedulingError)
+        XCTAssertEqual(notifications.pendingIDs,
+                       [AlarmService.NotificationID.windowWarning15, AlarmService.NotificationID.windowWarning5])
+    }
+
+    func testReenableHonorsNoAlarm() async throws {
+        recordFirstDose(withAlarm: false)
+        let message = await enable(.authorized)
+        XCTAssertNil(message)
+        XCTAssertTrue(alarms.dose2RemindersDisabled(sessionId: try XCTUnwrap(repository.activeSessionId)))
+        XCTAssertTrue(notifications.pendingIDs.isEmpty)
+    }
+
+    func testReenableDoesNotRestartAnExpiredNight() async {
+        recordFirstDose(elapsed: 241)
+        let message = await enable(.authorized)
+        XCTAssertNil(message)
+        XCTAssertTrue(notifications.pendingIDs.isEmpty)
+        XCTAssertNil(repository.dose2Time)
+        XCTAssertFalse(repository.dose2Skipped)
+    }
+
+    func testReenableDoesNotRestartACompletedNight() async {
+        recordFirstDose()
+        XCTAssertTrue(repository.setDose2Time(now).isCommitted)
+        let message = await enable(.authorized)
+        XCTAssertNil(message)
+        XCTAssertTrue(notifications.pendingIDs.isEmpty)
+    }
 }
 
 // MARK: - E2E Integration Tests

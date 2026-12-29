@@ -98,16 +98,16 @@ extension SettingsView {
                     Toggle(isOn: $settings.fiveMinWarning) {
                         Label("5 Min Warning", systemImage: "exclamationmark.circle")
                     }
+                }
 
-                    Divider()
+                Divider()
 
-                    Toggle(isOn: $settings.soundEnabled) {
-                        Label("In-App & Notification Sound", systemImage: "speaker.wave.2.fill")
-                    }
+                Toggle(isOn: $settings.soundEnabled) {
+                    Label("In-App & Notification Sound", systemImage: "speaker.wave.2.fill")
+                }
 
-                    Toggle(isOn: $settings.hapticsEnabled) {
-                        Label("Haptics", systemImage: "waveform")
-                    }
+                Toggle(isOn: $settings.hapticsEnabled) {
+                    Label("Haptics", systemImage: "waveform")
                 }
             } header: {
                 Label("Dose Notifications & Alerts", systemImage: "bell.badge.fill")
@@ -174,19 +174,13 @@ extension SettingsView {
                 }
                 .accessibilityIdentifier("settings-theme")
 
-                appearancePicker
-
-                Toggle(isOn: $settings.highContrastMode) {
-                    Label("High Contrast", systemImage: "circle.lefthalf.striped.horizontal")
-                }
-
                 Toggle(isOn: $settings.reducedMotion) {
                     Label("Reduce Motion", systemImage: "figure.walk")
                 }
             } header: {
                 Label("Appearance", systemImage: "paintbrush.fill")
             } footer: {
-                Text("Night Mode uses red/amber tones to reduce blue light exposure and protect your sleep cycle.")
+                Text("Choose Light, Dark or Night Mode in Theme. For Increase Contrast, open iPhone Settings → Accessibility → Display & Text Size.")
             }
 
             Section {
@@ -508,36 +502,6 @@ extension SettingsView {
         let wake = settings.dateFromMinutes(settings.wakeTimeMinutes)
         let cutoff = Calendar.current.date(byAdding: .hour, value: settings.missedCheckInCutoffHours, to: wake) ?? wake
         return AppFormatters.shortTime.string(from: cutoff)
-    }
-
-    var appearancePicker: some View {
-        HStack {
-            Label("Theme", systemImage: settings.appearanceMode.icon)
-            Spacer()
-            Menu {
-                ForEach(AppearanceMode.allCases, id: \.self) { mode in
-                    Button {
-                        settings.appearanceMode = mode
-                    } label: {
-                        HStack {
-                            Image(systemName: mode.icon)
-                            Text(mode.rawValue)
-                            if settings.appearanceMode == mode {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-            } label: {
-                HStack {
-                    Text(settings.appearanceMode.rawValue)
-                        .foregroundColor(.secondary)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-            }
-        }
     }
 
     var targetIntervalPicker: some View {

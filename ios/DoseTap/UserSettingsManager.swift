@@ -101,8 +101,6 @@ class UserSettingsManager: ObservableObject {
     private var settingsCancellables = Set<AnyCancellable>()
     
     // MARK: - Appearance
-    @AppStorage("appearance_mode") var appearanceMode: AppearanceMode = .system
-    @AppStorage("high_contrast_mode") var highContrastMode: Bool = false
     @AppStorage("reduced_motion") var reducedMotion: Bool = false
     
     /// Returns true if motion should be reduced (either system or user preference)
@@ -381,15 +379,6 @@ class UserSettingsManager: ObservableObject {
         }
     }
     
-    // Computed: Color scheme
-    var colorScheme: ColorScheme? {
-        switch appearanceMode {
-        case .light: return .light
-        case .dark: return .dark
-        case .system: return nil
-        }
-    }
-    
     // MARK: - Medication Management
     
     static func medicationIDs(in store: DiaryPreferences) -> [String] {
@@ -416,21 +405,6 @@ class UserSettingsManager: ObservableObject {
     
     func hasMedication(_ medicationId: String) -> Bool {
         userMedications.contains(medicationId)
-    }
-}
-
-// MARK: - Appearance Mode
-enum AppearanceMode: String, CaseIterable {
-    case system = "System"
-    case light = "Light"
-    case dark = "Dark"
-    
-    var icon: String {
-        switch self {
-        case .system: return "circle.lefthalf.filled"
-        case .light: return "sun.max.fill"
-        case .dark: return "moon.fill"
-        }
     }
 }
 
@@ -703,8 +677,6 @@ extension UserSettingsManager {
     /// Reset all user settings to defaults
     func resetToDefaults() {
         // Appearance
-        appearanceMode = .system
-        highContrastMode = false
         reducedMotion = false
         
         // Dose timing
