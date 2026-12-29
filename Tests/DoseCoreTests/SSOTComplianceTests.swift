@@ -331,7 +331,7 @@ final class SSOTComplianceTests: XCTestCase {
         XCTAssertTrue(htmlHeader.contains("Status:"), "docs/privacy-policy.html must preserve its doc_lint Status comment")
 
         let forbiddenPhrases = [
-            "kevindial@myyahoo.com",
+            "@myyahoo.com",
             "optimal medication reminder timing",
             "personalized medication reminder timing based on your sleep patterns",
             "adaptive notifications",

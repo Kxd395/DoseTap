@@ -176,6 +176,9 @@ final class PrivacyAndReleaseHygieneTests: XCTestCase {
         XCTAssertTrue(releaseNotice.contains("Apple Health"))
         XCTAssertTrue(releaseNotice.contains("Apple Watch"))
         XCTAssertTrue(releaseNotice.contains("Nearby iPad"))
+        XCTAssertTrue(releaseNotice.contains("exports"))
+        XCTAssertFalse(releaseNotice.localizedCaseInsensitiveContains("stays on your device"))
+        XCTAssertEqual(AppPrivacySummaryCopy.publicPolicyURL?.absoluteString, "https://dosetap.app/privacy/")
 
         let debugNotice = PrivacyStepView.storageNotice(cloudSyncAvailable: false, whoopAvailable: true)
         XCTAssertTrue(debugNotice.contains("WHOOP"))
