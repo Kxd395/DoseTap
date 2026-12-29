@@ -1579,6 +1579,24 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(action.waitForNonExistence(timeout: 5), "An explicit miss moves Tonight to morning closeout")
         XCTAssertTrue(app.buttons["tonight-edit-doses"].exists, "Corrections remain available")
         XCTAssertFalse(app.buttons["dose2-skip"].exists)
+        let wake = app.buttons["Wake up and end session. Complete your morning check-in."]
+        for _ in 0..<6 where !wake.isHittable { app.swipeUp() }
+        XCTAssertTrue(wake.isHittable)
+        wake.tap()
+        let start = app.buttons["Wake Up & Start Check-In"]
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        start.tap()
+        XCTAssertTrue(app.navigationBars["Morning Check-In"].waitForExistence(timeout: 7))
+        let reason = app.staticTexts["Why was Dose 2 skipped? (optional)"]
+        XCTAssertTrue(reason.waitForExistence(timeout: 6))
+        let answer = app.buttons["Alarm Issue"]
+        for _ in 0..<5 where !answer.isHittable { app.swipeUp() }
+        XCTAssertTrue(answer.isHittable)
+        answer.tap()
+        XCTAssertFalse(app.staticTexts["What affected Dose 2 timing? (optional)"].exists)
+        XCTAssertTrue(reason.exists)
+        captureDashboard("Morning optional reason after a bedtime skip")
+
     }
 
     func testBedtimeEarlyHoldAndBackgroundCancellation() {
