@@ -19,6 +19,8 @@ SCHEME = "xcshareddata/xcschemes/DoseTap.xcscheme"
 VALIDATOR = "tools/validate_release_pins.sh"
 FLAG = "DOSETAP_IPHONE_ONLY"
 BUNDLE_ID = "com.dosetap.ios"
+HEALTH_UPDATE_PURPOSE = ("DoseTap reads sleep and overnight measurements you choose to share to show them "
+                         "alongside your diary. It does not write to Apple Health.")
 LOCAL_SCRIPT = "tools/check_iphone_local.sh"
 OMIT_CORE = {"APIClient.swift", "CertificatePinning.swift"}
 OMIT_APP = {"DashboardTransferView.swift", "DashboardPublisherIdentity.swift"}
@@ -129,6 +131,9 @@ def phone_project(graph):
 
 
 def check_file_access(info):
+    require(str(info.get("NSHealthShareUsageDescription") or "").strip()
+            and info.get("NSHealthUpdateUsageDescription") == HEALTH_UPDATE_PURPOSE,
+            "Review HealthKit permission descriptions for the read-only iPhone edition")
     for key, value in info.items():
         base = re.split(r"[-~]", key, maxsplit=1)[0]
         require(base not in ("UIBackgroundModes", "BGTaskSchedulerPermittedIdentifiers",
@@ -149,6 +154,10 @@ def phone_info(info):
             "Review changed server or peer configuration")
     require("ITSAppUsesNonExemptEncryption" not in info, "Review changed encryption declaration")
     info["ITSAppUsesNonExemptEncryption"] = False
+    # App Store validation 90683 requires this key for the HealthKit API in
+    # this archive. A purpose string does not add write types or request access.
+    require("NSHealthUpdateUsageDescription" not in info, "Review changes to HealthKit access")
+    info["NSHealthUpdateUsageDescription"] = HEALTH_UPDATE_PURPOSE
     check_file_access(info)
     return info
 

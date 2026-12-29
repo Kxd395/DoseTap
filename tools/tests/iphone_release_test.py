@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 import io
 import os
 import plistlib
+import re
 import subprocess
 from pathlib import Path
 import sys
@@ -133,8 +134,24 @@ class ProjectTests(unittest.TestCase):
             manifest.write_text(original)
             info = project.parent / "DoseTap/Info.plist"
             payload = plistlib.loads(info.read_bytes())
+            for key in ("NSHealthShareUsageDescription", "NSHealthUpdateUsageDescription"):
+                info.write_bytes(plistlib.dumps({k: v for k, v in payload.items() if k != key}))
+                self.assertFalse(passes())
             info.write_bytes(plistlib.dumps({**payload, "NSBonjourServices": ["_dt-report._tcp"]}))
             self.assertFalse(passes())
+
+    def test_store_health_strings_do_not_introduce_write_authorization(self):
+        app = release.ROOT / "ios/DoseTap"
+        source = plistlib.loads((app / "Info.plist").read_bytes())
+        info = release.phone_info(dict(source))
+        self.assertIn("does not write", info["NSHealthUpdateUsageDescription"])
+        self.assertEqual(info["NSHealthShareUsageDescription"], source["NSHealthShareUsageDescription"])
+        with self.assertRaisesRegex(ValueError, "HealthKit access"):
+            release.phone_info({**source, "NSHealthUpdateUsageDescription": "Write data"})
+        authorization = (app / "HealthKitService.swift").read_text()
+        shares = re.findall(r"\btoShare\s*:\s*([^,]+),", authorization)
+        self.assertTrue(shares)
+        self.assertTrue(all(value.strip() == "[]" for value in shares))
 
     def test_new_background_capabilities_require_explicit_review(self):
         source = plistlib.loads((release.ROOT / "ios/DoseTap/Info.plist").read_bytes())
@@ -157,6 +174,7 @@ class ProjectTests(unittest.TestCase):
             del info["BGTaskSchedulerPermittedIdentifiers"], info["UIBackgroundModes"]
             del info["NSLocalNetworkUsageDescription"], info["NSBonjourServices"], info["DOSETAP_CERT_PINS"]
             info["ITSAppUsesNonExemptEncryption"] = False
+            info["NSHealthUpdateUsageDescription"] = release.HEALTH_UPDATE_PURPOSE
             for name in release.OMIT_CORE | release.OMIT_APP:
                 self.assertFalse(list(Path(temp).rglob(name)))
             self.assertFalse((Path(temp) / "ios/DashboardShared").exists())
@@ -247,7 +265,8 @@ class PackagingTests(unittest.TestCase):
             info = dict(CFBundleIdentifier="com.dosetap.ios", CFBundleExecutable="DoseTap",
                         CFBundleSupportedPlatforms=["iPhoneOS"], UIDeviceFamily=[1],
                         CFBundleShortVersionString="1.2.3", CFBundleVersion="99",
-                        ITSAppUsesNonExemptEncryption=False)
+                        ITSAppUsesNonExemptEncryption=False, NSHealthShareUsageDescription="Read sleep records",
+                        NSHealthUpdateUsageDescription=release.HEALTH_UPDATE_PURPOSE)
 
             def verify(**changes):
                 (app / "Info.plist").write_bytes(plistlib.dumps({**info, **changes}))
@@ -258,6 +277,8 @@ class PackagingTests(unittest.TestCase):
                  patch.object(release, "libraries", return_value="/usr/lib/libsqlite3.dylib") as libraries:
                 verify()
                 for change in (dict(UIDeviceFamily=[1, 2]), dict(CFBundleIdentifier="com.dosetap.staging"),
+                               dict(NSHealthShareUsageDescription=""), dict(NSHealthUpdateUsageDescription=""),
+                               dict(NSHealthUpdateUsageDescription="Writes health data"),
                                dict(CFBundleVersion="98"), dict(DOSETAP_CERT_PINS=""),
                                dict(ITSAppUsesNonExemptEncryption=True), dict(NSLocalNetworkUsageDescription="test"),
                                dict(NSBonjourServices=[]), dict(NSAppTransportSecurity={}),

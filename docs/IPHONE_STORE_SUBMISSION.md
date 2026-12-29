@@ -15,6 +15,8 @@ Use only screenshots taken with fictional records and without personal or provid
 
 ## App privacy
 
+Apple validation reported 90683 when the HealthKit-enabled archive included only the read purpose string. The Store product now includes both strings. The second explains that the diary never writes to Apple Health. The authorization request passes an empty set of write types. Confirm the two strings on the exported product and inspect the permission sheet during device testing.
+
 - Proposed label for this build is **Data Not Collected** with tracking disabled. The application does not send the diary, diagnostics, analytics, health records or identifiers to the developer or an SDK partner. Check the distribution archive and any change in support or analytics practices before confirming the label.
 - HealthKit is optional and read-only. The local diary, reports and backups can contain sensitive data. Revoking access prevents future reads. It does not erase copies already saved. Local processing alone does not constitute collection under [Apple's privacy definitions](https://developer.apple.com/app-store/app-privacy-details/).
 - The privacy manifest declares no tracking, no tracking domains and no collected data types. Retain the required reasons for preferences and file timestamps. Recheck the generated Xcode privacy report after any SDK, storage or entitlement change.

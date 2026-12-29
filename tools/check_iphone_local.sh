@@ -13,6 +13,9 @@ else
   [[ $? == 1 ]] || exit 1
 fi
 /usr/bin/plutil -lint "$plist" >/dev/null
+for key in NSHealthShareUsageDescription NSHealthUpdateUsageDescription; do
+  [[ -n "$(/usr/bin/plutil -extract "$key" raw -expect string -o - "$plist")" ]] || exit 1
+done
 for key in DOSETAP_CERT_PINS NSLocalNetworkUsageDescription NSBonjourServices NSAppTransportSecurity; do
   if /usr/bin/plutil -extract "$key" xml1 -o - "$plist" >/dev/null 2>&1; then
     echo "error: Unexpected network configuration in iPhone package"
