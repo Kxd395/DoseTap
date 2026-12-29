@@ -213,6 +213,9 @@ private struct PrivacyPolicyView: View {
                     Label("Read the privacy policy online", systemImage: "arrow.up.right.square")
                 }
             }
+            Section("External links") {
+                Text("If you open the XYWAV label, your browser visits DailyMed. DoseTap sends no diary entries with the link. The site's privacy policy applies there.")
+            }
             ForEach(AppPrivacySummaryCopy.sections(), id: \.title) { section in
                 Section(section.title) {
                     ForEach(section.items, id: \.self) { item in

@@ -66,6 +66,8 @@ Both on-device diagnostic features are **off by default** and never upload data 
 
 ## Other Integrations
 
+- **Prescribing information.** If you tap the XYWAV label in Last food or Amounts & preparations, your browser opens DailyMed at the U.S. National Library of Medicine. The link includes only the public label identifier. DoseTap sends no diary entries with it. DailyMed's privacy policy applies when you visit.
+
 - **WHOOP:** WHOOP integration is disabled in shipping Release builds. No production WHOOP access or network transfer occurs in shipping builds. Integration code exists only in Debug development builds pending separate production review and token-brokering architecture.
 - **CloudKit Sync:** Automatic iCloud/CloudKit sync is disabled in the shipping local-first `DoseTap` target.
 

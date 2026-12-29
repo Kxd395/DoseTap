@@ -1,6 +1,10 @@
 # iPhone App Store submission record
 
-Candidate 0.5.5 (124) for `com.dosetap.ios`. These are proposed answers for the [offline iPhone build](../tools/iphone_release.md). Recheck them against the exact exported product, seller practices and territory choices each time. Record the answers Apple accepted separately.
+Candidate 0.5.5 (125) for `com.dosetap.ios`. These are proposed answers for the [offline iPhone build](../tools/iphone_release.md). Recheck them against the exact exported product, seller practices and territory choices each time. Record the answers Apple accepted separately.
+
+## Public credit
+
+Use `2025 Kevin Dial` in App Store Connect. Apple supplies the copyright symbol. The iPhone archive and exported app must credit the same owner and year. This credit identifies the owner of the app. It does not imply ownership of the external prescribing information or endorsement by the labeler, NIH or NLM.
 
 ## What the reviewer can test
 

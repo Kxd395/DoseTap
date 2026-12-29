@@ -435,12 +435,17 @@ final class DoseTapUITests: XCTestCase {
     func testSupplyTrackedQuantityLargeText() { quantityJourney() }
 
     func testSupplyTrackedPartialOpeningXXXL() {
-        func reveal(_ button: XCUIElement) {
+        func reveal(_ element: XCUIElement) {
             for _ in 0..<10 {
-                if button.exists && button.isHittable { return }
-                app.swipeUp(velocity: .slow)
+                if element.exists && element.isHittable { return }
+                // A menu dismissal or a large-text Form reflow can leave a row above the viewport.
+                if element.exists && !element.frame.isEmpty && element.frame.midY < app.frame.midY {
+                    app.swipeDown(velocity: .slow)
+                } else {
+                    app.swipeUp(velocity: .slow)
+                }
             }
-            XCTFail("Could not reach \(button)")
+            XCTFail("Could not reach \(element)")
         }
         func choose(_ id: String, label: String) {
             let button = app.buttons[id]
@@ -469,10 +474,14 @@ final class DoseTapUITests: XCTestCase {
         partial.tap()
         let exact = app.buttons["Exact g"]
         XCTAssertTrue(exact.waitForExistence(timeout: 5))
+        XCTAssertTrue(exact.wait(for: \.isHittable, toEqual: true, timeout: 5))
         exact.tap()
         let grams = app.textFields["bottle-partial-exact-grams"]
+        // Wait for the selection to take effect before scrolling the newly inserted field.
+        let applied = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Exact g"), object: partial)
+        XCTAssertEqual(XCTWaiter.wait(for: [applied], timeout: 5), .completed)
         reveal(grams)
-        XCTAssertTrue(grams.waitForExistence(timeout: 5))
+        XCTAssertTrue(grams.exists && grams.isHittable)
         choose("bottle-previous-state-1", label: "Some left")
         let save = app.buttons["bottle-entry-save"]
         reveal(save)

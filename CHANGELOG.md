@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 0.5.5 (125) iPhone release details
+
+- Made both DailyMed links easier to tap and explained what happens when the browser opens. Added checks for the exact public label and the owner's copyright credit in the iPhone package.
+
 ### 0.5.5 (124) Prescribing information
 
 - Last food and Amounts & preparations now open the same XYWAV label on DailyMed. The link sends no diary information. Recording, reminders and work schedules are unchanged.

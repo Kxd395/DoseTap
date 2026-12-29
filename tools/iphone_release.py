@@ -19,6 +19,7 @@ SCHEME = "xcshareddata/xcschemes/DoseTap.xcscheme"
 VALIDATOR = "tools/validate_release_pins.sh"
 FLAG = "DOSETAP_IPHONE_ONLY"
 BUNDLE_ID = "com.dosetap.ios"
+PUBLIC_LABEL_URL = b"https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=1e0ae43a-037f-42af-8e23-a0e51d75abe8"
 HEALTH_UPDATE_PURPOSE = ("DoseTap reads sleep and overnight measurements you choose to share to show them "
                          "alongside your diary. It does not write to Apple Health.")
 LOCAL_SCRIPT = "tools/check_iphone_local.sh"
@@ -232,6 +233,11 @@ def fingerprint(source):
     return digest.hexdigest()
 
 
+def check_public_credit(info):
+    require(info.get("NSHumanReadableCopyright") == "Copyright © 2025 Kevin Dial. All rights reserved.",
+            "App copyright does not match the approved App Store credit")
+
+
 def verify_local_binary(binary, links):
     # Check actual linked frameworks, imported functions/classes and known
     # client endpoints even if a manifest or compile condition changes.
@@ -248,6 +254,8 @@ def verify_local_binary(binary, links):
     for endpoint in (b"api.dosetap.com", b"auth.dosetap.com", b"api.prod.whoop.com", b"_dt-report._tcp",
                      b"pp.jazzpharma.com"):
         require(endpoint not in image, f"Unexpected executable endpoint: {endpoint.decode()}")
+    # The Swift literal must end here. Reject a different label or an appended query.
+    require(PUBLIC_LABEL_URL + b"\0" in image, "Missing the approved DailyMed label URL")
 
 
 def libraries(binary):
@@ -268,6 +276,7 @@ def verify_application(app, settings, signed):
             "Unexpected nested app or Watch content")
     info = plistlib.loads((app / "Info.plist").read_bytes())
     check_file_access(info)
+    check_public_credit(info)
     for key, expected in {
         "CFBundleIdentifier": BUNDLE_ID, "CFBundleExecutable": "DoseTap",
         "CFBundleSupportedPlatforms": ["iPhoneOS"], "UIDeviceFamily": [1],

@@ -208,10 +208,28 @@ class PackagingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release.phone_package(changed)
 
+    def test_public_owner_credit_matches_the_store_record(self):
+        key = "NSHumanReadableCopyright"
+        release.check_public_credit({key: "Copyright © 2025 Kevin Dial. All rights reserved."})
+        for stale in ({}, {key: "Copyright © 2026 DoseTap. All rights reserved."}):
+            with self.assertRaisesRegex(ValueError, "copyright"):
+                release.check_public_credit(stale)
+
+    def test_label_must_be_the_public_dailymed_record(self):
+        url = b"https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=1e0ae43a-037f-42af-8e23-a0e51d75abe8"
+        with tempfile.TemporaryDirectory() as temp, patch.object(release.subprocess, "check_output", return_value=""):
+            executable = Path(temp) / "app"
+            for bad in (b"", url[:-1], url + b"&entry=123", url.replace(b"https:", b"http:")):
+                executable.write_bytes(bad + b"\0")
+                with self.assertRaisesRegex(ValueError, "DailyMed"):
+                    release.verify_local_binary(executable, "")
+            executable.write_bytes(url + b"\0")
+            release.verify_local_binary(executable, "")
+
     def test_rejects_transport_in_final_binary(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(release.subprocess, "check_output") as read:
             executable = Path(temp) / "app"
-            executable.write_bytes(b"test")
+            executable.write_bytes(release.PUBLIC_LABEL_URL + b"\0")
             for symbol in ("NSURLSession", "_nw_connection_start", "_connect", "MCNearbyService"):
                 read.return_value = symbol
                 with self.assertRaises(ValueError):
@@ -223,7 +241,7 @@ class PackagingTests(unittest.TestCase):
                     release.verify_local_binary(executable, framework + ".framework")
             for marker in (b"api.dosetap.com", b"--release-artifact-smoke", b"release-artifact-first-ui-v1.txt",
                            b"https://pp.jazzpharma.com/pi/xywav.en.USPI.pdf"):
-                executable.write_bytes(marker)
+                executable.write_bytes(marker + b"\0" + release.PUBLIC_LABEL_URL + b"\0")
                 with self.assertRaises(ValueError):
                     release.verify_local_binary(executable, "")
 
@@ -260,12 +278,13 @@ class PackagingTests(unittest.TestCase):
             archive = Path(temp)
             app = archive / "Products/Applications/DoseTap.app"
             app.mkdir(parents=True)
-            (app / "DoseTap").touch()
+            (app / "DoseTap").write_bytes(release.PUBLIC_LABEL_URL + b"\0")
             privacy = (release.ROOT / "ios/DoseTap/PrivacyInfo.xcprivacy").read_bytes()
             (app / "PrivacyInfo.xcprivacy").write_bytes(privacy)
             info = dict(CFBundleIdentifier="com.dosetap.ios", CFBundleExecutable="DoseTap",
                         CFBundleSupportedPlatforms=["iPhoneOS"], UIDeviceFamily=[1],
                         CFBundleShortVersionString="1.2.3", CFBundleVersion="99",
+                        NSHumanReadableCopyright="Copyright © 2025 Kevin Dial. All rights reserved.",
                         ITSAppUsesNonExemptEncryption=False, NSHealthShareUsageDescription="Read sleep records",
                         NSHealthUpdateUsageDescription=release.HEALTH_UPDATE_PURPOSE)
 
@@ -281,6 +300,7 @@ class PackagingTests(unittest.TestCase):
                                dict(NSHealthShareUsageDescription=""), dict(NSHealthUpdateUsageDescription=""),
                                dict(NSHealthUpdateUsageDescription="Writes health data"),
                                dict(CFBundleVersion="98"), dict(DOSETAP_CERT_PINS=""),
+                               dict(NSHumanReadableCopyright="Copyright © 2026 DoseTap. All rights reserved."),
                                dict(ITSAppUsesNonExemptEncryption=True), dict(NSLocalNetworkUsageDescription="test"),
                                dict(NSBonjourServices=[]), dict(NSAppTransportSecurity={}),
                                dict(CFBundleSupportedPlatforms=["iPhoneSimulator"]),
