@@ -119,11 +119,11 @@ public extension SessionRepository {
         }
     }
 
-    func prepareWorkWarningUITestSession(working: Bool = true) {
+    func prepareWorkWarningUITestSession(working: Bool = true, elapsedMinutes: Int = 180) {
         AlarmService.shared.resetForNewSession(closingSessionId: currentSessionIdString())
         clearTonight()
         let now = clock()
-        let firstDose = now.addingTimeInterval(-180 * 60)
+        let firstDose = now.addingTimeInterval(-Double(elapsedMinutes) * 60)
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZoneProvider()
         let firstMinutes = calendar.component(.hour, from: firstDose) * 60 + calendar.component(.minute, from: firstDose)

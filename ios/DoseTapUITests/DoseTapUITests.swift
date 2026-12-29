@@ -81,6 +81,13 @@ final class DoseTapUITests: XCTestCase {
         if name.contains("testWorkWarningTargetSelector") { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"] }
         if name.contains("testWorkWarning") { app.launchArguments.append("--uitesting-work-warning") }
         if name.contains("testDose2Confirmation") || name.contains("testReviewedNightWindow") { app.launchArguments.append("--uitesting-dose2-confirmation") }
+        if name.contains("testBedtime") {
+            app.launchEnvironment["DOSETAP_DAYTIME_TEST_ID"] = UUID().uuidString
+            app.launchArguments += ["--uitesting-dose2-confirmation", "-selectedTheme", "Night Mode", "-automaticNightModeEnabled", "NO"]
+            if name.contains("Late") { app.launchArguments.append("--uitesting-late-dose2") }
+            if name.contains("Early") { app.launchArguments.append("--uitesting-early-dose2") }
+            if name.contains("LargeText") { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
+        }
         if name.contains("FromAlarmScreen") { app.launchArguments.append("--uitesting-alarm-ringing") }
         if name.contains("testReviewedNightWindow") { app.launchArguments += ["-healthkit_enabled", "NO"] }
         if name.contains("testReviewedDoseSleepMetrics") { app.launchArguments += ["--uitesting-dose-sleep", "-setup_completed_v2", "YES"] }
@@ -1476,6 +1483,95 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(app.buttons["dose1-confirm-record"].waitForExistence(timeout: 8)); revealDose1(interval)
         XCTAssertEqual(interval.value as? String, "Selected", "Explicit usual preference survives restart")
         app.buttons["dose1-close-review"].tap()
+    }
+
+    private func openBedtimeReview() -> XCUIElement {
+        let action = app.buttons["dose-primary-action"]
+        XCTAssertTrue(action.waitForExistence(timeout: 15))
+        for _ in 0..<8 where !action.isHittable { app.swipeUp() }
+        action.tap()
+        let hold = app.buttons["dose2-hold-record"]
+        XCTAssertTrue(hold.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.textViews.firstMatch.exists)
+        XCTAssertFalse(app.switches.firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["Reason"].exists)
+        XCTAssertFalse(app.datePickers.firstMatch.exists)
+        return hold
+    }
+
+    func testBedtimeLateShortPressAndEarlierHold() {
+        let hold = openBedtimeReview()
+        XCTAssertTrue(hold.label.contains("Late"))
+        app.buttons["dose2-wake-alarm"].tap()
+        XCTAssertEqual(app.buttons["dose2-wake-alarm"].value as? String, "Selected")
+        captureDashboard("Late dose with no bedtime questionnaire")
+        hold.press(forDuration: 0.6)
+        XCTAssertTrue(hold.isHittable)
+        app.buttons["Earlier tonight"].tap()
+        XCTAssertTrue(app.datePickers.firstMatch.waitForExistence(timeout: 3))
+        app.buttons["30m ago"].tap()
+        XCTAssertFalse(hold.label.contains("Late"), "The occurrence is back within the window")
+        XCTAssertTrue(hold.isHittable)
+        hold.press(forDuration: 3.35)
+        XCTAssertTrue(hold.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["dose-primary-action"].exists)
+    }
+
+    func testBedtimeLateCancelAndMissed() {
+        let hold = openBedtimeReview()
+        hold.press(forDuration: 0.3, thenDragTo: app.navigationBars.firstMatch, withVelocity: .fast, thenHoldForDuration: 3.2)
+        XCTAssertTrue(hold.exists, "Dragging away must cancel the hold")
+        app.buttons["dose2-exception-cancel"].tap()
+        let action = app.buttons["dose-primary-action"]
+        XCTAssertTrue(action.waitForExistence(timeout: 5))
+        action.tap()
+        let missed = app.buttons["dose2-mark-missed"]
+        XCTAssertTrue(missed.waitForExistence(timeout: 4))
+        missed.tap()
+        XCTAssertTrue(missed.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(action.waitForNonExistence(timeout: 5), "An explicit miss moves Tonight to morning closeout")
+        XCTAssertTrue(app.buttons["tonight-edit-doses"].exists, "Corrections remain available")
+        XCTAssertFalse(app.buttons["dose2-skip"].exists)
+    }
+
+    func testBedtimeEarlyHoldAndBackgroundCancellation() {
+        let hold = openBedtimeReview()
+        XCTAssertTrue(hold.label.contains("Early"))
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(hold.waitForNonExistence(timeout: 5))
+        app.buttons["dose-primary-action"].tap()
+        XCTAssertTrue(hold.waitForExistence(timeout: 5))
+        app.buttons["dose2-wake-natural"].tap()
+        hold.press(forDuration: 3.4)
+        XCTAssertTrue(hold.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["dose-primary-action"].exists)
+    }
+
+    func testBedtimeLateLargeText() {
+        let hold = openBedtimeReview()
+        XCTAssertTrue(hold.isHittable)
+        captureDashboard("Late dose at accessibility text size")
+        hold.press(forDuration: 3.4)
+        XCTAssertTrue(hold.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["dose-primary-action"].exists)
+    }
+
+    func testBedtimeSkipConfirmOrCancelWithoutReason() {
+        let skip = app.buttons["dose2-skip"]
+        XCTAssertTrue(skip.waitForExistence(timeout: 15))
+        for _ in 0..<5 where !skip.isHittable { app.swipeUp() }
+        skip.tap()
+        let missed = app.buttons["dose2-mark-missed"]
+        XCTAssertTrue(missed.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.textViews.firstMatch.exists)
+        XCTAssertFalse(app.buttons["dose2-hold-record"].exists)
+        app.buttons["dose2-exception-cancel"].tap()
+        XCTAssertTrue(skip.waitForExistence(timeout: 4))
+        skip.tap()
+        XCTAssertTrue(missed.waitForExistence(timeout: 4))
+        missed.tap()
+        XCTAssertTrue(skip.waitForNonExistence(timeout: 5))
     }
 
     func testDose2ConfirmationCancelBackgroundAndExplicitSave() throws {

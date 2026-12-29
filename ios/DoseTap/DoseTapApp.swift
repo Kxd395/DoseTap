@@ -110,8 +110,10 @@ struct DoseTapApp: App {
             UserSettingsManager.shared.targetIntervalMinutes = 165
             UserSettingsManager.shared.soundEnabled = false
             let repository = SessionRepository.shared
+            let args = ProcessInfo.processInfo.arguments
             repository.prepareWorkWarningUITestSession(
-                working: !ProcessInfo.processInfo.arguments.contains("--uitesting-dose2-confirmation")
+                working: args.contains("--uitesting-work-warning"),
+                elapsedMinutes: args.contains("--uitesting-late-dose2") ? 255 : (args.contains("--uitesting-early-dose2") ? 105 : 180)
             )
         }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-alarm-ringing") {
