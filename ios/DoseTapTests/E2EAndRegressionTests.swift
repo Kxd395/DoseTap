@@ -1525,6 +1525,48 @@ extension EncryptedRestoreRecoveryTests {
         }
     }
 
+    func testStoreOpeningRecognizesTransferredSetupBeforeCreatingDiary() throws {
+        let dir = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let setup = SetupWizardService.setupCompletedKey
+        for (prior, legacy, expected) in [(true, false, true), (nil, true, true),
+                                          (false, true, false), (nil, false, false)] as [(Bool?, Bool, Bool)] {
+            let suite = UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            if let prior { defaults.set(prior, forKey: setup) }
+            if legacy { defaults.set(Data("[]".utf8), forKey: "user_medications_json") }
+            let path = dir.appendingPathComponent(suite).path
+            let store = EventStorage(dbPath: path, medicationFaultInjector: nil, recoveryNoticeDefaults: defaults)
+            XCTAssertNotNil(store.db)
+            XCTAssertNil(store.databaseInitializationFailure)
+            XCTAssertEqual(defaults.bool(forKey: setup), expected)
+            XCTAssertEqual(defaults.bool(forKey: DiaryRecoveryNotice.key), expected)
+        }
+    }
+
+    func testStoreOpeningAfterInterruptedRollbackDoesNotReportMissingDiary() throws {
+        let dir = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: SetupWizardService.setupCompletedKey)
+        for marked in [true, false] {
+            let files = RestoreFiles(dir.appendingPathComponent(UUID().uuidString).path)
+            try seedSnapshot(files.backup, old)
+            if marked { try files.writeMarker(files.digest(files.backup)) }
+            XCTAssertFalse(try files.exists(files.live))
+            let store = EventStorage(dbPath: files.live.path, medicationFaultInjector: nil, recoveryNoticeDefaults: defaults)
+            try check(store, old)
+            XCTAssertFalse(try files.exists(files.backup))
+            XCTAssertFalse(try files.exists(files.marker))
+            XCTAssertFalse(defaults.bool(forKey: DiaryRecoveryNotice.key))
+        }
+    }
+
     func testStorePolicyReappliesOnOpenAndCoversJournal() throws {
         try fixture { dir, _ in
             let live = dir.appendingPathComponent("live")

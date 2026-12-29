@@ -214,6 +214,63 @@ final class ExcelExportTests: XCTestCase {
         for url in [unrelated, wrongType, link] { XCTAssertTrue(fm.fileExists(atPath: url.path)) }
     }
 
+    func testInterruptedSQLiteStagesAreRemovedOnlyWithinTemporaryRoot() throws {
+        let fm = FileManager.default
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let temp = root.appendingPathComponent("staging", isDirectory: true)
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let prefix = "dosetap-backup-stage-"
+        let name = prefix + UUID().uuidString + ".sqlite"
+        let orphans = ["", "-wal", "-shm", "-journal"].map { temp.appendingPathComponent(name + $0) }
+            + [temp.appendingPathComponent(prefix + UUID().uuidString.lowercased() + ".sqlite-wal")]
+        let folder = temp.appendingPathComponent(prefix + UUID().uuidString + ".sqlite", isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        let kept = [
+            root.appendingPathComponent(name), folder.appendingPathComponent(name),
+            temp.appendingPathComponent(prefix + String(repeating: "-", count: 36) + ".sqlite"),
+            temp.appendingPathComponent(name + "-journal.bak"), temp.appendingPathComponent(name + "-wal\n"),
+            temp.appendingPathComponent("dosetap_events.sqlite-wal"), temp.appendingPathComponent("live.pre-restore.bak")
+        ]
+        for url in orphans + kept { try Data("synthetic".utf8).write(to: url) }
+        let link = temp.appendingPathComponent(prefix + UUID().uuidString + ".sqlite-shm")
+        try fm.createSymbolicLink(at: link, withDestinationURL: kept[0])
+        let linkedRoot = root.appendingPathComponent("linked")
+        try fm.createSymbolicLink(at: linkedRoot, withDestinationURL: temp)
+        XCTAssertEqual(SettingsStagedExportStorage.cleanupStaleStagedExports(in: temp), 0)
+        let files = RestoreFiles(root.appendingPathComponent("live.sqlite").path)
+        XCTAssertThrowsError(try files.withBackupStage(in: linkedRoot) { _ in XCTFail("Followed linked root") })
+        XCTAssertEqual(SettingsStagedExportStorage.cleanupStaleStagedExports(
+            in: linkedRoot, includeInterruptedShares: true), 0)
+        XCTAssertEqual(SettingsStagedExportStorage.cleanupStaleStagedExports(
+            in: temp, includeInterruptedShares: true), orphans.count)
+        for url in orphans { XCTAssertFalse(fm.fileExists(atPath: url.path)) }
+        for url in kept + [link] { XCTAssertEqual(try Data(contentsOf: url), Data("synthetic".utf8)) }
+    }
+
+    func testBackupStageSweepsPriorOrphansAndRemovesSidecarsOnSuccessAndFailure() throws {
+        let fm = FileManager.default
+        let temp = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: temp, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: temp) }
+        let share = temp.appendingPathComponent("DoseTap-backup-2026-12-22T12-01-09Z.dosetapbackup")
+        let orphan = temp.appendingPathComponent("dosetap-backup-stage-\(UUID().uuidString).sqlite-journal")
+        for file in [share, orphan] { try Data("synthetic".utf8).write(to: file) }
+        let files = RestoreFiles(temp.appendingPathComponent("live.sqlite").path)
+        for fail in [false, true] {
+            do {
+                try files.withBackupStage(in: temp) { stage in
+                    XCTAssertFalse(fm.fileExists(atPath: orphan.path))
+                    XCTAssertTrue(try files.exists(stage))
+                    for sidecar in files.sidecars(stage) { try Data("synthetic".utf8).write(to: sidecar) }
+                    if fail { throw EncryptedBackupError.cryptoFailure }
+                }
+                XCTAssertFalse(fail)
+            } catch EncryptedBackupError.cryptoFailure { XCTAssertTrue(fail) }
+            XCTAssertEqual(try fm.contentsOfDirectory(atPath: temp.path), [share.lastPathComponent])
+        }
+    }
+
     func testStagedExportProtectionAndScopedCleanupPreserveUserFiles() throws {
         let fm = FileManager.default
         let sandbox = fm.temporaryDirectory.appendingPathComponent("staged-export-test-\(UUID().uuidString)", isDirectory: true)

@@ -75,6 +75,7 @@ enum SettingsStagedExportStorage {
     // Called only at cold launch or after an explicit reset. Normal Settings
     // refreshes must never remove a backup or report from an open share sheet.
     private static func interruptedShareType(_ name: String) -> FileAttributeType? {
+        if RestoreFiles.isBackupStageName(name) { return .typeRegular }
         let prefix = "PhysicianReview-"
         if name.hasPrefix(prefix) {
             let suffix = String(name.dropFirst(prefix.count))
@@ -138,6 +139,9 @@ enum SettingsStagedExportStorage {
     ) -> Bool {
         guard isRemovableStagedExport(url, in: tempDirectory, includeInterruptedShares: includeInterruptedShares)
         else { return false }
+        if RestoreFiles.isBackupStageName(url.lastPathComponent) {
+            return RestoreFiles.removeBackupStage(url.lastPathComponent, in: tempDirectory)
+        }
         do {
             try FileManager.default.removeItem(at: url.standardizedFileURL)
             return true

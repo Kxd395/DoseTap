@@ -142,7 +142,8 @@ public class EventStorage {
         dbPath: String,
         medicationFaultInjector: MedicationStorageFaultInjector?,
         excludeLiveDiaryFromBackup: Bool? = nil,
-        keepsCloudDeletionQueue: Bool? = nil
+        keepsCloudDeletionQueue: Bool? = nil,
+        recoveryNoticeDefaults: UserDefaults? = nil
     ) {
         self.dbPath = dbPath
         self.medicationFaultInjector = medicationFaultInjector
@@ -150,8 +151,20 @@ public class EventStorage {
         if let excludeLiveDiaryFromBackup { self.excludeLiveDiaryFromBackup = excludeLiveDiaryFromBackup }
         if let keepsCloudDeletionQueue { self.keepsCloudDeletionQueue = keepsCloudDeletionQueue }
         #endif
-        if recoverInterruptedRestoreIfNeeded() { return }
+        // The app delegate can open the Store diary before DoseTapApp.init runs.
+        if let defaults = recoveryNoticeDefaults {
+            DiaryRecoveryNotice.migrateSetupIfNeeded(defaults: defaults)
+        }
+        let completedSetup = recoveryNoticeDefaults?.bool(forKey: SetupWizardService.setupCompletedKey) == true
+        let opening = recoverInterruptedRestoreIfNeeded()
+        guard opening != .handledByRecovery else { return }
         if openDatabase(), createTables() {
+            if let defaults = recoveryNoticeDefaults {
+                DiaryRecoveryNotice.recordOpening(
+                    defaults: defaults, completedSetup: completedSetup, existed: opening == .existing,
+                    opened: databaseInitializationFailure == nil && db != nil
+                )
+            }
             storageLog.info("EventStorage initialized at: \(self.dbPath)")
         }
     }
@@ -237,14 +250,9 @@ public class EventStorage {
         let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let database = documentsPath.appendingPathComponent("dosetap_events.sqlite")
         #if DOSETAP_IPHONE_ONLY
-        let existed = FileManager.default.fileExists(atPath: database.path)
-        #endif
+        self.init(dbPath: database.path, medicationFaultInjector: nil, recoveryNoticeDefaults: .standard)
+        #else
         self.init(dbPath: database.path)
-        #if DOSETAP_IPHONE_ONLY
-        DiaryRecoveryNotice.recordOpening(
-            defaults: .standard, completedSetup: UserDefaults.standard.bool(forKey: SetupWizardService.setupCompletedKey),
-            existed: existed, opened: databaseInitializationFailure == nil && db != nil
-        )
         #endif
     }
 
