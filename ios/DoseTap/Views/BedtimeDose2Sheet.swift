@@ -237,7 +237,6 @@ struct WorkTargetNotice: View {
     let repository: SessionRepository
     let onAdjusted: () -> Void
     @State private var showAdjustments = false
-    @State private var changingWake = false
     @State private var wakeTime = Date()
     @State private var error: String?
 
@@ -264,11 +263,11 @@ struct WorkTargetNotice: View {
                     .buttonStyle(.borderless)
                     .accessibilityIdentifier("dose2-date-not-working")
                     .accessibilityLabel("I'm Not Working \(warning.dateLabel)")
-                Button("Change this date's wake time") {
-                    wakeTime = warning.requiredWake
-                    changingWake = true
+                NavigationLink {
+                    wakeEditor
+                } label: {
+                    Text("Change this date's wake time")
                 }
-                .buttonStyle(.borderless)
                 .accessibilityIdentifier("dose2-date-change-wake")
                 .accessibilityLabel("Change \(warning.dateLabel)'s Wake Time")
                 Text("Changing your schedule leaves Dose 2 unrecorded.")
@@ -276,33 +275,27 @@ struct WorkTargetNotice: View {
                 if let error { Text(error) }
             }
         }
-        .sheet(isPresented: $changingWake) {
-            NavigationStack {
-                Form {
-                    DatePicker("Required wake", selection: $wakeTime, displayedComponents: .hourAndMinute)
-                        .datePickerStyle(.wheel)
-                        .labelsHidden()
-                        .accessibilityLabel("Required wake time")
-                        .environment(\.timeZone, TimeZone(identifier: warning.timeZoneIdentifier) ?? .current)
-                    Text("\(warning.dateLabel) · \(warning.timeZoneIdentifier). This changes only this date and leaves Dose 2 unrecorded.")
-                    if let error { Text(error) }
-                }
-                .safeAreaInset(edge: .bottom) {
-                    Button("Save Wake Time") { save(working: true) }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-                        .padding()
-                }
-                .navigationTitle("Change Wake Time")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { changingWake = false }
-                    }
-                }
-            }
-            .nightModePresentation()
+    }
+
+    private var wakeEditor: some View {
+        Form {
+            DatePicker("Required wake", selection: $wakeTime, displayedComponents: .hourAndMinute)
+                .datePickerStyle(.wheel)
+                .labelsHidden()
+                .accessibilityLabel("Required wake time")
+                .environment(\.timeZone, TimeZone(identifier: warning.timeZoneIdentifier) ?? .current)
+            Text("\(warning.dateLabel) · \(warning.timeZoneIdentifier). This changes only this date and leaves Dose 2 unrecorded.")
+            if let error { Text(error) }
         }
+        .safeAreaInset(edge: .bottom) {
+            Button("Save Wake Time") { save(working: true) }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .padding()
+        }
+        .navigationTitle("Change Wake Time")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { wakeTime = warning.requiredWake }
     }
 
     private func save(working: Bool) {
@@ -311,7 +304,6 @@ struct WorkTargetNotice: View {
         let minutes = working ? calendar.component(.hour, from: wakeTime) * 60 + calendar.component(.minute, from: wakeTime) : nil
         let result = repository.changeWorkWakeDate(warning, isWorking: working, wakeMinutes: minutes)
         if result.isCommitted {
-            changingWake = false
             onAdjusted()
         } else {
             error = result.failure?.detail ?? "Schedule was not saved. Please retry."
