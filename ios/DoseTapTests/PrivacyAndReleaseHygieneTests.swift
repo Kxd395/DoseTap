@@ -162,6 +162,10 @@ final class PrivacyAndReleaseHygieneTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: key), json)
         XCTAssertFalse(unavailable.set(Data("[]".utf8), forKey: key))
         XCTAssertEqual(defaults.string(forKey: key), json)
+        try FileManager.default.removeItem(at: file)
+        XCTAssertEqual(try unavailable.readData(forKey: key), Data(json.utf8))
+        XCTAssertNil(defaults.object(forKey: key))
+        XCTAssertEqual(try file.appendingPathComponent(key).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
     }
 
     private func makeModel() -> DashboardAnalyticsModel {

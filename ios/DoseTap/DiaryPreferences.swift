@@ -110,7 +110,18 @@ struct DiaryPreferences {
                     }
                 }
                 return data
-            } catch CocoaError.fileReadNoSuchFile { }
+            } catch CocoaError.fileReadNoSuchFile {
+                // First migration, with no protected copy yet.
+            } catch {
+                // A regular file occupying the container path makes migration
+                // impossible, but also proves there is no protected child to
+                // supersede the original. Never fall back for a locked or
+                // unreadable directory, or for a corrupt preference file.
+                guard (try? directory.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+                    throw error
+                }
+                return legacy(key)
+            }
             guard let data = legacy(key) else { return nil }
             // Keep the previous value until a protected copy has been verified.
             _ = write(data, to: file)
