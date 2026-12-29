@@ -363,31 +363,44 @@ final class DoseTapUITests: XCTestCase {
         launchApp()
         let start = Date()
         app.buttons["Dashboard"].tap()
-        let heading = app.staticTexts["Dose timing"]
-        let visible = heading.waitForExistence(timeout: 5) && heading.isHittable
+        // The redesigned Overview opens with the status and sleep summary.
+        // Dose timing follows the summary and provider cards in this scroll view.
+        let summary = app.descendants(matching: .any).matching(identifier: "dashboard-hero-sleep").firstMatch
+        let visible = summary.waitForExistence(timeout: 10) && summary.isHittable
         captureDashboard("Recovery landing " + size)
         let timing = XCTAttachment(string: "Dashboard tap to summary probe: \(Date().timeIntervalSince(start)) seconds; visible=\(visible)")
         timing.name = "Recovery landing timing"; timing.lifetime = .keepAlways; add(timing)
         XCTAssertTrue(visible, "The initial dashboard must show recorded-night information without menu navigation or scrolling")
-        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "dashboard-timing-count").firstMatch.isHittable,
-            "A summary value, not just a heading, must fit on the initial screen")
+        XCTAssertTrue(summary.label.contains("Avg Sleep"))
+        XCTAssertTrue(summary.label.contains(where: { $0.isNumber }), "The initial sleep summary must expose its recorded value")
         let controls = app.buttons["dashboard-view-picker"]
         XCTAssertTrue(controls.isHittable)
         XCTAssertLessThan(controls.frame.height, app.frame.height * 0.18, "Navigation must leave room for data at large text sizes")
+        let heading = app.staticTexts["Dose timing"]
+        let metric = app.descendants(matching: .any).matching(identifier: "dashboard-timing-count").firstMatch
+        revealDashboardElement(heading, title: "Dose timing", scrollAtEdge: true)
+        revealDashboardElement(metric, title: "Plotted nights", scrollAtEdge: true)
+        XCTAssertTrue(metric.label.contains("nights"))
         if size == "UICTContentSizeCategoryL" {
-            XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "dashboard-interval-points").firstMatch.isHittable,
-                "The default text layout must show the trend without scrolling")
+            let chart = app.descendants(matching: .any).matching(identifier: "dashboard-interval-points").firstMatch
+            revealDashboardElement(chart, title: "Timing trend", scrollAtEdge: true)
+            XCTAssertTrue(chart.isHittable)
         }
-        XCUIDevice.shared.orientation = .landscapeLeft
+        XCUIDevice.shared.orientation = .landscapeRight
         defer { XCUIDevice.shared.orientation = .portrait }
-        let rotated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in self.app.frame.width > self.app.frame.height }, object: app)
+        let window = app.windows.firstMatch
+        let rotated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let bounds = window.frame
+            return bounds.height > 0 && bounds.width > bounds.height
+        }, object: window)
         wait(for: [rotated], timeout: 10)
         XCTAssertTrue(controls.isHittable)
-        XCTAssertLessThan(controls.frame.height, app.frame.height * 0.30)
-        let metric = app.descendants(matching: .any).matching(identifier: "dashboard-timing-count").firstMatch
+        XCTAssertLessThan(controls.frame.height, window.frame.height * 0.30)
+        let overview = app.scrollViews["dashboard-overview"]
+        revealDashboardElement(metric, title: "Landscape plotted nights", scrollAtEdge: true, fullyVisibleIn: overview)
         let fits = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            let viewport = self.app.scrollViews["dashboard-overview"].frame.intersection(self.app.frame)
-            return metric.exists && metric.frame.minY >= viewport.minY && metric.frame.maxY <= viewport.maxY
+            let viewport = overview.frame.intersection(window.frame)
+            return metric.exists && metric.isHittable && metric.frame.minY >= viewport.minY && metric.frame.maxY <= viewport.maxY
         }, object: app)
         wait(for: [fits], timeout: 5)
         captureDashboard("Recovery landscape " + size)
@@ -2562,17 +2575,20 @@ final class DoseTapUITests: XCTestCase {
         let element = app.staticTexts.matching(NSPredicate(format: prefix ? "label BEGINSWITH %@" : "label == %@", title)).firstMatch
         revealDashboardElement(element, title: title)
     }
-    private func revealDashboardElement(_ element: XCUIElement, title: String, scrollAtEdge: Bool = false) {
+    private func revealDashboardElement(_ element: XCUIElement, title: String, scrollAtEdge: Bool = false,
+                                        fullyVisibleIn container: XCUIElement? = nil) {
         for _ in 0..<60 {
-            if element.exists && element.isHittable { return }
+            if container == nil && element.exists && element.isHittable { return }
             let data = app.scrollViews["dashboard-data-review"]
-            let viewport = data.exists ? data : app.scrollViews.firstMatch
+            let viewport = container ?? (data.exists ? data : app.scrollViews.firstMatch)
             guard viewport.exists else { break }
             let bounds = viewport.frame.intersection(app.frame)
             let tab = app.buttons["Dashboard"]
             let bottom = tab.exists ? min(bounds.maxY, tab.frame.minY) : bounds.maxY
             let height = bottom - bounds.minY
             guard height > 40 else { break }
+            if container != nil, element.exists, element.isHittable,
+               element.frame.minY >= bounds.minY, element.frame.maxY <= bottom { return }
             let downward = element.exists && element.frame.midY < bounds.minY + height / 2
             let origin = app.coordinate(withNormalizedOffset: .zero)
             let center = bounds.minY + height / 2
