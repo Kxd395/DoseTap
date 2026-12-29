@@ -993,9 +993,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
             return false
         }
         let marksFinalWake = (finalWake || normalizeStoredEventType(eventType) == "wake_final")
-            && (dose1Time.map { first in
-                timestamp >= first || EventStorage.isUnknownFirstDoseAnchor(first, in: checkedActiveDoseEvents)
-            } ?? true)
+            && canFinalizeWithWake(at: timestamp)
         do {
             guard expectedSessionId == nil || expectedSessionId == currentSessionIdString() else { throw EventStorage.LocalEventWriteError.notCommitted }
             guard timestamp.timeIntervalSince1970.isFinite, CanonicalDoseEventType(canonicalizing: eventType) == nil else {

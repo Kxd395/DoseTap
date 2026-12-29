@@ -51,11 +51,15 @@ extension SessionRepository {
         try storage.sessionPresentation(sessionID: sessionID, date: date, since: dose1Time)
     }
 
+    /// A documented unknown time is only a sort key. Missing or conflicting rows do not qualify.
+    func canFinalizeWithWake(at wake: Date) -> Bool {
+        guard let first = dose1Time else { return true }
+        return wake >= first || EventStorage.isUnknownFirstDoseAnchor(first, in: checkedActiveDoseEvents)
+    }
+
     /// A wake logged before a later Dose 1 does not end that dose's reminders.
     var finalWakeForDose1: Date? {
-        guard let wakeFinalTime, let dose1Time,
-              wakeFinalTime >= dose1Time || EventStorage.isUnknownFirstDoseAnchor(dose1Time, in: checkedActiveDoseEvents)
-        else { return nil }
+        guard dose1Time != nil, let wakeFinalTime, canFinalizeWithWake(at: wakeFinalTime) else { return nil }
         return wakeFinalTime
     }
 
