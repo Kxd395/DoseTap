@@ -50,6 +50,12 @@ else
   warn "tools/check_app_version.sh not found; skipping app version/build check"
 fi
 
+if bash tools/check_readiness_audit.sh; then
+  pass "Readiness receipt covers this version and build"
+else
+  fail "Verify the version audit receipt and full Git history. See tools/readiness_audit.md"
+fi
+
 # ─── 3. SSOT integrity ──────────────────────────────────────────
 if [[ -f "tools/ssot_check.sh" ]]; then
   if bash tools/ssot_check.sh >/dev/null 2>&1; then

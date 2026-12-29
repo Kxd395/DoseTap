@@ -117,6 +117,13 @@ Core watch protocol, presentation, validator, session-boundary, cooldown, and qu
 
 ## Documentation and repository guards
 
+For the [version audit gate](../tools/readiness_audit.md), use macOS with full Git history. Test the reader against a disposable Xcode configuration and a fictional audit, then check the current version receipt.
+
+```bash
+python3 -B tools/tests/readiness_audit_test.py
+bash tools/check_readiness_audit.sh
+```
+
 ```bash
 bash tools/doc_lint.sh
 bash tools/ssot_check.sh
