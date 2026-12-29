@@ -12,6 +12,14 @@ final class DoseTapUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         app = XCUIApplication()
         app.launchArguments = ["--uitesting"]
+        if name.contains("testMissedMorning") {
+            app.launchArguments += ["--uitesting-missed-morning", "-setup_completed_v2", "YES",
+                                    "-healthkit_enabled", "NO", "-whoop_enabled", "NO"]
+            app.launchEnvironment["DOSETAP_DAYTIME_TEST_ID"] = UUID().uuidString
+            if name.contains("LargeText") {
+                app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+            }
+        }
         if name.contains("testMissingDiaryRecovery") {
             app.launchArguments += ["-missingDiaryAfterDeviceSetup", "YES", "-setup_completed_v2", "YES",
                                     "-healthkit_enabled", "NO", "-whoop_enabled", "NO"]
@@ -4212,6 +4220,37 @@ final class DoseTapDiaryHistoryUITests: XCTestCase {
 }
 
 extension DoseTapUITests {
+    func testMissedMorningRestoresTonightWithoutNewDose() { missedMorningJourney() }
+    func testMissedMorningRestoresTonightLargeText() { missedMorningJourney() }
+
+    private func missedMorningJourney() {
+        let finish = app.buttons["tonight-finish-morning"]
+        let completed = app.descendants(matching: .any)["tonight-verified-closed-night"].firstMatch
+        XCTAssertTrue(finish.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["tonight-retry-evidence"].exists)
+        XCTAssertFalse(app.buttons["dose-primary-action"].exists)
+        XCTAssertFalse(app.buttons["tonight-record-extra-dose"].exists)
+        captureDashboard("Missed morning keeps the correct night available")
+        finish.tap()
+        XCTAssertTrue(app.navigationBars["Morning Check-In"].waitForExistence(timeout: 8))
+        let submit = app.buttons["morning-check-in-submit"]
+        XCTAssertTrue(submit.waitForExistence(timeout: 8))
+        submit.tap()
+        XCTAssertTrue(completed.waitForExistence(timeout: 8))
+        XCTAssertFalse(finish.exists)
+        app.terminate()
+        launchApp()
+        XCTAssertTrue(completed.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["dose-primary-action"].exists)
+        XCTAssertFalse(app.buttons["tonight-record-extra-dose"].exists)
+        captureDashboard("Saved morning after restart")
+        for id in ["tonight-review-closed", "manage-bottle-supply", "tonight-daytime-record"] {
+            let item = app.buttons[id]
+            revealDashboardElement(item, title: id)
+            XCTAssertTrue(item.isHittable, id)
+        }
+    }
+
     func testDaytimeIndependentCheckInPersists() throws {
         func reveal(_ element: XCUIElement, down: Bool = false) {
             let interior = app.frame.insetBy(dx: 0, dy: app.frame.height * 0.18)

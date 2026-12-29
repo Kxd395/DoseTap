@@ -777,37 +777,31 @@ struct IncompleteSessionBanner: View {
 struct MorningCheckInCompactCard: View {
     let checkIn: StoredMorningCheckIn
     let onEdit: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
     
     var body: some View {
         Button {
             onEdit()
         } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "sun.max.fill")
-                    .font(.title3)
-                    .foregroundColor(.green)
-                
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Morning check-in logged")
+            VStack(alignment: .leading, spacing: 6) {
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                    : AnyLayout(HStackLayout(spacing: 8))
+                layout {
+                    Label("Morning check-in logged", systemImage: "checkmark.circle.fill")
                         .font(.subheadline.bold())
-                    Text("Sleep \(AppFormatters.compactRating(checkIn.sleepQuality))/5 · Mood: \(checkIn.mood) · Readiness: \(checkIn.readinessForDay)/5")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !typeSize.isAccessibilitySize { Spacer(minLength: 2) }
+                    Text("Edit")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
                 }
-                
-                Spacer()
-                
-                Text("Edit")
-                    .font(.caption.bold())
+                Text("Sleep \(AppFormatters.compactRating(checkIn.sleepQuality))/5 · Mood: \(checkIn.mood) · Readiness: \(checkIn.readinessForDay)/5")
+                    .font(.caption)
                     .foregroundColor(.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(
-                        Capsule()
-                            .fill(Color(.tertiarySystemFill))
-                    )
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
             .background(
                 RoundedRectangle(cornerRadius: 12)

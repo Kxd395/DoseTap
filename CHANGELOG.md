@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 0.5.4 (122) iPhone TestFlight candidate
 
+- Keep Tonight useful between the morning cutoff and 6 PM. Finish a missed check-in against its original night, review recorded times, prepare for the upcoming night, and use bottle tracking, daytime records and weekly insights without starting another dose record.
 - Save a late morning check-in and both session statuses together. Keep the original end time and block duplicate, stale or ambiguous submissions.
 - Keep the bottle form steady when the ten-second quick Undo expires. Later taps ask for confirmation.
 - Enter medication choices, preparation amounts, stock and prescription details explicitly. A forecast requires confirmed supply and an effective plan. Calendar reminders are available without an estimate.

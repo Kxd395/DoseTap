@@ -50,6 +50,27 @@ Morning completion remains reachable below the scrolling form and above the
 keyboard. One submission owner retains save failures, retry, reminder warnings
 and explicit History confirmation; closing alone still does not save a draft.
 
+## Tonight after a missed morning check-in (DOSETAP-90, DOSETAP-134)
+
+The morning cutoff and the 6 PM treatment-date rollover are separate. Between
+them the current date can still identify one closed night. Before showing a
+morning action, check the session date and ID against exactly one closed sleep
+session, the medication ledger and zero or one matching morning record in one
+SQLite read. A missed cutoff or preparation rollover with no check-in offers
+**Finish morning check-in**. A linked answer opens that answer for editing.
+Ambiguous identities, invalid sessions and unreadable evidence cannot open
+this route. Original dose actions, live timers and extra-dose logging stay
+blocked. The read-only timing card uses the checked rows and their precision.
+
+Save the late answers, normalized submission, symptom projections and both
+closed-session statuses in one transaction. Preserve the original end times.
+Recheck ownership before saving and reload after commit. A retry must not
+repeat an independently committed correction. Rollover invalidates the old
+form. History remains available for the original date. Upcoming pre-sleep
+entries target the next local date only and never log lights out against the
+closed night. Bottle tracking, the independent diary and weekly insights stay
+available. The cleared live session remains closed until the date rolls over.
+
 ## Daytime check-in access (DOSETAP-58)
 
 Tonight provides a Daytime check-in card under Other records, after the nightly
@@ -700,6 +721,8 @@ History updates the active night's wake markers in the same transaction as addin
 The Tonight events list opens that same editor for a final wake. Removing a final wake requires the editor's review. Generic swipe delete and undo cannot bypass that review. Changing Dose 1 to skipped or changing its time recomputes the wake markers in the edit transaction, including corrections to both doses together. If the corrected Dose 1 falls at or before an existing final wake, DoseTap checks cancellation before considering any replacement reminder. When a saved final wake and an unknown first dose time coexist, cancellation verification belongs to that wake. An unknown dose time cannot schedule an alarm. The editor passes the saved result directly to Tonight so the warning state never depends on the wording.
 
 Tonight shows cancellation as confirmed only after checking the current wake, system alarms and scheduled notifications. An unverified cancellation from Tonight, History or Siri offers a cancellation-only retry. The session, first dose, wake and diary revision must still match. Restarting the app requires a fresh check.
+
+When a single verified Dose 1 row explicitly records an unknown time, its storage sort key cannot hide an earlier final wake on that night. Keep cancellation tied to that wake even when the same edit records or skips Dose 2. A measured later Dose 1 still supersedes a prior wake. Duplicate cleanup excludes final wakes. Active History edits that end reminders require cancellation readback for the system alarm and pending and delivered notifications. Morning Check-In carries the saved result's severity, message and icon through both correction forms.
 
 Settings retains a single Theme selector. Increase Contrast is an iPhone accessibility setting. Sound and haptics remain available independently of Dose Notifications. Granting notification access reconciles the active session with its saved reminder choices and time limits. Denial leaves the switch off and points to iPhone Settings.
 

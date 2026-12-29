@@ -2382,6 +2382,12 @@ final class MedicationMutationTransactionTests: XCTestCase {
         XCTAssertEqual(log.sessionId, upcoming)
         XCTAssertNil(resumed.fetchMostRecentPreSleepLog(sessionId: id))
         XCTAssertTrue(resumed.fetchSleepEventsLocal(for: night).isEmpty)
+        let guardState = TonightNightlyBarrier.resolve(lastStorageReadFailed: resumed.lastStorageReadFailed,
+            hasUnprojectedMedicationEvidence: resumed.hasUnprojectedMedicationEvidence,
+            isCurrentNightVerifiedClosed: false, hasLinkedMissedCheckIn: review.checkIn == nil)
+        XCTAssertEqual(guardState, .morningCheckInDue)
+        XCTAssertTrue(guardState.allowsIndependentRecords)
+        XCTAssertFalse(guardState.allowsNightlyDoseActions)
         XCTAssertFalse(resumed.setDose1Time(afternoon).isCommitted)
         let model = MorningCheckInViewModel(closedNight: review, repository: resumed)
         let saved = await model.submit(using: resumed)
