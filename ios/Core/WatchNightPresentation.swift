@@ -160,7 +160,7 @@ public struct WatchNightPresentation: Equatable, Sendable {
             )
         }
 
-        let referenceSyncTime = link.lastSnapshotReceivedAt ?? snapshot.generatedAt
+        let referenceSyncTime = min(snapshot.generatedAt, link.lastSnapshotReceivedAt ?? snapshot.generatedAt)
         let snapshotAge = max(0, now.timeIntervalSince(referenceSyncTime))
         let phoneTZ = TimeZone(identifier: snapshot.timezoneIdentifier) ?? watchTimeZone
         let expectedSessionKey = sessionKey(for: now, timeZone: phoneTZ, rolloverHour: 18)
@@ -510,5 +510,78 @@ public struct WatchNightPresentation: Equatable, Sendable {
             badge: badge,
             isInteractive: remaining == 0
         )
+    }
+}
+
+/// The sheet owns one consent token. Revision, countdown and event-list updates
+/// do not change the medication facts that the user reviewed.
+public struct WatchMedicationReview: Identifiable, Equatable, Sendable {
+    public enum Action: Equatable, Sendable {
+        case dose1
+        case dose2
+        case skip(isClosed: Bool)
+
+        fileprivate var kind: WatchCommandKind {
+            switch self {
+            case .dose1: return .confirmDose1
+            case .dose2: return .confirmDose2
+            case .skip: return .skipDose2
+            }
+        }
+    }
+
+    public let id = UUID()
+    public let action: Action
+    public let expectation: WatchCommandExpectation
+    public let closesAt: Date?
+    public let preferredTarget: Int
+    public let preferredReminderEnabled: Bool
+
+    public init?(action: Action, snapshot: WatchSessionSnapshot?, presentation: WatchNightPresentation, isForeground: Bool) {
+        guard let snapshot, isForeground, Self.permits(action, snapshot, presentation) else { return nil }
+        self.action = action
+        expectation = .from(snapshot)
+        closesAt = presentation.closesAt
+        preferredTarget = snapshot.preferredTargetIntervalMinutes
+        preferredReminderEnabled = snapshot.preferredReminderEnabled
+    }
+
+    private static func permits(_ action: Action, _ snapshot: WatchSessionSnapshot, _ presentation: WatchNightPresentation) -> Bool {
+        guard presentation.canSendMedication, !snapshot.isSessionBlockedByPriorReview,
+              !snapshot.checkInCompleted, snapshot.wakeFinalTime == nil,
+              !snapshot.dose1TimeUnknown, !snapshot.dose2TimeUnknown,
+              !snapshot.dose2Recorded, snapshot.dose2Time == nil, !snapshot.dose2Skipped,
+              (snapshot.sessionDate ?? snapshot.phoneSessionKey) == snapshot.phoneSessionKey else { return false }
+        if action == .dose1 {
+            return !snapshot.dose1Recorded && snapshot.dose1Time == nil && presentation.doseControl == .dose1Available
+        }
+        guard snapshot.sessionId != nil, snapshot.dose1Recorded, snapshot.dose1Time != nil else { return false }
+        switch action {
+        case .dose2:
+            if case .dose2Available = presentation.doseControl { return true }
+        case .skip(let closed):
+            if case .enabled(_, let current) = presentation.skipControl { return current == closed }
+        case .dose1:
+            break
+        }
+        return false
+    }
+
+    public func isCurrent(snapshot: WatchSessionSnapshot?, presentation: WatchNightPresentation, isForeground: Bool) -> Bool {
+        guard let snapshot, isForeground, Self.permits(action, snapshot, presentation) else { return false }
+        return snapshot.publisherId == expectation.publisherId
+            && snapshot.sessionId == expectation.sessionId
+            && snapshot.phoneSessionKey == expectation.sessionDate
+            && snapshot.dose1Time == expectation.dose1Time
+            && snapshot.snoozeCount == expectation.snoozeCount
+            && (action != .dose1 || (preferredTarget == snapshot.preferredTargetIntervalMinutes
+                && preferredReminderEnabled == snapshot.preferredReminderEnabled))
+    }
+
+    public func command(_ payload: WatchCommandPayload, snapshot: WatchSessionSnapshot?, presentation: WatchNightPresentation,
+                        isForeground: Bool, now: Date) -> WatchCommand? {
+        guard action.kind == payload.kind, isCurrent(snapshot: snapshot, presentation: presentation, isForeground: isForeground)
+        else { return nil }
+        return WatchCommand(commandId: id, kind: action.kind, issuedAt: now, expectation: expectation, payload: payload)
     }
 }

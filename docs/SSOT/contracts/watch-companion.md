@@ -27,6 +27,13 @@ Wire envelopes use plist dictionaries with keys `dt.schema` (`Int`, version `1`)
 | `skipDose2` | Live `sendMessage` only (max age 120 s) | Two-step confirmation (`userConfirmed == true`); allowed in `active`, `nearClose`, and `closed`; blocked in `beforeWindow`. Never queued offline. |
 | `requestSnapshot` | Live `sendMessage` only | Refreshes canonical snapshot without mutating state. |
 
+## Review and delivery safeguards (DOSETAP-115, DOSETAP-133)
+
+- Publish on relevant setting changes, session and alarm updates, appearance changes and lifecycle events. Publisher metadata and unrelated defaults writes cannot trigger another publication. Skip unsolicited snapshots without an installed, paired companion.
+- Capture the publisher, treatment date, session, Dose 1, outcome and snooze state on opening a single-use Dose 1, Dose 2 or Skip review. Cancel on inactivity, disconnection, a material change or loss of eligibility. Recheck at confirmation and send the original expectation with a fresh issue time. Clock, event and revision updates alone do not renew consent. A stale response requires a new review.
+- Schema 1 adds an optional publisher ID to expectations. The phone does not execute medication from an older Watch missing that binding or from a previous publisher. Return a matching final receipt if available, otherwise direct the user to check the phone. Snapshot and sleep-event transport remain compatible.
+- Reply once to live requests, including a correlated retry response if the bridge is unavailable. On uncertain delivery, foreground and reconnect may request snapshots only for medication reconciliation. Only a final receipt matching both command ID and kind can resolve the outcome. An interrupted review still requires checking iPhone. Never infer success from a changed dose or replay medication. Only pending sleep events and their Undo commands may retry.
+
 ## Idempotency and Receipt Ledger (`watch_command_receipts`)
 
 The iPhone persists an additive SQLite ledger table `watch_command_receipts` keyed by `command_id` (UUID):

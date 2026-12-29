@@ -972,6 +972,7 @@ Entry surfaces:
 2. **Deep link**: `URLRouter`, for example `dosetap://dose1` and `dosetap://dose2`
 3. **Hardware button**: `FlicButtonService`
 4. **Apple Watch** (device candidate, DOSETAP-115): `WatchCommandRouter` -> `DoseActionCoordinator` (`surface: .watch`); live-only, now-only, two-step confirmation; early/extra/outside-window overrides are never sent from the watch. See [Watch companion contract](contracts/watch-companion.md).
+   Watch reviews bind to the presented night and medication state. A new snapshot revision alone cannot invalidate or retarget consent. After an uncertain delivery, refresh receipts only. Never automatically repeat a medication command (DOSETAP-133).
 
 `DoseActionCoordinator` is the single action entry point. It applies `DoseRegistrationPolicy`, commits through `SessionRepository`, records outcome-accurate diagnostics, and then performs the applicable notification work. A committed medication event with a failed notification side effect returns `attentionRequired`; a persistence failure returns retry guidance and must not publish success.
 

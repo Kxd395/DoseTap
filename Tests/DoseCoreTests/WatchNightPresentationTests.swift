@@ -7,6 +7,7 @@ final class WatchNightPresentationTests: XCTestCase {
 
     private func makeSnapshot(
         generatedAt: Date,
+        revision: Int64 = 10,
         sessionKey: String = "2026-12-23",
         sessionId: String? = "session-1",
         dose1Recorded: Bool = true,
@@ -27,7 +28,7 @@ final class WatchNightPresentationTests: XCTestCase {
     ) -> WatchSessionSnapshot {
         WatchSessionSnapshot(
             publisherId: publisherId,
-            snapshotRevision: 10,
+            snapshotRevision: revision,
             generatedAt: generatedAt,
             phoneSessionKey: sessionKey,
             sessionId: sessionId,
@@ -347,5 +348,80 @@ final class WatchNightPresentationTests: XCTestCase {
         XCTAssertEqual(code.phase, .dose1TimeUnknown)
         let decoded = try WatchWireCodec.makeDecoder().decode(WatchPhaseCode.self, from: WatchWireCodec.makeEncoder().encode(code))
         XCTAssertEqual(decoded, .dose1TimeUnknown)
+    }
+
+    private func display(_ snapshot: WatchSessionSnapshot, at time: Date) -> WatchNightPresentation {
+        .make(snapshot: snapshot, now: time, link: liveLink(syncedAt: time),
+              watchTimeZone: utc, queue: WatchPendingQueue(), localLastBathroom: nil)
+    }
+
+    func testDose2AndSkipFreezeOriginalReviewAcrossRefreshButRejectMaterialChanges() throws {
+        let first = Date(timeIntervalSince1970: 1_798_063_200)
+        let opened = first.addingTimeInterval(170 * 60)
+        let tap = opened.addingTimeInterval(5)
+        let original = makeSnapshot(generatedAt: opened, dose1Time: first)
+        let tick = makeSnapshot(generatedAt: tap, revision: 11, dose1Time: first)
+        let changes = [
+            makeSnapshot(generatedAt: tap, revision: 11, dose1Time: first.addingTimeInterval(600)),
+            makeSnapshot(generatedAt: tap, revision: 11, sessionId: "replacement", dose1Time: first),
+            makeSnapshot(generatedAt: tap, revision: 11, sessionKey: "2026-12-24", dose1Time: first),
+            makeSnapshot(generatedAt: tap, revision: 11, dose1Time: first, dose2Skipped: true),
+            makeSnapshot(generatedAt: tap, revision: 11, dose1Time: first, dose2TimeUnknown: true),
+            makeSnapshot(generatedAt: tap, revision: 11, dose1Time: first, snoozeCount: 1),
+            makeSnapshot(generatedAt: tap, revision: 11, dose1Time: first, wakeFinalTime: tap),
+            makeSnapshot(generatedAt: tap, revision: 11, dose1Time: first, isSessionBlockedByPriorReview: true)
+        ]
+        for action in [WatchMedicationReview.Action.dose2, .skip(isClosed: false)] {
+            let review = try XCTUnwrap(WatchMedicationReview(action: action, snapshot: original,
+                presentation: display(original, at: opened), isForeground: true))
+            let payload: WatchCommandPayload = action == .dose2 ? .dose2(wakeMethod: .alarm) : .skipDose2(userConfirmed: true)
+            let command = try XCTUnwrap(review.command(payload, snapshot: tick, presentation: display(tick, at: tap),
+                                                       isForeground: true, now: tap))
+            XCTAssertEqual(command.expectation, .from(original))
+            XCTAssertEqual(command.expectation.publisherId, publisherId)
+            XCTAssertEqual(command.issuedAt, tap)
+            XCTAssertEqual(command.commandId, review.id)
+            XCTAssertNil(review.command(.snooze, snapshot: tick, presentation: display(tick, at: tap),
+                                        isForeground: true, now: tap))
+            XCTAssertNil(review.command(payload, snapshot: tick, presentation: display(tick, at: tap),
+                                        isForeground: false, now: tap))
+            for changed in changes {
+                XCTAssertNil(review.command(payload, snapshot: changed, presentation: display(changed, at: tap),
+                                            isForeground: true, now: tap))
+            }
+            let late = first.addingTimeInterval(240 * 60 + 0.001)
+            let closed = makeSnapshot(generatedAt: late, revision: 12, dose1Time: first)
+            XCTAssertNil(review.command(payload, snapshot: closed, presentation: display(closed, at: late),
+                                        isForeground: true, now: late))
+            let fresh = try XCTUnwrap(WatchMedicationReview(action: action, snapshot: changes[0],
+                presentation: display(changes[0], at: tap), isForeground: true))
+            XCTAssertNotEqual(review.id, fresh.id)
+            XCTAssertEqual(fresh.expectation.dose1Time, first.addingTimeInterval(600))
+        }
+    }
+
+    func testDose1CannotMoveToNewSessionAndOnlyClosedSkipCanOpenAfterExpiry() throws {
+        let first = Date(timeIntervalSince1970: 1_798_063_200)
+        let initial = makeSnapshot(generatedAt: first, sessionId: nil, dose1Recorded: false, dose1Time: nil)
+        let review = try XCTUnwrap(WatchMedicationReview(action: .dose1, snapshot: initial,
+            presentation: display(initial, at: first), isForeground: true))
+        let changed = makeSnapshot(generatedAt: first, revision: 11, dose1Recorded: false, dose1Time: nil)
+        XCTAssertNil(review.command(.dose1(reminder: .noAlarm), snapshot: changed, presentation: display(changed, at: first),
+                                    isForeground: true, now: first))
+        for minutes in [149, 241] {
+            let now = first.addingTimeInterval(Double(minutes * 60))
+            let snap = makeSnapshot(generatedAt: now, dose1Time: first)
+            let shown = display(snap, at: now)
+            XCTAssertNil(WatchMedicationReview(action: .dose2, snapshot: snap, presentation: shown, isForeground: true))
+            XCTAssertNil(WatchMedicationReview(action: .skip(isClosed: false), snapshot: snap, presentation: shown, isForeground: true))
+            XCTAssertEqual(WatchMedicationReview(action: .skip(isClosed: true), snapshot: snap,
+                                                 presentation: shown, isForeground: true) != nil, minutes == 241)
+        }
+    }
+
+    func testLateDeliveryOfAnOldSnapshotCannotRefreshMedicationEligibility() {
+        let first = Date(timeIntervalSince1970: 1_798_063_200)
+        let snap = makeSnapshot(generatedAt: first, dose1Time: first)
+        XCTAssertFalse(display(snap, at: first.addingTimeInterval(170 * 60)).canSendMedication)
     }
 }

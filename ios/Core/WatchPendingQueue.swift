@@ -9,12 +9,23 @@ public struct WatchPendingQueue: Codable, Equatable, Sendable {
     public private(set) var actions: [WatchPendingAction]
 
     public init(actions: [WatchPendingAction] = []) {
-        self.actions = actions
+        self.actions = actions.filter { $0.command.isQueueable }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(actions: try container.decode([WatchPendingAction].self, forKey: .actions))
+    }
+
+    public func canRetryTransfer(_ command: WatchCommand) -> Bool {
+        command.isQueueable && actions.contains {
+            $0.id == command.id && $0.command.payload == command.payload && $0.isPendingDelivery
+        }
     }
 
     /// Enqueue a queueable watch command (sleep event or undo). Medication commands are rejected.
     public mutating func enqueue(_ command: WatchCommand, now: Date) throws {
-        guard !command.kind.isMedication, command.kind.isQueueable else {
+        guard command.isQueueable else {
             throw WatchQueueError.medicationCommandNotQueueable
         }
         if actions.contains(where: { $0.id == command.commandId }) {
@@ -40,7 +51,7 @@ public struct WatchPendingQueue: Codable, Equatable, Sendable {
 
     /// Idempotently apply an acknowledgement. Transient `retryLater` outcomes keep the action pending.
     public mutating func apply(_ ack: WatchCommandAck) {
-        guard let index = actions.firstIndex(where: { $0.id == ack.commandId }) else { return }
+        guard let index = actions.firstIndex(where: { ack.matches(id: $0.id, kind: $0.command.kind) }) else { return }
         switch actions[index].state {
         case .acknowledged, .dismissed:
             return
@@ -93,13 +104,15 @@ public struct WatchPendingQueue: Codable, Equatable, Sendable {
         }
     }
 
-    /// Prune dismissed entries and acknowledged entries older than `cutoff` (typically 24 h).
+    /// Keep failed logs visible until dismissed, even when a delayed receipt is already old.
     public mutating func prune(acknowledgedBefore cutoff: Date) {
         actions.removeAll { action in
             switch action.state {
             case .dismissed:
                 return true
-            case .acknowledged(_, let at):
+            case .acknowledged(let outcome, let at):
+                if case .sleepEvent = action.command.payload, outcome.isDismissibleFailure,
+                   outcome != .blocked(.cancelledByUndo) { return false }
                 return at < cutoff
             case .queued, .sent:
                 return false

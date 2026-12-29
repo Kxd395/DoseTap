@@ -10,7 +10,12 @@ private let bridgeLog = Logger(subsystem: "com.dosetap.app", category: "WatchCon
 @available(iOS 15.0, *)
 @MainActor
 final class WatchConnectivityBridge: NSObject {
-    static let shared = WatchConnectivityBridge()
+    static let shared = WatchConnectivityBridge(availability: {
+        guard WCSession.isSupported() else { return false }
+        let session = WCSession.default
+        return session.activationState == .activated && session.isPaired && session.isWatchAppInstalled
+    })
+    private let availability: () -> Bool
 
     private var container: AppContainer?
     private var router: WatchCommandRouter?
@@ -19,7 +24,8 @@ final class WatchConnectivityBridge: NSObject {
     private var protectedDataObserver: NSObjectProtocol?
     private var isActivated = false
 
-    private override init() {
+    init(availability: @escaping () -> Bool) {
+        self.availability = availability
         super.init()
     }
 
@@ -49,7 +55,8 @@ final class WatchConnectivityBridge: NSObject {
                 settings: container.settings,
                 alarmService: container.alarmService,
                 themeManager: .shared,
-                nowProvider: { container.dateProvider.now() }
+                nowProvider: { container.dateProvider.now() },
+                canPublish: { [weak self] in self?.canCommunicateWithWatch == true }
             ) { [weak self] snapshot in
                 self?.pushSnapshot(snapshot)
             }
@@ -79,11 +86,7 @@ final class WatchConnectivityBridge: NSObject {
         }
     }
 
-    private var canCommunicateWithWatch: Bool {
-        guard WCSession.isSupported() else { return false }
-        let session = WCSession.default
-        return session.activationState == .activated && session.isPaired && session.isWatchAppInstalled
-    }
+    private var canCommunicateWithWatch: Bool { availability() }
 
     private func pushSnapshot(_ snapshot: WatchSessionSnapshot) {
         guard canCommunicateWithWatch else { return }
@@ -107,7 +110,13 @@ final class WatchConnectivityBridge: NSObject {
         WCSession.default.transferUserInfo(envelope)
     }
 
-    private func processDecodedCommandData(
+    /// Prefer an ACK alone to losing the outcome when optional snapshot encoding fails.
+    static func replyEnvelope(_ ack: WatchCommandAck, snapshot: WatchSessionSnapshot? = nil) -> [String: Any] {
+        (try? WatchWireCodec.encodeAckEnvelope(ack, snapshot: snapshot))
+            ?? (try? WatchWireCodec.encodeAckEnvelope(ack)) ?? [:]
+    }
+
+    func processDecodedCommandData(
         _ commandData: Data,
         transport: WatchTransport,
         reply: (([String: Any]) -> Void)?
@@ -119,53 +128,42 @@ final class WatchConnectivityBridge: NSObject {
             }
         }
 
-        guard canCommunicateWithWatch else {
-            return
-        }
-
-        guard let router else {
-            let fallbackAck = WatchCommandAck(
-                commandId: UUID(),
-                kind: .requestSnapshot,
-                outcome: .retryLater(.phoneNotConfigured),
-                message: "DoseTap on iPhone is still starting.",
-                decidedAt: Date()
-            )
-            if let reply, let envelope = try? WatchWireCodec.encodeAckEnvelope(fallbackAck) {
-                reply(envelope)
-            }
-            return
-        }
-
+        let now = container?.dateProvider.now() ?? Date()
+        let command: WatchCommand
         switch WatchWireCodec.decodeCommandData(commandData) {
         case .failure(let rejectCode):
-            let ack = WatchCommandAck(
-                commandId: UUID(),
-                kind: .requestSnapshot,
-                outcome: .rejected(rejectCode),
-                message: "Watch command rejected.",
-                decidedAt: Date()
-            )
-            if let reply, let envelope = try? WatchWireCodec.encodeAckEnvelope(ack, snapshot: publisher?.buildNextSnapshot()) {
-                reply(envelope)
-            }
-        case .success(let command):
-            let response = await router.handle(command, transport: transport)
-            if transport == .queued, case .retryLater = response.ack.outcome {
-                if !deferredQueuedCommands.contains(where: { $0.id == command.id }) {
-                    deferredQueuedCommands.append(command)
-                }
-            }
-            if let snapshot = response.snapshot {
-                pushSnapshot(snapshot)
-            }
-            if let reply {
-                if let envelope = try? WatchWireCodec.encodeAckEnvelope(response.ack, snapshot: response.snapshot) {
-                    reply(envelope)
-                }
-            } else if transport == .queued {
-                pushAckBatch([response.ack])
-            }
+            let ack = WatchCommandAck(commandId: UUID(), kind: .requestSnapshot, outcome: .rejected(rejectCode),
+                                      message: "Watch command rejected.", decidedAt: now)
+            reply?(Self.replyEnvelope(ack))
+            return
+        case .success(let decoded):
+            command = decoded
+        }
+
+        guard canCommunicateWithWatch, let router, let publisher else {
+            let ack = WatchCommandAck(commandId: command.id, kind: command.kind, outcome: .retryLater(.phoneNotConfigured),
+                                      message: "Check Tonight on iPhone. DoseTap is unavailable.", decidedAt: now)
+            reply?(Self.replyEnvelope(ack))
+            return
+        }
+
+        let response: WatchCommandRouteResponse
+        if let ack = publisher.medicationPreflight(command, now: now) {
+            response = WatchCommandRouteResponse(ack: ack, snapshot: publisher.buildNextSnapshot())
+        } else {
+            response = await router.handle(command, transport: transport)
+        }
+        if transport == .queued, command.isQueueable, case .retryLater = response.ack.outcome,
+           !deferredQueuedCommands.contains(where: { $0.id == command.id }) {
+            deferredQueuedCommands.append(command)
+        }
+        if let reply {
+            reply(Self.replyEnvelope(response.ack, snapshot: response.snapshot))
+        } else if transport == .queued {
+            pushAckBatch([response.ack])
+        }
+        if let snapshot = response.snapshot {
+            pushSnapshot(snapshot)
         }
     }
 
@@ -175,7 +173,7 @@ final class WatchConnectivityBridge: NSObject {
         deferredQueuedCommands.removeAll()
         var acksToSend: [WatchCommandAck] = []
         var latestSnapshot: WatchSessionSnapshot?
-        for command in pending {
+        for command in pending where command.isQueueable {
             let response = await router.handle(command, transport: .queued)
             if case .retryLater = response.ack.outcome {
                 deferredQueuedCommands.append(command)
@@ -244,9 +242,7 @@ extension WatchConnectivityBridge: WCSessionDelegate {
                     message: "Watch command rejected.",
                     decidedAt: Date()
                 )
-                if let env = try? WatchWireCodec.encodeAckEnvelope(ack, snapshot: self.publisher?.buildNextSnapshot()) {
-                    reply(env)
-                }
+                reply(Self.replyEnvelope(ack))
             case .success(let envelope):
                 await self.processDecodedCommandData(envelope.payloadData, transport: .live) { dict in
                     reply(dict)

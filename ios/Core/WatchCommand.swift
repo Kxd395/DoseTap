@@ -1,6 +1,7 @@
 import Foundation
 
 public struct WatchCommandExpectation: Codable, Equatable, Sendable {
+    public let publisherId: UUID?
     public let snapshotRevision: Int64?
     public let sessionId: String?
     public let sessionDate: String?
@@ -10,6 +11,7 @@ public struct WatchCommandExpectation: Codable, Equatable, Sendable {
     public let snoozeCount: Int?
 
     public init(
+        publisherId: UUID? = nil,
         snapshotRevision: Int64? = nil,
         sessionId: String? = nil,
         sessionDate: String? = nil,
@@ -18,6 +20,7 @@ public struct WatchCommandExpectation: Codable, Equatable, Sendable {
         dose2Skipped: Bool = false,
         snoozeCount: Int? = nil
     ) {
+        self.publisherId = publisherId
         self.snapshotRevision = snapshotRevision
         self.sessionId = sessionId
         self.sessionDate = sessionDate
@@ -32,11 +35,12 @@ public struct WatchCommandExpectation: Codable, Equatable, Sendable {
             return WatchCommandExpectation()
         }
         return WatchCommandExpectation(
+            publisherId: snapshot.publisherId,
             snapshotRevision: snapshot.snapshotRevision,
             sessionId: snapshot.sessionId,
             sessionDate: snapshot.sessionDate ?? snapshot.phoneSessionKey,
             dose1Time: snapshot.dose1Time,
-            dose2Recorded: snapshot.dose2Time != nil,
+            dose2Recorded: snapshot.dose2Recorded || snapshot.dose2Time != nil,
             dose2Skipped: snapshot.dose2Skipped,
             snoozeCount: snapshot.snoozeCount
         )
@@ -53,6 +57,14 @@ public struct WatchCommand: Codable, Equatable, Sendable, Identifiable {
     public let payload: WatchCommandPayload
 
     public var id: UUID { commandId }
+
+    public var isQueueable: Bool {
+        schemaVersion == WatchCompanionSchema.version && kind.isQueueable && payload.kind == kind
+    }
+
+    public static func refresh(snapshot: WatchSessionSnapshot?, now: Date) -> WatchCommand {
+        WatchCommand(kind: .requestSnapshot, issuedAt: now, expectation: .from(snapshot), payload: .snapshotRequest)
+    }
 
     public init(
         schemaVersion: Int = WatchCompanionSchema.version,

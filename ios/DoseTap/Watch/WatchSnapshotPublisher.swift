@@ -17,7 +17,8 @@ final class WatchSnapshotPublisher {
         "snooze_duration_minutes",
         "cooldown_bathroom",
         "cooldown_water",
-        "cooldown_wake_temp",
+        "cooldown_brief_wake",
+        "alarmService_no_alarm_session_v1",
         "cooldown_lights_out",
         "haptics_enabled"
     ]
@@ -28,6 +29,8 @@ final class WatchSnapshotPublisher {
     private let alarmService: AlarmService
     private let themeManager: ThemeManager
     private let defaults: UserDefaults
+    private let canPublish: () -> Bool
+    private var lastSettings: [String: AnyHashable]
     private let onPublish: (WatchSessionSnapshot) -> Void
 
     private var cancellables = Set<AnyCancellable>()
@@ -45,6 +48,7 @@ final class WatchSnapshotPublisher {
         defaults: UserDefaults = .standard,
         nowProvider: @escaping () -> Date = Date.init,
         timeZoneProvider: @escaping () -> TimeZone = { TimeZone.autoupdatingCurrent },
+        canPublish: @escaping () -> Bool = { true },
         onPublish: @escaping (WatchSessionSnapshot) -> Void
     ) {
         let resolvedSettings = settings ?? .shared
@@ -55,6 +59,8 @@ final class WatchSnapshotPublisher {
         self.alarmService = resolvedAlarmService
         self.themeManager = resolvedThemeManager
         self.defaults = defaults
+        self.canPublish = canPublish
+        self.lastSettings = Self.readSettings(defaults)
         self.onPublish = onPublish
         self.lastObservedResetGeneration = sessionRepository.dataResetGeneration
         self.builder = WatchSnapshotBuilder(
@@ -92,7 +98,7 @@ final class WatchSnapshotPublisher {
 
     func publishImmediately(reason: String) {
         debounceTask?.cancel()
-        guard let snapshot = buildNextSnapshot() else { return }
+        guard canPublish(), let snapshot = buildNextSnapshot() else { return }
         publisherLog.debug("Publishing watch snapshot rev=\(snapshot.snapshotRevision, privacy: .public) reason=\(reason, privacy: .private)")
         onPublish(snapshot)
     }
@@ -115,6 +121,44 @@ final class WatchSnapshotPublisher {
         currentRevision = 0
         defaults.set(fresh.uuidString, forKey: Self.publisherIdKey)
         defaults.set(0, forKey: Self.revisionKey)
+    }
+
+    private static func readSettings(_ defaults: UserDefaults) -> [String: AnyHashable] {
+        observedSettingKeys.reduce(into: [:]) { values, key in
+            values[key] = defaults.object(forKey: key) as? AnyHashable
+        }
+    }
+
+    /// Legacy Watches may retry a medication command on reconnect. Never dispatch
+    /// an unbound command, but preserve any final receipt from before the upgrade.
+    func medicationPreflight(_ command: WatchCommand, now: Date) -> WatchCommandAck? {
+        guard command.kind.isMedication else { return nil }
+        let expected = command.expectation
+        let outcome: WatchCommandOutcome
+        let message: String
+        if expected.publisherId == nil {
+            outcome = .rejected(.unsupportedSchema)
+            message = "Check Tonight on iPhone. Update DoseTap on Apple Watch before recording."
+        } else if expected.publisherId != publisherId || lastObservedResetGeneration != sessionRepository.dataResetGeneration
+                    || expected.dose2Recorded || expected.dose2Skipped
+                    || (command.kind == .confirmDose1) != (expected.dose1Time == nil)
+                    || expected.sessionId != sessionRepository.activeSessionId
+                    || expected.sessionDate != sessionRepository.currentSessionKey
+                    || expected.snoozeCount != sessionRepository.snoozeCount {
+            outcome = .stale(.sessionChanged)
+            message = "Tonight changed on iPhone. Review again."
+        } else {
+            return nil
+        }
+        if let row = sessionRepository.watchReceipt(for: command.id) {
+            guard row.status == .final, row.kind == command.kind, let ack = row.decodedAck,
+                  ack.matches(id: command.id, kind: command.kind), ack.outcome.isStoredInLedger else {
+                return WatchCommandAck(commandId: command.id, kind: command.kind, outcome: .stale(.interruptedReviewOnPhone),
+                                       message: "Check Tonight on iPhone before recording anything else.", decidedAt: now)
+            }
+            return ack.asReplay()
+        }
+        return WatchCommandAck(commandId: command.id, kind: command.kind, outcome: outcome, message: message, decidedAt: now)
     }
 
     private func subscribe() {
@@ -148,7 +192,14 @@ final class WatchSnapshotPublisher {
             .store(in: &cancellables)
 
         NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
-            .sink { [weak self] _ in self?.scheduleDebouncedPublish(reason: "settings_changed") }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let settings = Self.readSettings(self.defaults)
+                guard settings != self.lastSettings else { return }
+                self.lastSettings = settings
+                self.scheduleDebouncedPublish(reason: "settings_changed")
+            }
             .store(in: &cancellables)
 
         NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)

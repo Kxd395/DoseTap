@@ -115,4 +115,66 @@ final class WatchPendingQueueTests: XCTestCase {
             XCTAssertEqual(error as? WatchQueueError, .queueFull)
         }
     }
+
+    func testEveryRejectedSleepEventSurvivesPruningUntilDismissedAndRequiresMatchingKind() throws {
+        var queue = WatchPendingQueue()
+        for kind in WatchSleepEventKind.allCases {
+            let command = WatchCommand(kind: .logSleepEvent, issuedAt: baseTime, occurredAt: baseTime,
+                                       expectation: .init(), payload: .sleepEvent(kind))
+            try queue.enqueue(command, now: baseTime)
+            queue.apply(.init(commandId: command.id, kind: .undoSleepEvent, outcome: .committed,
+                              message: "", decidedAt: baseTime))
+            XCTAssertTrue(queue.pendingActions(of: kind).contains { $0.id == command.id })
+            queue.apply(.init(commandId: command.id, kind: command.kind, outcome: .blocked(.noMatchingSession),
+                              message: "", decidedAt: baseTime))
+        }
+        queue.prune(acknowledgedBefore: baseTime.addingTimeInterval(86_400))
+        XCTAssertEqual(queue.failedSleepEventActions().count, WatchSleepEventKind.allCases.count)
+        for entry in queue.failedSleepEventActions() { queue.dismiss(entry.id) }
+        XCTAssertTrue(queue.failedSleepEventActions().isEmpty)
+        XCTAssertTrue(queue.resendCandidates(now: baseTime).isEmpty)
+    }
+
+    func testRestoredQueueCannotRetryMedicationOrMismatchedPayloads() throws {
+        let bad = [
+            WatchCommand(schemaVersion: 999, kind: .logSleepEvent, issuedAt: baseTime, occurredAt: baseTime,
+                         expectation: .init(), payload: .sleepEvent(.water)),
+            WatchCommand(kind: .confirmDose2, issuedAt: baseTime, expectation: .init(), payload: .dose2(wakeMethod: .alarm)),
+            WatchCommand(kind: .logSleepEvent, issuedAt: baseTime, expectation: .init(), payload: .skipDose2(userConfirmed: true))
+        ]
+        let good = makeBathroomCommand(at: baseTime)
+        let entries = (bad + [good]).map { WatchPendingAction(command: $0, createdAt: baseTime) }
+        let encoded = try WatchWireCodec.makeEncoder().encode(["actions": entries])
+        var restored = try WatchWireCodec.makeDecoder().decode(WatchPendingQueue.self, from: encoded)
+        XCTAssertEqual(restored.pendingCount, 1)
+        XCTAssertEqual(restored.resendCandidates(now: baseTime), [good])
+        XCTAssertTrue(restored.canRetryTransfer(good))
+        restored.apply(.init(commandId: good.id, kind: good.kind, outcome: .committed, message: "", decidedAt: baseTime))
+        XCTAssertFalse(restored.canRetryTransfer(good))
+        for cmd in bad {
+            XCTAssertFalse(restored.canRetryTransfer(cmd))
+            XCTAssertThrowsError(try restored.enqueue(cmd, now: baseTime))
+        }
+    }
+
+    func testUnknownMedicationReconciliationUsesOnlyReadOnlyRefreshAndMatchingFinalReceipts() throws {
+        for kind in WatchCommandKind.allCases where kind.isMedication {
+            let id = UUID()
+            let state = WatchLiveCommandState.unknown(commandId: id, kind: kind, issuedAt: baseTime)
+            let request = WatchCommand.refresh(snapshot: nil, now: baseTime.addingTimeInterval(20))
+            XCTAssertEqual(request.kind, .requestSnapshot)
+            XCTAssertEqual(request.payload, .snapshotRequest)
+            XCTAssertNotEqual(request.id, id)
+            let mismatches: [WatchCommandAck] = [
+                .init(commandId: id, kind: .requestSnapshot, outcome: .committed, message: "", decidedAt: baseTime),
+                .init(commandId: UUID(), kind: kind, outcome: .committed, message: "", decidedAt: baseTime),
+                .init(commandId: id, kind: kind, outcome: .retryLater(.phoneStorageUnavailable), message: "", decidedAt: baseTime),
+                .init(schemaVersion: 999, commandId: id, kind: kind, outcome: .committed, message: "", decidedAt: baseTime)
+            ]
+            XCTAssertNil(state.receipt(in: mismatches))
+            let final = WatchCommandAck(commandId: id, kind: kind, outcome: .committedAttention, message: "", decidedAt: baseTime)
+            XCTAssertEqual(state.receipt(in: mismatches + [final]), final)
+            XCTAssertNil(WatchLiveCommandState.result(final).receipt(in: [final]))
+        }
+    }
 }
