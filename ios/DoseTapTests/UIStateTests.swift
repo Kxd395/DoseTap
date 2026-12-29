@@ -1217,3 +1217,172 @@ final class Dose2ReviewRequestTests: XCTestCase {
         XCTAssertNil(router.dose2ReviewRequest)
     }
 }
+
+
+@MainActor
+final class RecordedVsPlannedAmountTests: XCTestCase {
+    func testTimeOnlyDoseWithSavedPlanNeverImpliesPlannedAmountThroughRestartCorrectionReportAndExport() async throws {
+        let settings = UserSettingsManager.shared
+        let previousSchedule = (settings.prepTimeMinutes, settings.wakeTimeMinutes)
+        settings.prepTimeMinutes = 18 * 60
+        settings.wakeTimeMinutes = 7 * 60
+        defer {
+            settings.prepTimeMinutes = previousSchedule.0
+            settings.wakeTimeMinutes = previousSchedule.1
+        }
+
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("amount-truth-\(UUID()).sqlite").path
+        let exportDir = FileManager.default.temporaryDirectory.appendingPathComponent("amount-export-\(UUID())")
+        try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+        defer {
+            for suffix in ["", "-shm", "-wal"] { try? FileManager.default.removeItem(atPath: path + suffix) }
+            try? FileManager.default.removeItem(at: exportDir)
+        }
+
+        let iso = ISO8601DateFormatter()
+        let dose1Time = try XCTUnwrap(iso.date(from: "2026-09-10T22:00:00Z"))
+        let dose2Time = try XCTUnwrap(iso.date(from: "2026-09-11T00:45:00Z"))
+        let morningTime = try XCTUnwrap(iso.date(from: "2026-09-11T07:30:00Z"))
+
+        var now = dose1Time
+        let storage = EventStorage(dbPath: path)
+        let repo = SessionRepository(
+            storage: storage,
+            notificationScheduler: FakeNotificationScheduler(),
+            clock: { now },
+            timeZoneProvider: { TimeZone(secondsFromGMT: 0)! }
+        )
+
+        var planAnswers = DoseTap.PreSleepLogAnswers()
+        planAnswers.plannedTotalNightlyMg = 9000
+        planAnswers.plannedDose1Mg = 4500
+        planAnswers.plannedDose2Mg = 4500
+        planAnswers.plannedDoseSplitRatio = [0.5, 0.5]
+        _ = try repo.savePreSleepLog(answers: planAnswers, completionState: "complete")
+
+        // Record fictional time-only Dose 1 and Dose 2 (no amount_mg in metadata).
+        XCTAssertTrue(repo.setDose1Time(dose1Time).isCommitted)
+        now = dose2Time
+        XCTAssertTrue(repo.setDose2Time(dose2Time).isCommitted)
+        let sessionId = try XCTUnwrap(repo.activeSessionId)
+        let sessionDate = try XCTUnwrap(repo.activeSessionDate)
+
+        // Simulate app restart against the same SQLite file.
+        let restarted = SessionRepository(
+            storage: EventStorage(dbPath: path),
+            notificationScheduler: FakeNotificationScheduler(),
+            clock: { morningTime },
+            timeZoneProvider: { TimeZone(secondsFromGMT: 0)! }
+        )
+        let events = restarted.fetchDoseEventsForActiveSession()
+        XCTAssertEqual(events.count, 2)
+        XCTAssertNil(CompactSessionSummary.recordedAmountText(for: .dose1, in: events), "Tonight summary must not display planned mg for a time-only Dose 1")
+        XCTAssertNil(CompactSessionSummary.recordedAmountText(for: .dose2, in: events), "Tonight summary must not display planned mg for a time-only Dose 2")
+        XCTAssertNil(MorningCheckInViewModel.parseDoseAmount(from: events, eventType: "dose1"))
+        XCTAssertNil(MorningCheckInViewModel.parseDoseAmount(from: events, eventType: "dose2"))
+
+        // Malformed / boolean / non-positive metadata must never decode as an actual mg amount.
+        for badMeta in [#"{"amount_mg":true}"#, #"{"amount_mg":0}"#, #"{"amount_mg":-500}"#, "not-json"] {
+            let badEvent = StoredDoseEvent(id: "bad", eventType: "dose1", timestamp: dose1Time, sessionDate: sessionDate, metadata: badMeta)
+            XCTAssertNil(CompactSessionSummary.recordedAmountText(for: .dose1, in: [badEvent]))
+            XCTAssertNil(MorningCheckInViewModel.parseDoseAmount(from: [badEvent], eventType: "dose1"))
+        }
+
+        // Morning reconciliation starts blank/unconfirmed without prefilling the plan or 4,500 mg default.
+        let morningVM = MorningCheckInViewModel(sessionId: sessionId, sessionDate: sessionDate, loadRememberedSettings: false)
+        morningVM.configureDoseReconciliationState(using: restarted)
+        XCTAssertNil(morningVM.reconcileDose1AmountMg)
+        XCTAssertNil(morningVM.reconcileDose2AmountMg)
+        XCTAssertFalse(morningVM.didConfirmDose1Amount)
+        XCTAssertFalse(morningVM.didConfirmDose2Amount)
+        XCTAssertNil(OptionalDoseAmountEditor.parseEnteredAmountMg(""))
+        XCTAssertNil(OptionalDoseAmountEditor.parseEnteredAmountMg("0"))
+        XCTAssertNil(OptionalDoseAmountEditor.parseEnteredAmountMg("249"))
+        XCTAssertNil(OptionalDoseAmountEditor.parseEnteredAmountMg("20001"))
+        XCTAssertEqual(OptionalDoseAmountEditor.parseEnteredAmountMg("3,750"), 3750)
+
+        // Toggling optional amount on without entering a number must never write amount_mg.
+        let freshStorage = EventStorage.inMemory()
+        let freshRepo = SessionRepository(
+            storage: freshStorage,
+            notificationScheduler: FakeNotificationScheduler(),
+            clock: { morningTime },
+            timeZoneProvider: { TimeZone(secondsFromGMT: 0)! }
+        )
+        _ = try freshRepo.savePreSleepLog(answers: planAnswers, completionState: "complete")
+        XCTAssertTrue(freshRepo.setDose1Time(dose1Time).isCommitted)
+        let freshID = try XCTUnwrap(freshRepo.activeSessionId)
+        let freshDate = try XCTUnwrap(freshRepo.activeSessionDate)
+        let blankToggleVM = MorningCheckInViewModel(sessionId: freshID, sessionDate: freshDate, loadRememberedSettings: false)
+        blankToggleVM.configureDoseReconciliationState(using: freshRepo)
+        blankToggleVM.dose2Reconciliation = .taken
+        blankToggleVM.reconcileDose2Time = dose2Time
+        blankToggleVM.didConfirmDose2Amount = true
+        XCTAssertNil(blankToggleVM.reconcileDose2AmountMg)
+        XCTAssertEqual(blankToggleVM.applyDoseReconciliation(using: freshRepo)?.isCommitted, true)
+        XCTAssertNil(MorningCheckInViewModel.parseDoseAmount(from: freshRepo.fetchDoseEvents(forSessionDate: freshDate), eventType: "dose2"))
+
+        // Physician report & Studio export emit no actual amount for time-only records despite the saved plan.
+        let queries = DashboardProviderQueries(
+            healthEnabled: { false }, whoopEnabled: { false }, whoopConnected: { false },
+            prepareHealth: { .unavailable }, healthHistory: { _ in [] },
+            whoopHistory: { _, _ in .init(summaries: [], sleepRecordCount: 0, recoveryRecordCount: 0, recoveryStatus: .completed) }
+        )
+        let analytics = DashboardAnalyticsModel(
+            now: { morningTime }, sessionRepo: restarted, timeZone: { .gmt },
+            providerAccess: DashboardProviderAccess(), providerQueries: queries
+        )
+        analytics.selectedRange = .all
+        await analytics.performRefresh(days: 30, includeProviders: false)
+        let period = try PhysicianReportPeriod.resolve(
+            .custom(start: dose1Time.addingTimeInterval(-3600), endExclusive: morningTime),
+            ledger: .init(), asOf: morningTime, timeZone: .gmt
+        )
+        let observations = try analytics.physicianReportObservations(for: period)
+        let adminRows = observations.filter { $0.id.hasPrefix("administration:") }
+        XCTAssertEqual(adminRows.count, 2)
+        for row in adminRows {
+            XCTAssertFalse(row.detail.contains("amount_mg"), "Time-only administration row must not invent amount_mg")
+            XCTAssertFalse(row.detail.contains("4500"), "Time-only administration row must not substitute planned 4500 mg")
+        }
+
+        let exporter = StudioBundleExporter()
+        try exporter.writeStudioExportBundleForTesting(using: restarted, to: exportDir, sessionDates: [sessionDate])
+        let bundleData = try Data(contentsOf: exportDir.appendingPathComponent("insights_bundle.json"))
+        let bundleJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: bundleData) as? [String: Any])
+        let group = try XCTUnwrap((bundleJSON["dateGroups"] as? [[String: Any]])?.first)
+        let context = try XCTUnwrap(group["context"] as? [String: Any])
+        let dose2Outcome = try XCTUnwrap(context["dose2Outcome"] as? [String: Any])
+        XCTAssertNil(dose2Outcome["takenAmountMg"], "Studio export must not emit planned mg as takenAmountMg")
+
+        // Explicit correction confirming only Dose 2's amount (3,750 mg) leaves Dose 1 unknown.
+        let snapshot = try restarted.historySnapshot(sessionDate: sessionDate)
+        let editPlan = NightDoseEditPlan(
+            dose1: .taken(at: dose1Time, approximate: false, amountMg: nil),
+            dose2: .taken(at: dose2Time, approximate: false, amountMg: 3750),
+            reason: "Confirm Dose 2 amount"
+        )
+        XCTAssertTrue(restarted.saveNightDoseEditPlan(editPlan, review: snapshot, surface: "tonight_editor", source: "tonight_user_review").isCommitted)
+
+        let reopenedAfterEdit = SessionRepository(
+            storage: EventStorage(dbPath: path),
+            notificationScheduler: FakeNotificationScheduler(),
+            clock: { morningTime },
+            timeZoneProvider: { TimeZone(secondsFromGMT: 0)! }
+        )
+        let updatedEvents = reopenedAfterEdit.fetchDoseEventsForActiveSession()
+        XCTAssertNil(CompactSessionSummary.recordedAmountText(for: .dose1, in: updatedEvents))
+        XCTAssertEqual(CompactSessionSummary.recordedAmountText(for: .dose2, in: updatedEvents), "3,750 mg")
+        XCTAssertEqual(MorningCheckInViewModel.parseDoseAmount(from: updatedEvents, eventType: "dose2"), 3750)
+
+        let postEditExportDir = exportDir.appendingPathComponent("after-confirm")
+        try FileManager.default.createDirectory(at: postEditExportDir, withIntermediateDirectories: true)
+        try exporter.writeStudioExportBundleForTesting(using: reopenedAfterEdit, to: postEditExportDir, sessionDates: [sessionDate])
+        let postEditData = try Data(contentsOf: postEditExportDir.appendingPathComponent("insights_bundle.json"))
+        let postEditJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: postEditData) as? [String: Any])
+        let postEditGroup = try XCTUnwrap((postEditJSON["dateGroups"] as? [[String: Any]])?.first)
+        let correctedContext = try XCTUnwrap(postEditGroup["context"] as? [String: Any])
+        let postEditOutcome = try XCTUnwrap(correctedContext["dose2Outcome"] as? [String: Any])
+        XCTAssertEqual(postEditOutcome["takenAmountMg"] as? Int, 3750)
+    }
+}

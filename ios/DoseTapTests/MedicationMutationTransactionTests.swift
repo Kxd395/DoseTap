@@ -1,5 +1,7 @@
 import Foundation
 import SQLite3
+import SwiftUI
+import UIKit
 import XCTest
 @testable import DoseTap
 import DoseCore
@@ -2344,6 +2346,159 @@ final class MedicationMutationTransactionTests: XCTestCase {
         }
         let reopened = EventStorage(dbPath: path)
         XCTAssertEqual(try reopened.loadWorkWakeSchedule(), plan)
+    }
+
+
+    func testNormalMorningCompletionPreservesIndependentDaytimeAndMedLogWithoutReopeningDose1() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("closed-night-\(UUID()).sqlite").path
+        defer { for suffix in ["", "-shm", "-wal"] { try? FileManager.default.removeItem(atPath: path + suffix) } }
+
+        let iso = ISO8601DateFormatter()
+        let dose1 = try XCTUnwrap(iso.date(from: "2026-09-01T22:00:00Z"))
+        let dose2 = try XCTUnwrap(iso.date(from: "2026-09-02T00:45:00Z"))
+        let morning = try XCTUnwrap(iso.date(from: "2026-09-02T07:30:00Z"))
+        let afterRollover = try XCTUnwrap(iso.date(from: "2026-09-02T18:30:00Z"))
+
+        let db = EventStorage(dbPath: path)
+        var currentNow = dose1
+        let repo = SessionRepository(
+            storage: db,
+            notificationScheduler: FakeNotificationScheduler(),
+            clock: { currentNow },
+            timeZoneProvider: { TimeZone(secondsFromGMT: 0)! }
+        )
+        XCTAssertTrue(repo.setDose1Time(dose1).isCommitted)
+        currentNow = dose2
+        XCTAssertTrue(repo.setDose2Time(dose2).isCommitted)
+        currentNow = morning
+
+        let activeId = try XCTUnwrap(repo.activeSessionId)
+        let activeDate = try XCTUnwrap(repo.activeSessionDate)
+        let morningVM = MorningCheckInViewModel(sessionId: activeId, sessionDate: activeDate, loadRememberedSettings: false)
+        XCTAssertTrue(repo.saveMorningCheckIn(morningVM.toStoredCheckIn(), sessionDateOverride: activeDate))
+
+        func assertVerifiedClosed(_ candidate: SessionRepository, label: String) throws {
+            XCTAssertNil(candidate.activeSessionId, label)
+            XCTAssertTrue(candidate.hasUnprojectedMedicationEvidence, label)
+            XCTAssertTrue(candidate.isCurrentNightVerifiedClosed, label)
+            XCTAssertFalse(candidate.lastStorageReadFailed, label)
+            XCTAssertFalse(candidate.canStartOrdinaryDose1, label)
+            let barrier = TonightNightlyBarrier.resolve(
+                lastStorageReadFailed: candidate.lastStorageReadFailed,
+                hasUnprojectedMedicationEvidence: candidate.hasUnprojectedMedicationEvidence,
+                isCurrentNightVerifiedClosed: candidate.isCurrentNightVerifiedClosed
+            )
+            XCTAssertEqual(barrier, .verifiedClosedNight, label)
+            XCTAssertTrue(barrier.allowsIndependentRecords, label)
+            XCTAssertFalse(barrier.allowsNightlyDoseActions, label)
+            XCTAssertFalse(candidate.setDose1Time(morning).isCommitted, label)
+            let coordinator = DoseActionCoordinator(
+                core: DoseTapCore(),
+                alarmService: .shared,
+                dateProvider: FixedDateProvider(date: morning),
+                sessionRepo: candidate
+            )
+            XCTAssertNil(coordinator.prepareDose1Review(), label)
+        }
+
+        try assertVerifiedClosed(repo, label: "immediate")
+        repo.reload()
+        try assertVerifiedClosed(repo, label: "reload")
+
+        // Relaunch with a fresh SQLite handle before 18:00 rollover.
+        let restarted = makeRepository(storage: EventStorage(dbPath: path), now: morning)
+        try assertVerifiedClosed(restarted, label: "relaunch")
+
+        // Mount actual Tonight view in both size classes while verified closed.
+        let core = DoseTapCore(); core.setSessionRepository(restarted)
+        let logger = EventLogger(sessionRepo: restarted, clock: { morning })
+        let undo = UndoStateManager()
+        let coordinator = DoseActionCoordinator(core: core, alarmService: .shared, dateProvider: FixedDateProvider(date: morning), sessionRepo: restarted)
+        for sizeClass in [UserInterfaceSizeClass.compact, .regular] {
+            let view = LegacyTonightView(core: core, eventLogger: logger, undoState: undo, coordinator: coordinator, sessionRepo: restarted)
+                .environmentObject(ThemeManager.shared)
+                .environmentObject(undo)
+                .environment(\.horizontalSizeClass, sizeClass)
+            let host = UIHostingController(rootView: view)
+            host.view.frame = CGRect(x: 0, y: 0, width: sizeClass == .regular ? 1024 : 390, height: 844)
+            host.view.layoutIfNeeded()
+        }
+
+        // Independent daytime check-in and general medication log succeed without mutating nightly doses.
+        let eventsBefore = restarted.fetchDoseEvents(forSessionDate: activeDate)
+        let daytime = try DaytimeCheckIn(assessedAt: morning, recordedAt: morning, timeZoneIdentifier: "UTC", response: 3)
+        try restarted.saveDaytimeCheckIn(daytime)
+        XCTAssertEqual(try restarted.daytimeCheckIns().current, [daytime])
+        let medResult = try restarted.logMedicationEntry(medicationId: "adderall_ir", doseMg: 10, takenAt: morning)
+        XCTAssertFalse(medResult.isDuplicate)
+        XCTAssertEqual(restarted.fetchDoseEvents(forSessionDate: activeDate), eventsBefore)
+
+        // Evening rollover after 18:00 opens the next night cleanly.
+        let nextNight = makeRepository(storage: EventStorage(dbPath: path), now: afterRollover)
+        XCTAssertFalse(nextNight.hasUnprojectedMedicationEvidence)
+        XCTAssertFalse(nextNight.isCurrentNightVerifiedClosed)
+        XCTAssertTrue(nextNight.canStartOrdinaryDose1)
+        XCTAssertEqual(
+            TonightNightlyBarrier.resolve(
+                lastStorageReadFailed: nextNight.lastStorageReadFailed,
+                hasUnprojectedMedicationEvidence: nextNight.hasUnprojectedMedicationEvidence,
+                isCurrentNightVerifiedClosed: nextNight.isCurrentNightVerifiedClosed
+            ),
+            .none
+        )
+    }
+
+    func testAmbiguousHistoryEvidenceAndStorageReadFailureStayDistinctFromVerifiedClosedNight() throws {
+        let now = oldDose1.addingTimeInterval(180 * 60)
+
+        // 1. History-only record without morning closeout is historyReviewRequired, not verifiedClosedNight.
+        let historyDB = EventStorage.inMemory()
+        let historyRepo = makeRepository(storage: historyDB, now: now)
+        let review = try historyRepo.historySnapshot(sessionDate: sessionDate)
+        let change = HistoryDoseChange(eventType: "dose1", timestamp: oldDose1, reason: "Manual entry")
+        XCTAssertTrue(historyRepo.applyHistoryDoseChange(change, review: review, confirmed: true, warningConfirmed: true).isCommitted)
+        XCTAssertTrue(historyRepo.hasUnprojectedMedicationEvidence)
+        XCTAssertFalse(historyRepo.isCurrentNightVerifiedClosed)
+        XCTAssertEqual(
+            TonightNightlyBarrier.resolve(
+                lastStorageReadFailed: historyRepo.lastStorageReadFailed,
+                hasUnprojectedMedicationEvidence: historyRepo.hasUnprojectedMedicationEvidence,
+                isCurrentNightVerifiedClosed: historyRepo.isCurrentNightVerifiedClosed
+            ),
+            .historyReviewRequired
+        )
+
+        // 2. Closed morning night plus a competing second session_id on the same date becomes ambiguous.
+        let ambiguousDB = EventStorage.inMemory()
+        let ambiguousRepo = makeRepository(storage: ambiguousDB, now: now)
+        XCTAssertTrue(ambiguousRepo.setDose1Time(oldDose1).isCommitted)
+        ambiguousRepo.completeCheckIn()
+        XCTAssertTrue(ambiguousRepo.isCurrentNightVerifiedClosed)
+        ambiguousDB.insertDoseEvent(eventType: "dose1", timestamp: oldDose1.addingTimeInterval(600), sessionDate: sessionDate, sessionId: "competing-session")
+        ambiguousRepo.reload()
+        XCTAssertTrue(ambiguousRepo.hasUnprojectedMedicationEvidence)
+        XCTAssertFalse(ambiguousRepo.isCurrentNightVerifiedClosed)
+        XCTAssertEqual(
+            TonightNightlyBarrier.resolve(
+                lastStorageReadFailed: ambiguousRepo.lastStorageReadFailed,
+                hasUnprojectedMedicationEvidence: ambiguousRepo.hasUnprojectedMedicationEvidence,
+                isCurrentNightVerifiedClosed: ambiguousRepo.isCurrentNightVerifiedClosed
+            ),
+            .historyReviewRequired
+        )
+
+        // 3. Storage read failure on a verified closed night must never be ignored or downgraded.
+        XCTAssertEqual(sqlite3_exec(ambiguousDB.db, "ALTER TABLE current_session RENAME TO unreadable_current_session", nil, nil, nil), SQLITE_OK)
+        ambiguousRepo.reload()
+        XCTAssertTrue(ambiguousRepo.lastStorageReadFailed)
+        let failedBarrier = TonightNightlyBarrier.resolve(
+            lastStorageReadFailed: ambiguousRepo.lastStorageReadFailed,
+            hasUnprojectedMedicationEvidence: ambiguousRepo.hasUnprojectedMedicationEvidence,
+            isCurrentNightVerifiedClosed: ambiguousRepo.isCurrentNightVerifiedClosed
+        )
+        XCTAssertEqual(failedBarrier, .readFailure)
+        XCTAssertFalse(failedBarrier.allowsIndependentRecords)
+        XCTAssertFalse(failedBarrier.allowsNightlyDoseActions)
     }
 
     private func makeRepository(storage: EventStorage, now: Date) -> SessionRepository {
