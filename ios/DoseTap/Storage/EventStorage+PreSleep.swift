@@ -7,31 +7,6 @@ import os.log
 
 extension EventStorage {
 
-    private static let maxDoseAmountMg = 20_000
-
-    private func normalizedDoseAmount(_ value: Int?) -> Int? {
-        guard let value else { return nil }
-        return max(250, min(Self.maxDoseAmountMg, value))
-    }
-
-    private func normalizedTotalNightlyDoseAmount(_ value: Int?) -> Int? {
-        guard let value else { return nil }
-        let clamped = max(500, min(Self.maxDoseAmountMg, value))
-        let step = 250
-        return Int((Double(clamped) / Double(step)).rounded()) * step
-    }
-
-    private func normalizedDoseSplitRatio(_ ratio: [Double]?, totalMg: Int?) -> [Double]? {
-        guard var sanitized = PreSleepLogAnswers.sanitizedDoseSplitRatio(ratio) else { return nil }
-        guard let totalMg, totalMg > 0 else { return sanitized }
-
-        let minComponent = min(0.5, max(250.0 / Double(totalMg), 0.0))
-        let clampedFirst = min(max(sanitized[0], minComponent), 1.0 - minComponent)
-        let roundedFirst = (clampedFirst * 100).rounded() / 100
-        sanitized = [roundedFirst, max(0, 1 - roundedFirst)]
-        return sanitized
-    }
-
     private func mergedPreSleepPainEntries(_ answers: PreSleepLogAnswers) -> [PreSleepLogAnswers.PainEntry] {
         if let entries = answers.painEntries, !entries.isEmpty {
             var keyed: [String: PreSleepLogAnswers.PainEntry] = [:]
@@ -111,52 +86,7 @@ extension EventStorage {
             // Otherwise the normalized submission invents caffeine.any = false.
         }
 
-        let legacyDose1 = normalizedDoseAmount(normalized.plannedDose1Mg)
-        let legacyDose2 = normalizedDoseAmount(normalized.plannedDose2Mg)
-        var nightlyTotal = normalizedTotalNightlyDoseAmount(normalized.plannedTotalNightlyMg)
-        if nightlyTotal == nil, let legacyDose1, let legacyDose2 {
-            nightlyTotal = normalizedTotalNightlyDoseAmount(legacyDose1 + legacyDose2)
-        }
-
-        var splitRatio = normalizedDoseSplitRatio(normalized.plannedDoseSplitRatio, totalMg: nightlyTotal)
-        if splitRatio == nil, let legacyDose1, let legacyDose2 {
-            let total = Double(legacyDose1 + legacyDose2)
-            if total > 0 {
-                splitRatio = [Double(legacyDose1) / total, Double(legacyDose2) / total]
-            }
-        }
-        if splitRatio == nil, nightlyTotal != nil {
-            splitRatio = PreSleepLogAnswers.defaultDoseSplitRatio
-        }
-
-        if let nightlyTotal, let splitRatio {
-            let dose1 = normalizedDoseAmount(Int((Double(nightlyTotal) * splitRatio[0]).rounded()))
-            let dose2 = normalizedDoseAmount(max(250, nightlyTotal - (dose1 ?? 0)))
-
-            normalized.plannedTotalNightlyMg = nightlyTotal
-            normalized.plannedDose1Mg = dose1
-            normalized.plannedDose2Mg = dose2
-
-            if let dose1, let dose2, nightlyTotal > 0 {
-                normalized.plannedDoseSplitRatio = [Double(dose1) / Double(nightlyTotal), Double(dose2) / Double(nightlyTotal)]
-            } else {
-                normalized.plannedDoseSplitRatio = splitRatio
-            }
-        } else {
-            normalized.plannedDose1Mg = legacyDose1
-            normalized.plannedDose2Mg = legacyDose2
-            if let legacyDose1, let legacyDose2 {
-                let total = normalizedTotalNightlyDoseAmount(legacyDose1 + legacyDose2) ?? (legacyDose1 + legacyDose2)
-                normalized.plannedTotalNightlyMg = total
-                if total > 0 {
-                    normalized.plannedDoseSplitRatio = [Double(legacyDose1) / Double(total), Double(legacyDose2) / Double(total)]
-                }
-            } else {
-                normalized.plannedTotalNightlyMg = nil
-                normalized.plannedDoseSplitRatio = nil
-            }
-        }
-
+        // Prescribed amounts are independent entries. Preserve legacy fields as saved.
         let hasAlcohol = (normalized.alcohol ?? .none) != .none
         if hasAlcohol {
             if let value = normalized.alcoholLastAmountDrinks {
@@ -267,7 +197,8 @@ extension EventStorage {
         if normalized.plannedDose1Mg != nil || normalized.plannedDose2Mg != nil {
             responses["pre.dose_plan.any"] = true
         }
-        if let dose1 = normalized.plannedDose1Mg, let dose2 = normalized.plannedDose2Mg {
+        if normalized.plannedDoseSplitRatio != nil,
+           let dose1 = normalized.plannedDose1Mg, let dose2 = normalized.plannedDose2Mg {
             responses["pre.dose_plan.off_label_single_dose"] = max(dose1, dose2) > 4500
         }
         if normalized.stimulants != nil || normalized.caffeineSources != nil || normalized.caffeineLastIntakeAt != nil || normalized.caffeineAmounts != nil {
