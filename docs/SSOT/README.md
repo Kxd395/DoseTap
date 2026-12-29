@@ -1,7 +1,7 @@
 # DoseTap SSOT (Single Source of Truth)
 
 Status: Current behavior authority
-Last verified: 2026-12-28
+Last verified: 2026-12-29
 SSOT revision: 0.5.2
 App version defined in this revision's Xcode project: 0.5.2 (120)
 
@@ -172,6 +172,7 @@ edit check-ins, medication records, provider associations or stored/export value
 - Unknown time means a reported occurrence with no usable time. No ordering anchor may create an interval, prospective instruction, alarm, chart marker, spoken countdown, or early/late classification. Unavailable evidence is distinct from an empty night. This applies to Tonight, Timeline, Dashboard, Siri, Watch, exports and status announcements.
 - Current-night History evidence must prevent a second ordinary Dose 1 across relaunch, including when there is no active session. Preserve independent past-night corrections. Failed or incomplete snapshot, ledger and precision reads suppress dependent commands and guidance. Never quarantine or cancel an alarm because a read failed.
 - Undo is bound to the original medication record and session revision. A dependent extra dose invalidates Dose 2 Undo. Stale operations cannot delete another event, orphan a dependent entry or rearm an alarm.
+- Encrypted backup creation and restore share a 100 MiB limit on the complete encoded file, including the Base64 payload and JSON metadata. An oversized export must fail before writing or sharing a file, preserving any existing backup and the live diary (DOSETAP-107).
 - An interrupted encrypted restore must preserve verified rollback evidence until migration, application-level readback and integrity checks pass. Unresolved recovery blocks creation of an empty replacement. Reconcile alarm intent after restore without blindly replaying a silenced, snoozed, expired, opted-out or completed alarm. Report alarm status separately from the data restore and offer an explicit recovery action if intent is uncertain.
 - A production upgrade preserves the Watch companion, command receipts, configured snooze ceiling and local SQLite container. No Watch override for early or late recording. Staging does not embed the companion.
 - Phone diagnostic file retention and the file metadata it reads stay out of the Watch binary. The phone manifest covers its own files and metadata on a user-selected restore file. Check the manifests in the built bundles (DOSETAP-121).

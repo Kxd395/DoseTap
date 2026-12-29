@@ -1417,6 +1417,45 @@ final class EncryptedRestoreRecoveryTests: XCTestCase {
         try run(dir, archive)
     }
 
+    func testEncodedBackupLimitIncludesExactBoundaryAndRejectsOneByteOver() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("encoded.backup")
+        let limit = EncryptedBackupCrypto.maxBackupBytes
+        var bytes = Data(count: limit + 1)
+        XCTAssertThrowsError(try EventStorage.writeEncodedBackup(bytes, to: file)) {
+            XCTAssertEqual($0 as? EncryptedBackupError, .backupTooLarge)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+
+        bytes.removeLast()
+        try EventStorage.writeEncodedBackup(bytes, to: file)
+        XCTAssertEqual(try file.resourceValues(forKeys: [.fileSizeKey]).fileSize, limit)
+    }
+
+    func testOversizedSnapshotCannotReplaceARestorableBackup() throws {
+        try fixture { dir, archive in
+            let previous = try Data(contentsOf: archive)
+            let source = seed(dir.appendingPathComponent("oversized.sqlite"), old)
+            // Small enough as raw SQLite, too large after Base64 encoding.
+            let padding = EncryptedBackupCrypto.maxBackupBytes / 4 * 3
+            let sql = "CREATE TABLE test_padding (payload BLOB); INSERT INTO test_padding VALUES (zeroblob(\(padding)))"
+            XCTAssertEqual(sqlite3_exec(source.db, sql, nil, nil, nil), SQLITE_OK)
+            XCTAssertThrowsError(try source.createEncryptedBackup(passphrase: key, to: archive)) {
+                XCTAssertEqual($0 as? EncryptedBackupError, .backupTooLarge)
+            }
+            try check(source, old)
+            let size = try archive.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            XCTAssertEqual(size, previous.count)
+            guard size == previous.count else { return }
+            XCTAssertEqual(try Data(contentsOf: archive), previous)
+            let target = seed(dir.appendingPathComponent("target.sqlite"), old)
+            try target.restoreEncryptedBackup(from: archive, passphrase: key)
+            try check(target, new)
+        }
+    }
+
     private func check(_ store: EventStorage, _ date: String) throws {
         XCTAssertNil(store.databaseInitializationFailure)
         _ = try XCTUnwrap(store.db)

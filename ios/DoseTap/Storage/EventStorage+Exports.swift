@@ -768,6 +768,7 @@ public enum EncryptedBackupError: LocalizedError, Equatable {
     case weakPassphrase
     case sqliteBackupFailed(Int32)
     case cryptoFailure
+    case backupTooLarge
     case invalidEnvelope
     case unsupportedVersion(Int)
     case invalidPassphraseOrCorrupted
@@ -785,6 +786,9 @@ public enum EncryptedBackupError: LocalizedError, Equatable {
             return "Could not capture a consistent SQLite snapshot (SQLite \(code))."
         case .cryptoFailure:
             return "Encryption or key derivation failed."
+        case .backupTooLarge:
+            let limitMiB = EncryptedBackupCrypto.maxBackupBytes / (1024 * 1024)
+            return "The encrypted backup exceeds the \(limitMiB) MiB restore limit. No backup was written. Your records are unchanged."
         case .invalidEnvelope:
             return "This file is not a valid DoseTap encrypted backup."
         case .unsupportedVersion(let v):
@@ -831,7 +835,7 @@ enum EncryptedBackupCrypto {
     static let defaultIterations = 200_000
     static let minIterations = 100_000
     static let maxIterations = 1_000_000
-    static let maxBackupBytes = 100 * 1024 * 1024 // 100 MB upper bound (P1-06)
+    static let maxBackupBytes = 100 * 1024 * 1024 // Inclusive limit on the entire encoded file.
     static let saltByteCount = 32
     static let keyByteCount = 32
 
@@ -918,6 +922,13 @@ extension EventStorage {
             throw EncryptedBackupError.sqliteBackupFailed(finishRC != SQLITE_OK ? finishRC : stepRC)
         }
 
+        // Base64 alone needs four bytes per three input bytes. At this size
+        // the envelope cannot fit, even before encryption and JSON overhead.
+        if let bytes = try? stagingURL.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+           bytes >= EncryptedBackupCrypto.maxBackupBytes / 4 * 3 {
+            throw EncryptedBackupError.backupTooLarge
+        }
+
         let plaintext = try Data(contentsOf: stagingURL)
         let digest = EncryptedBackupCrypto.sha256Hex(plaintext)
         let salt = try EncryptedBackupCrypto.randomSalt()
@@ -948,7 +959,7 @@ extension EventStorage {
             ciphertextBase64: combined.base64EncodedString()
         )
         let encoded = try JSONEncoder().encode(envelope)
-        try encoded.write(to: destinationURL, options: [.atomic, .completeFileProtection])
+        try Self.writeEncodedBackup(encoded, to: destinationURL)
 
         return EncryptedBackupMetadata(
             formatVersion: envelope.formatVersion,
@@ -957,6 +968,14 @@ extension EventStorage {
             byteCount: encoded.count,
             plaintextSHA256: envelope.plaintextSHA256
         )
+    }
+
+    static func writeEncodedBackup(_ encoded: Data, to destinationURL: URL) throws {
+        // Only the final byte count includes all JSON metadata and escaping.
+        guard encoded.count <= EncryptedBackupCrypto.maxBackupBytes else {
+            throw EncryptedBackupError.backupTooLarge
+        }
+        try encoded.write(to: destinationURL, options: [.atomic, .completeFileProtection])
     }
 
     static func preRestoreRecoveryURL(for dbPath: String) -> URL {

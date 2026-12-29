@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Choose Now or Earlier tonight and review work-night limits on the same screen. A missed dose stays separate from a dose taken at an uncertain time.
 - Keep unknown times out of timing guidance, sleep comparisons and report intervals. Check the current night and prior entries again before committing a change or undo.
 - Validate encrypted restores and retain recovery evidence through interrupted replacements. Keep the Watch companion embedded with the iPhone app.
+- Reject encrypted backups over the 100 MiB restore limit before replacing an existing file or reporting success.
 - Keep verified snoozes and future warning times when editing only a dose amount. Recover interrupted Undo requests before cleaning up reminders.
 - Jump from the morning menu to Dose review or Morning functioning. Keep the save action visible at large text sizes and preserve existing notes when changing other answers.
 - Prepare a physician report against the selected cutoff even when the clock advances. Show visit questions near the start of the saved preview.
