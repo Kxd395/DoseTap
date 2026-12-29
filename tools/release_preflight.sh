@@ -129,13 +129,21 @@ CRED_HITS="$(
   | grep -Ev 'YOUR_|DOSETAP_|TODO|REPLACE|example|""' || true
 )"
 if [[ -n "$CRED_HITS" ]]; then
-  fail "Potential hardcoded credentials found:\n$CRED_HITS"
+  fail "Potential hardcoded credentials found. Review the source privately."
 else
   pass "No hardcoded credentials in source"
 fi
 
 # ─── 5. Certificate pin validation ──────────────────────────────
-if [[ -n "${DOSETAP_CERT_PINS:-}" ]]; then
+if [[ "${2:-}" == "--iphone-local" ]]; then
+  # Specific to the isolated iPhone builder. A generic tag always requires pins.
+  if [[ "$#" == 3 && "$RELEASE_TAG" == true && "${3:-}" =~ ^[0-9a-f]{64}$ ]] &&
+     python3 -B tools/iphone_release.py inputs "$3"; then
+    pass "Rebuilt identical local-only iPhone inputs without server or peer clients"
+  else
+    fail "Local-only iPhone inputs could not be verified"
+  fi
+elif [[ -n "${DOSETAP_CERT_PINS:-}" ]]; then
   if CONFIGURATION=Release bash tools/validate_release_pins.sh >/dev/null 2>&1; then
     pass "Certificate pin validation (≥2 unique valid pins)"
   else
@@ -209,7 +217,9 @@ if [[ "$WARN" -gt 0 ]]; then
 fi
 
 echo ""
-if [[ "$RELEASE_TAG" == true ]]; then
+if [[ "${2:-}" == "--iphone-local" ]]; then
+  echo -e "${GREEN}iPhone input preflight passed. Verify the signed archive separately.${NC}"
+elif [[ "$RELEASE_TAG" == true ]]; then
   echo -e "${GREEN}All preflight checks passed. Safe to tag release.${NC}"
 else
   echo -e "${GREEN}All preflight checks passed for local dry run.${NC}"

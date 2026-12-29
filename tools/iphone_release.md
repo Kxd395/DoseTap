@@ -1,6 +1,10 @@
-# DoseTap iPhone Release packaging
+# Packaging the offline iPhone edition
 
-From the repository root on macOS with Xcode and Python 3, run
+Use this path for the iPhone App Store candidate. The normal Xcode project also builds development features, including a Watch companion. Its Archive action produces a different product.
+
+## Check the generated target
+
+From the reviewed checkout on a Mac with Xcode, Python 3 and no network pin variables set, run
 
 ```sh
 python3 -B tools/tests/iphone_release_test.py
@@ -8,25 +12,22 @@ python3 -B tools/iphone_release.py settings
 python3 -B tools/iphone_release.py fixture
 ```
 
-`settings` checks the resolved Release configuration. `fixture` checks and discards an unsigned generic iOS archive using CI pins.
-Record the commit, working-tree status, version, staged input hash and executable hash for each run.
+The builder stages only tracked build inputs in a private temporary directory. It substitutes the reviewed template for local secrets and builds with separate DerivedData. Add any intended new source files to Git before testing. The fixture checks an unsigned generic iOS archive, prints the staged source and executable SHA-256 values, then discards it.
 
-The tool copies working versions of tracked build inputs into a private temporary directory with separate DerivedData and the CI
-`Secrets.template.swift` stub. Add new inputs to Git before packaging. The original `DoseTap` scheme remains Watch-enabled.
-Only the generated project sets `DOSETAP_IPHONE_ONLY`, selects family 1 and disables Mac and XR compatibility destinations.
-It removes the Watch target, dependency, embedding and live phone bridge while keeping SQLite receipt history.
-It drops only the known scheduled-export identifier and processing mode. Changes to those declarations require review.
-The archived plist must omit both background keys and keep broad Files access disabled.
+The generated target uses Release, `DOSETAP_IPHONE_ONLY`, family 1 and local HealthKit entitlements. It omits the Watch target and bridge, Nearby iPad reporting, WHOOP access, cloud and API clients, local network discovery and scheduled export. Local history remains readable. Mac and XR compatibility destinations, broad Files access and background processing stay disabled.
 
-## Sign an archive
+The generic project and normal tag workflow still require approved certificate pins. The offline target has no DoseTap server connection to pin. Its separate build phase checks the reduced package manifest, permissions and encryption declaration. The builder rejects unexpected embedded products, known client imports, network frameworks and endpoints in the resulting executable. Review new dependencies and transport changes before shipping. These checks cannot establish the behavior of arbitrary code.
 
-Use a clean, reviewed commit, the approved `DOSETAP_CERT_PINS` environment, existing signing setup and a new private output path.
+## Create a signed archive
+
+Begin at a clean, reviewed commit and choose a new private path. Keep the archive and export logs outside the repository.
 
 ```sh
-python3 -B tools/iphone_release.py archive "$HOME/DoseTap-iPhone.xcarchive"
+umask 077
+archive_root="$(mktemp -d "$HOME/DoseTap-release.XXXXXXXX")"
+python3 -B tools/iphone_release.py archive "$archive_root/DoseTap-iPhone.xcarchive"
 ```
 
-Signing records HEAD and requires a clean checkout before staging, after tagged preflight and before saving the archive. It rejects CI pins, verifies unchanged build inputs and preserves the Xcode pin phase.
-It verifies the product, privacy manifest, pins, signature and local entitlements before saving. It never installs or uploads.
-App Store availability, distribution, runtime and owner acceptance remain subject to the
-[release checklist](../docs/RELEASE_CHECKLIST.md) and [production gates](../docs/PRODUCTION_READINESS_CHECKLIST.md).
+The builder invokes the release checks with the resolved version and a fingerprint of the offline input tree. A separate staging pass must reproduce the digest. It checks the source revision and clean status again before saving, and verifies the signature, team, identifier, entitlement subset, privacy manifest and product structure. Record the revision, version, build, both hashes and signer class.
+
+Automatic signing can produce a development-signed archive. Use the [TestFlight guide](../docs/TESTFLIGHT_GUIDE.md) to validate distribution signing, upload and processing as separate steps. The archive command stops before installation or upload. For the privacy and encryption review see the [iPhone submission record](../docs/IPHONE_STORE_SUBMISSION.md).
