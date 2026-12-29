@@ -46,6 +46,21 @@ ios_build_ver="$(read_plist_key "$IOS_PLIST" CFBundleVersion)"
 [[ -n "$ios_short_ver" && "$watch_short_ver" == "$ios_short_ver" ]] || fail "Version mismatch: watch='$watch_short_ver' ios='$ios_short_ver'"
 [[ -n "$ios_build_ver" && "$watch_build_ver" == "$ios_build_ver" ]] || fail "Build mismatch: watch='$watch_build_ver' ios='$ios_build_ver'"
 
+# The shared package must not pull the phone-only diagnostic file scanner into
+# the companion. Debug builds may put the Swift code in a separate dylib.
+for bundle in "$IOS_APP" "$WATCH_APP"; do
+  plutil -lint "$bundle/PrivacyInfo.xcprivacy" >/dev/null || fail "Invalid or missing privacy manifest in $(basename "$bundle")"
+done
+watch_executable="$(read_plist_key "$WATCH_PLIST" CFBundleExecutable)"
+[[ -n "$watch_executable" && -f "$WATCH_APP/$watch_executable" ]] || fail "Watch executable missing"
+for binary in "$WATCH_APP/$watch_executable" "$WATCH_APP/$watch_executable.debug.dylib"; do
+  [[ -f "$binary" ]] || continue
+  imports="$(xcrun nm -u "$binary")" || fail "Unable to inspect Watch imports"
+  if grep -Eq '(_NSURLContentModificationDateKey|_NSURLCreationDateKey|_lstat)$' <<<"$imports"; then
+    fail "Unexpected file metadata APIs in the Watch companion. Check target membership and privacy declarations."
+  fi
+done
+
 if [[ -d "$WATCH_APP/PlugIns" ]] && find "$WATCH_APP/PlugIns" -maxdepth 1 -name '*.appex' | grep -q .; then
   fail "Unexpected .appex extension inside DoseTapWatch.app/PlugIns (complications are deferred)"
 fi

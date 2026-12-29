@@ -166,6 +166,7 @@ edit check-ins, medication records, provider associations or stored/export value
 - Undo is bound to the original medication record and session revision. A dependent extra dose invalidates Dose 2 Undo. Stale operations cannot delete another event, orphan a dependent entry or rearm an alarm.
 - An interrupted encrypted restore must preserve verified rollback evidence until migration, application-level readback and integrity checks pass. Unresolved recovery blocks creation of an empty replacement. Reconcile alarm intent after restore without blindly replaying a silenced, snoozed, expired, opted-out or completed alarm. Report alarm status separately from the data restore and offer an explicit recovery action if intent is uncertain.
 - A production upgrade preserves the Watch companion, command receipts, configured snooze ceiling and local SQLite container. No Watch override for early or late recording. Staging does not embed the companion.
+- Phone diagnostic file retention and the file metadata it reads stay out of the Watch binary. The phone manifest covers its own files and metadata on a user-selected restore file. Check the manifests in the built bundles (DOSETAP-121).
 
 ### Dose completion and morning timing clarification (DOSETAP-67)
 

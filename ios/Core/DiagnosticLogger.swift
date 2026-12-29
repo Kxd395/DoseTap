@@ -1,3 +1,5 @@
+// Session diagnostics belong to the phone. Do not link the diary file scanner on Watch.
+#if !os(watchOS)
 import Foundation
 import System
 #if canImport(OSLog)
@@ -812,3 +814,4 @@ public extension DiagnosticLogger {
         }
     }
 }
+#endif
