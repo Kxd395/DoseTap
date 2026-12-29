@@ -381,6 +381,87 @@ struct PreSleepCard: View {
     }
 }
 
+/// Shared by the restore receipt and Tonight, including startup after an
+/// interrupted cleanup. Never offer a generic retry for an unknown deadline.
+struct RestoredAlarmStatusView: View {
+    @ObservedObject var service: AlarmService
+    @ObservedObject var repository: SessionRepository
+    var showResult = false
+    @State private var busy = false
+
+    var body: some View {
+        if service.restorePending || showResult {
+            VStack(alignment: .leading, spacing: 8) {
+                if let review = service.restoreReview {
+                    Label("Review Dose 2 reminders", systemImage: "bell.slash")
+                        .font(.headline)
+                    Text(service.lastSchedulingError ?? "No Dose 2 alarm is set.")
+                    let choices = service.availableRestoreIntervals(review)
+                    if !choices.isEmpty {
+                        Menu("Set a new alarm and reminders") {
+                            ForEach(choices, id: \.self) { minutes in
+                                let target = review.first.addingTimeInterval(Double(minutes * 60))
+                                Button("Set alarm for \(target.formatted(date: .omitted, time: .shortened))") {
+                                    choose(review, minutes: minutes)
+                                }
+                            }
+                        }
+                        .accessibilityIdentifier("restore-alarm-choose")
+                    } else {
+                        Text("No future alarm options are available. Check notification settings and the Dose 1 time.")
+                    }
+                    Button("Keep reminders off for this session") { choose(review, minutes: nil) }
+                        .accessibilityIdentifier("restore-alarm-off")
+                    retry
+                } else if service.restorePending {
+                    Label(service.lastSchedulingError ?? "Checking Dose 2 reminders…", systemImage: "exclamationmark.triangle")
+                    retry
+                } else {
+                    if service.alarmScheduled, let target = service.targetWakeTime {
+                        Label("Dose 2 alarm verified for \(target.formatted(date: .omitted, time: .shortened))", systemImage: "alarm")
+                    }
+                    if let error = service.lastSchedulingError {
+                        Text(error)
+                        retry
+                    } else if !service.alarmScheduled {
+                        if service.restoreCancellationVerified {
+                            Label("Verified that no Dose 2 alarm or reminders remain.", systemImage: "bell.slash")
+                        } else {
+                            Text("No Dose 2 alarm confirmed. Review Tonight and your notification settings.")
+                            if service.targetWakeTime != nil { retry }
+                        }
+                    }
+                }
+                if busy { ProgressView("Checking alarm…") }
+            }
+            .font(.footnote)
+            .fixedSize(horizontal: false, vertical: true)
+            .buttonStyle(.bordered)
+            .disabled(busy)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("restore-alarm-status")
+        }
+    }
+
+    private var retry: some View {
+        Button("Retry alarm check") {
+            busy = true
+            Task {
+                await service.reconcileSession(repository, reason: .manualRetry, forceReschedule: true)
+                busy = false
+            }
+        }
+    }
+
+    private func choose(_ review: AlarmService.RestoreReview, minutes: Int?) {
+        busy = true
+        Task {
+            await service.resolveRestoredAlarm(review, minutes: minutes, in: repository)
+            busy = false
+        }
+    }
+}
+
 // MARK: - Alarm Indicator View
 /// Shows scheduled wake alarm time (dose 2 target) when dose 1 has been taken
 struct AlarmIndicatorView: View {
@@ -391,7 +472,9 @@ struct AlarmIndicatorView: View {
     @State private var isRetryingAlarm = false
     
     var body: some View {
-        if let d1 = dose1Time {
+        if alarmService.restorePending {
+            RestoredAlarmStatusView(service: alarmService, repository: sessionRepo)
+        } else if let d1 = dose1Time, sessionRepo.dose2Time == nil, !sessionRepo.dose2Skipped {
             if sessionRepo.isDose1TimeUnknown {
                 Label("No Dose 2 alarm — Dose 1 time is unconfirmed. Edit tonight's doses to add a time.", systemImage: "bell.slash")
                     .font(.caption)
@@ -414,6 +497,10 @@ struct AlarmIndicatorView: View {
                         }.disabled(isRetryingAlarm)
                     }
                 }
+            } else if sessionRepo.wakeFinalTime != nil || sessionRepo.checkInCompleted || sessionRepo.currentContext.phase == .closed {
+                Label("No future Dose 2 alarm for this night.", systemImage: "bell.slash")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             } else {
             // Use AlarmService's target time if available (accounts for snoozes)
             // Otherwise fall back to calculated time

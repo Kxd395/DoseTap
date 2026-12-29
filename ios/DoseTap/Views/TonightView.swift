@@ -219,11 +219,9 @@ struct LegacyTonightView: View {
                     TonightDateLabel()
                         .accessibilityIdentifier("tonight-session-date")
 
-                    // Show scheduled wake alarm when dose 1 taken
-                    if sessionRepo.dose2Time == nil && !sessionRepo.dose2Skipped {
-                        AlarmIndicatorView(dose1Time: sessionRepo.dose1Time)
-                            .padding(.top, 4)
-                    }
+                    // A failed restore cleanup remains actionable even after a completed dose.
+                    AlarmIndicatorView(dose1Time: sessionRepo.dose1Time)
+                        .padding(.top, 4)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal)

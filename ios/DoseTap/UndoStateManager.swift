@@ -117,6 +117,11 @@ class UndoStateManager: ObservableObject {
         return .success(action: action)
     }
 
+    func invalidateAfterRestore() {
+        dismiss()
+        clearFailureBanner()
+    }
+
     func dismiss() {
         registrationID = UUID()
         discard()

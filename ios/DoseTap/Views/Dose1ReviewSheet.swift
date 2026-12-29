@@ -229,6 +229,7 @@ struct Dose1ReviewSheet: View {
     private func undoDose1() {
         guard !busy, scenePhase == .active, let undoTarget else { return }
         busy = true
+        guard !coordinator.reviewPredatesRestore(review) else { busy = false; dismiss(); return }
         let result = coordinator.undoRecentDose1(undoTarget)
         busy = false
         switch result {
@@ -246,8 +247,10 @@ struct Dose1ReviewSheet: View {
         guard !busy, scenePhase == .active, let savedSession, let savedDose else { return }
         busy = true
         Task {
+            guard !coordinator.reviewPredatesRestore(review) else { busy = false; dismiss(); return }
             let result = await coordinator.retryDose1Alarm(sessionId: savedSession, dose1: savedDose, targetMinutes: interval, reminderEnabled: !noAlarm)
             busy = false
+            guard !coordinator.reviewPredatesRestore(review) else { dismiss(); return }
             alarmVerified = coordinator.alarmService.alarmScheduled
             if alarmVerified, let actualTarget = coordinator.alarmService.targetWakeTime,
                abs(actualTarget.timeIntervalSince(savedDose) - Double(interval) * 60) < 1 {

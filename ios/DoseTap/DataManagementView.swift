@@ -26,7 +26,10 @@ struct DataManagementView: View {
     @State private var backupStatusMessage: String?
     @State private var backupErrorMessage: String?
     
-    private let sessionRepo = SessionRepository.shared
+    @State private var checkingRestore = false
+    @State private var showAlarmResult = false
+
+    private var sessionRepo: SessionRepository { container?.sessionRepository ?? .shared }
     
     var body: some View {
         List {
@@ -48,11 +51,17 @@ struct DataManagementView: View {
                 } label: {
                     Label("Restore From Encrypted Backup…", systemImage: "arrow.counterclockwise.circle")
                 }
+                .disabled(checkingRestore)
 
                 if let msg = backupStatusMessage {
                     Text(msg)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                }
+                if checkingRestore {
+                    ProgressView("Checking Dose 2 alarm and reminders…")
+                } else if let container {
+                    RestoredAlarmStatusView(service: container.alarmService, repository: sessionRepo, showResult: showAlarmResult)
                 }
             } header: {
                 Text("Encrypted Backup & Restore")
@@ -262,7 +271,7 @@ struct DataManagementView: View {
                     Section {
                         SecureField("Backup passphrase", text: $restorePassphrase)
                     } footer: {
-                        Text("Restoring replaces your current local database after verifying integrity. If the passphrase is wrong or the file is damaged, your current records remain unchanged.")
+                        Text("Restore replaces local records. A backup missing tonight’s recorded doses, skips, snoozes or final wake will be blocked. Check the alarm result after restore. You may need to choose a new alarm.")
                     }
                 }
                 .navigationTitle("Restore Backup")
@@ -329,7 +338,7 @@ struct DataManagementView: View {
         let filename = "DoseTap-backup-\(ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")).dosetapbackup"
         let outURL = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
         do {
-            let meta = try EventStorage.shared.createEncryptedBackup(passphrase: backupPassphrase, to: outURL)
+            let meta = try sessionRepo.createEncryptedBackup(passphrase: backupPassphrase, to: outURL)
             backupPassphrase = ""
             backupPassphraseConfirm = ""
             showBackupPassphraseSheet = false
@@ -358,22 +367,37 @@ struct DataManagementView: View {
             showRestorePassphraseSheet = false
         }
         do {
-            let meta = try EventStorage.shared.restoreEncryptedBackup(from: url, passphrase: restorePassphrase)
-            // Invalidate pre-restore pending confirmations, undo state, and stale alarms before reconciling (P0-04).
-            container?.doseCoordinator.cancelDose1Review()
-            container?.doseCoordinator.cancelDose2Confirmation()
-            container?.doseCoordinator.cancelExtraDoseConfirmation()
-            container?.undoState.dismiss()
-            let activeAlarmService = container?.alarmService ?? AlarmService.shared
-            activeAlarmService.cancelAllAlarms()
-            activeAlarmService.clearDose2AlarmState()
-            sessionRepo.refreshForTimeChange()
+            guard let container else {
+                backupErrorMessage = "Restore unavailable. Reopen Settings and try again."
+                return
+            }
+            let alarms = container.alarmService
+            let meta = try alarms.protectingRestore {
+                try sessionRepo.restoreKeepingTonight(from: url, passphrase: restorePassphrase)
+            }
+            container.doseCoordinator.invalidateAfterRestore()
+            URLRouter.shared.dose1Review = nil
+            URLRouter.shared.dose2ReviewPendingAfterAlarm = false
+            _ = URLRouter.shared.takeDose2ReviewRequest()
+            _ = URLRouter.shared.takeSkipReviewRequest()
+            container.eventLogger.discardFailedEvent()
+            alarms.prepareAfterRestore(sessionRepo)
+            container.eventLogger.refresh()
+            selectedSessions.removeAll()
+            isSelecting = false
             loadSessions()
-            backupStatusMessage = "Restored encrypted backup from \(meta.createdAtUTC) (schema v\(meta.schemaVersion)). Reconciling active reminders — check Tonight if a session is active."
+            backupStatusMessage = "Restored encrypted backup from \(meta.createdAtUTC) (schema v\(meta.schemaVersion))."
+            checkingRestore = true
             Task { @MainActor in
-                await activeAlarmService.reconcileSession(sessionRepo, reason: .manualRetry, forceReschedule: true)
+                await alarms.reconcileSession(sessionRepo, reason: .manualRetry, forceReschedule: true)
+                checkingRestore = false
+                showAlarmResult = true
             }
         } catch {
+            if error as? EncryptedBackupError == .recoveryRequired {
+                container?.doseCoordinator.invalidateAfterRestore()
+                sessionRepo.reloadAfterRestore()
+            }
             backupErrorMessage = error.localizedDescription
         }
     }

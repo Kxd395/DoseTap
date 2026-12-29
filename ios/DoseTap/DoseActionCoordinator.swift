@@ -70,7 +70,23 @@ final class DoseActionCoordinator: ObservableObject {
         }
     }
 
+    private var lastRestoreReviewGeneration = 0
+
+    func reviewPredatesRestore(_ review: Dose1Review) -> Bool {
+        review.generation <= lastRestoreReviewGeneration
+    }
+
+    func invalidateAfterRestore() {
+        cancelDose1Review()
+        lastRestoreReviewGeneration = dose1ReviewGeneration
+        cancelDose2Confirmation()
+        cancelExtraDoseConfirmation()
+        savedDose1Review = nil
+        undoState?.invalidateAfterRestore()
+    }
+
     func prepareDose1ReviewForRetry(_ original: Dose1Review) -> Dose1Review? {
+        guard !reviewPredatesRestore(original) else { return nil }
         guard let repo = sessionRepo else { return nil }
         repo.refreshForTimeChange()
         guard repo.canStartOrdinaryDose1, repo.activeSessionId == original.sessionId, repo.currentSessionKey == original.sessionDate else { return nil }

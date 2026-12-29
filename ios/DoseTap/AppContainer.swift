@@ -122,6 +122,7 @@ final class AppContainer: ObservableObject {
         undoState.onUndo = { [weak doseCoordinator, weak undoState] action, target in
             guard let doseCoordinator, let undoState, let sessionRepository = doseCoordinator.sessionRepo else { return false }
             let alarmService = doseCoordinator.alarmService
+            let generation = sessionRepository.dataResetGeneration
             if case .deleteEvent(let snapshot) = action {
                 guard doseCoordinator.eventLogger?.restoreDeletedEvent(snapshot) == true else {
                     undoState.reportFailure("Deleted event could not be restored.")
@@ -137,6 +138,7 @@ final class AppContainer: ObservableObject {
                     return false
                 }
             }
+            guard generation == sessionRepository.dataResetGeneration else { return false }
             guard sessionRepository.undoMedication(target).isCommitted else {
                 undoState.reportFailure("Undo was not saved — review tonight's doses and reminders in History.")
                 return false
@@ -147,6 +149,7 @@ final class AppContainer: ObservableObject {
                 alarmService.clearDose2AlarmState()
             case .takeDose2, .skipDose:
                 let reconcile = await doseCoordinator.reconcileActiveSessionRemindersAfterUndo(sessionId: target.sessionId)
+                guard generation == sessionRepository.dataResetGeneration else { return false }
                 if case .attentionRequired(let message) = reconcile { undoState.reportFailure(message) }
             case .snooze, .deleteEvent: break
             }
