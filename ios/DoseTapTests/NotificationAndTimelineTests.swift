@@ -202,6 +202,8 @@ final class AlarmSchedulingTests: XCTestCase {
     private final class TestEnvironment {
         var now: Date
         var timeZone: TimeZone
+        var notificationsEnabled = true
+        var activeSessionID: String?
 
         init(now: Date, timeZone: TimeZone) {
             self.now = now
@@ -1255,8 +1257,69 @@ final class AlarmSchedulingTests: XCTestCase {
         XCTAssertNil(service.targetWakeTime)
     }
 
+    func testNoAlarmAppliesOnlyToTheActiveSessionAndClearsOnItsReset() async {
+        let client = FakeNotificationCenter(), environment = makeEnvironment()
+        let service = makeService(client: client, environment: environment)
+        let first = environment.now, target = first.addingTimeInterval(195 * 60)
+        environment.activeSessionID = "old"
+        _ = await service.disableDose2Reminders(sessionId: "old", activeSessionId: { environment.activeSessionID })
+        _ = await service.scheduleDose2Alarm(at: target, dose1Time: first)
+        _ = await service.scheduleDose2Reminders(dose1Time: first)
+        XCTAssertTrue(client.requestsByIdentifier.isEmpty)
+        environment.activeSessionID = "new"
+        _ = await service.scheduleDose2Alarm(at: target, dose1Time: first)
+        _ = await service.scheduleDose2Reminders(dose1Time: first)
+        XCTAssertTrue(service.alarmScheduled)
+        XCTAssertTrue(service.reminderScheduled)
+        _ = await service.reconcilePendingRequests(reason: .manualRetry, forceReschedule: true)
+        XCTAssertTrue(service.alarmScheduled)
+        XCTAssertTrue(service.reminderScheduled)
+        _ = await service.disableDose2Reminders(sessionId: "new", activeSessionId: { environment.activeSessionID })
+        service.resetForNewSession(closingSessionId: "old")
+        XCTAssertTrue(service.dose2RemindersDisabled(sessionId: "new"))
+        service.resetForNewSession(closingSessionId: "new")
+        XCTAssertFalse(service.dose2RemindersDisabled(sessionId: "new"))
+    }
+
+    func testNotificationOnlyWakeAndWindowRemindersStopWhenDisabledEvenWithMatchingRequests() async {
+        let client = FakeNotificationCenter(), environment = makeEnvironment()
+        let service = makeService(client: client, environment: environment)
+        let first = environment.now.addingTimeInterval(-160 * 60)
+        _ = await service.scheduleDose2Alarm(at: first.addingTimeInterval(180 * 60), dose1Time: first)
+        _ = await service.scheduleDose2Reminders(dose1Time: first)
+        XCTAssertTrue(service.alarmScheduled)
+        XCTAssertTrue(service.reminderScheduled)
+        environment.notificationsEnabled = false
+        client.onAuthorization = { XCTFail("Disabled notifications should not prompt or query authorization") }
+        let result = await service.reconcilePendingRequests(reason: .appActive)
+        XCTAssertEqual(result.wakeResult, .notNeeded(reason: "Notifications disabled"))
+        XCTAssertEqual(result.reminderResult, .notNeeded(reason: "Notifications disabled"))
+        XCTAssertFalse(service.alarmScheduled)
+        XCTAssertFalse(service.reminderScheduled)
+        XCTAssertTrue(client.requestsByIdentifier.isEmpty)
+        let snooze = await service.snoozeAlarm(dose1Time: first)
+        XCTAssertNil(snooze)
+        XCTAssertEqual(service.snoozeCount, 0)
+    }
+
+    func testMatchingNotificationRequestsCannotVerifyRevokedPermission() async {
+        let client = FakeNotificationCenter(), environment = makeEnvironment()
+        let service = makeService(client: client, environment: environment)
+        let first = environment.now
+        _ = await service.scheduleDose2Alarm(at: first.addingTimeInterval(180 * 60), dose1Time: first)
+        _ = await service.scheduleDose2Reminders(dose1Time: first)
+        client.authorization = .denied
+        let result = await service.reconcilePendingRequests(reason: .appActive)
+        XCTAssertEqual(result.wakeResult.failure?.code, .authorizationDenied)
+        XCTAssertEqual(result.reminderResult.failure?.code, .authorizationDenied)
+        XCTAssertFalse(service.alarmScheduled)
+        XCTAssertFalse(service.reminderScheduled)
+        XCTAssertTrue(client.requestsByIdentifier.isEmpty)
+    }
+
     func test_noAlarmFailedCancellationRemainsVisibleAndReconciliationRetriesIt() async {
         let client = FakeNotificationCenter(), environment = makeEnvironment()
+        environment.activeSessionID = "night"
         let service = makeService(client: client, environment: environment)
         _ = await service.scheduleDose2Alarm(at: environment.now.addingTimeInterval(195 * 60), dose1Time: environment.now)
         client.ignoresRemoval = true
@@ -2036,8 +2099,13 @@ final class AlarmSchedulingTests: XCTestCase {
             defaults: defaults ?? makeDefaults(),
             nowProvider: { environment.now },
             timeZoneProvider: { environment.timeZone },
-            configurationProvider: { configuration },
-            alarmPreferences: alarmPreferences
+            configurationProvider: {
+                var current = configuration
+                current.notificationsEnabled = environment.notificationsEnabled
+                return current
+            },
+            alarmPreferences: alarmPreferences,
+            activeSessionIDProvider: { environment.activeSessionID }
         )
     }
 

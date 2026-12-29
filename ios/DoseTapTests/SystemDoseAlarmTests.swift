@@ -1,4 +1,5 @@
 import XCTest
+import AlarmKit
 import SwiftUI
 import UIKit
 import UserNotifications
@@ -16,14 +17,18 @@ final class SystemDoseAlarmTests: XCTestCase {
         var failNext = false
         var failsCancel = false
         var ignoresCancel = false
+        var invalidAlarmPresent = false
+        var cancellationAttempts = 0
         var onSchedule: (() -> Void)?
         var authorizationDescription: String { "Test authorization" }
         func requestAuthorization() async throws { if denied { throw SystemDoseAlarmError.permission } }
-        func deadline() throws -> Date? {
+        func containsAlarm() throws -> Bool { target != nil || invalidAlarmPresent }
+        func deadline(includingAlerting: Bool) throws -> Date? {
             guard wholeSecondReadback, let target else { return target }
             return Date(timeIntervalSince1970: target.timeIntervalSince1970.rounded(.down))
         }
         func cancel() throws {
+            cancellationAttempts += 1
             if failsCancel { throw SystemDoseAlarmError.verification }
             if !ignoresCancel { target = nil }
         }
@@ -39,7 +44,7 @@ final class SystemDoseAlarmTests: XCTestCase {
         private var pending: (date: Date, continuation: CheckedContinuation<Void, Never>)?
         var authorizationDescription: String { "Test authorization" }
         func requestAuthorization() async throws {}
-        func deadline() throws -> Date? { target }
+        func deadline(includingAlerting: Bool) throws -> Date? { target }
         func cancel() throws { target = nil }
         func schedule(at date: Date) async throws {
             scheduleCalls += 1
@@ -82,12 +87,50 @@ final class SystemDoseAlarmTests: XCTestCase {
         let request = whole.addingTimeInterval(0.875)
         XCTAssertTrue(SystemAlarmDeadline.matches(whole, request))
         XCTAssertTrue(SystemAlarmDeadline.matches(whole.addingTimeInterval(1), request))
+        let early = whole.addingTimeInterval(0.25)
+        XCTAssertTrue(SystemAlarmDeadline.matches(whole.addingTimeInterval(1), early))
+        XCTAssertTrue(SystemAlarmDeadline.matches(whole, early))
+        XCTAssertFalse(SystemAlarmDeadline.matches(whole.addingTimeInterval(0.99), early))
+        XCTAssertFalse(SystemAlarmDeadline.matches(whole.addingTimeInterval(1.01), early))
+        XCTAssertFalse(SystemAlarmDeadline.matches(whole.addingTimeInterval(2), early))
         XCTAssertTrue(SystemAlarmDeadline.matches(request.addingTimeInterval(0.0005), request))
         XCTAssertFalse(SystemAlarmDeadline.matches(nil, request))
         XCTAssertFalse(SystemAlarmDeadline.matches(request.addingTimeInterval(0.3), request))
         XCTAssertFalse(SystemAlarmDeadline.matches(whole.addingTimeInterval(1), whole))
         XCTAssertFalse(SystemAlarmDeadline.matches(whole.addingTimeInterval(-1), request))
         XCTAssertFalse(SystemAlarmDeadline.matches(whole.addingTimeInterval(10), request))
+    }
+
+    func testOnlyScheduledFixedAlarmsVerifyAFutureWake() throws {
+        guard #available(iOS 26, *) else { throw XCTSkip("Requires AlarmKit") }
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(SystemAlarmDeadline.fixed(.fixed(date), state: .scheduled), date)
+        XCTAssertNil(SystemAlarmDeadline.fixed(nil, state: .scheduled))
+        for state in [Alarm.State.paused, .countdown, .alerting] {
+            XCTAssertNil(SystemAlarmDeadline.fixed(.fixed(date), state: state))
+        }
+        XCTAssertEqual(SystemAlarmDeadline.fixed(.fixed(date), state: .alerting, includingAlerting: true), date)
+        XCTAssertNil(SystemAlarmDeadline.fixed(.fixed(date), state: .paused, includingAlerting: true))
+    }
+
+    func testUnverifiedTestAlarmIsCancelledAndResidualAlarmIsReported() async throws {
+        let native = Native(), now = Date()
+        let expected = now.addingTimeInterval(60)
+        XCTAssertThrowsError(try native.verifyScheduled(at: expected))
+        XCTAssertEqual(native.cancellationAttempts, 1, "Missing readback must not skip a cancellation attempt")
+        native.target = expected.addingTimeInterval(10)
+        XCTAssertThrowsError(try native.verifyScheduled(at: expected))
+        XCTAssertNil(native.target)
+        native.target = expected.addingTimeInterval(10)
+        native.ignoresCancel = true
+        XCTAssertThrowsError(try native.verifyScheduled(at: expected)) { error in
+            XCTAssertEqual(error as? SystemDoseAlarmError, .cleanup)
+        }
+        native.target = nil
+        native.invalidAlarmPresent = true
+        let alarm = service(native, now: now)
+        let result = await alarm.completeDose2Reminders(sessionId: "night", activeSessionId: { "night" })
+        XCTAssertEqual(result, .unverified, "An invalid alarm with the owned ID is still present")
     }
 
     func testWholeSecondSystemReadbackKeepsOriginalAbsoluteDeadline() async {
@@ -292,14 +335,15 @@ final class SystemDoseAlarmTests: XCTestCase {
         return repo
     }
 
-    private func restoreAlarms(_ native: Native?, _ notifications: Notifications, now: Date) -> () -> AlarmService {
+    private func restoreAlarms(_ native: Native?, _ notifications: Notifications, now: Date,
+                               notificationsEnabled: Bool = true) -> () -> AlarmService {
         let domain = "SystemDoseAlarmTests.\(UUID())"
         domains.append(domain)
         let defaults = UserDefaults(suiteName: domain)!
         return {
             AlarmService(notificationClient: notifications, defaults: defaults,
                 nowProvider: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! },
-                configurationProvider: { AlarmConfiguration(notificationsEnabled: true, windowOpenAlert: true,
+                configurationProvider: { AlarmConfiguration(notificationsEnabled: notificationsEnabled, windowOpenAlert: true,
                     fifteenMinWarning: true, fiveMinWarning: true, soundEnabled: false, criticalAlertsEnabled: false,
                     snoozeDurationMinutes: 10, maxSnoozes: 3) }, systemWakeAlarm: native)
         }
@@ -307,23 +351,31 @@ final class SystemDoseAlarmTests: XCTestCase {
 
     func testSnoozedOutcomeUndoChecksSystemWakeAndCancellationBeforeClaimingRestoration() async throws {
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2099-08-04T03:00:00Z"))
-        enum Scenario: CaseIterable { case verified, stopped, failedCancellation, replaced }
+        enum Scenario: CaseIterable { case verified, notificationsOff, stopped, failedCancellation, replaced }
         for scenario in Scenario.allCases {
             let native = Native(), notifications = Notifications()
-            notifications.authorized = true
-            let make = restoreAlarms(native, notifications, now: now), alarm = make()
+            notifications.authorized = scenario != .notificationsOff
+            let make = restoreAlarms(native, notifications, now: now, notificationsEnabled: notifications.authorized)
+            let alarm = make()
             let repo = restoredNight(now: now)
             let undo = UndoStateManager()
             let coordinator = DoseActionCoordinator(core: DoseTapCore(), alarmService: alarm,
                 dateProvider: EditClock(instant: now), undoState: undo, sessionRepo: repo)
             AppContainer.setupUndoCallbacks(for: coordinator)
             _ = await alarm.reconcileSession(repo, reason: .test)
+            XCTAssertTrue(alarm.alarmScheduled)
+            if scenario == .notificationsOff {
+                XCTAssertFalse(alarm.reminderScheduled)
+                XCTAssertTrue(notifications.retainedPending.isEmpty)
+                XCTAssertNil(alarm.lastSchedulingError)
+            }
             guard case .success = await coordinator.snooze() else { return XCTFail("Expected snooze") }
             let expected = try XCTUnwrap(native.target)
             let first = try XCTUnwrap(repo.dose1Time)
             if scenario == .stopped { native.target = nil }
             native.failsCancel = scenario == .failedCancellation
             _ = await coordinator.skipDose()
+            if scenario == .notificationsOff { XCTAssertNil(native.target) }
             if native.failsCancel { XCTAssertNotNil(coordinator.completionCleanupNotice) }
             if scenario == .replaced {
                 native.onSchedule = {
@@ -333,7 +385,7 @@ final class SystemDoseAlarmTests: XCTestCase {
             }
             _ = await undo.performUndoResult()
             XCTAssertFalse(repo.dose2Skipped)
-            if scenario == .verified {
+            if scenario == .verified || scenario == .notificationsOff {
                 XCTAssertEqual(native.target, expected)
                 XCTAssertTrue(alarm.alarmScheduled)
                 XCTAssertNil(undo.failureBannerMessage)
@@ -357,6 +409,46 @@ final class SystemDoseAlarmTests: XCTestCase {
                 XCTAssertEqual(fresh.snoozeCount, 1)
             }
         }
+    }
+
+    func testNotificationsOffStillRequiresAlarmPermissionAndSupportsRestoreAndOptOut() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2099-08-04T03:00:00Z"))
+        let native = Native(), notifications = Notifications()
+        let make = restoreAlarms(native, notifications, now: now, notificationsEnabled: false)
+        let alarm = make(), repo = restoredNight(now: now)
+        let id = try XCTUnwrap(repo.activeSessionId)
+        native.denied = true
+        let denied = await alarm.reconcileSession(repo, reason: .test)
+        XCTAssertEqual(denied.wakeResult.failure?.code, .systemAlarm)
+        XCTAssertEqual(alarm.lastSchedulingError, SystemDoseAlarmError.permission.localizedDescription)
+        XCTAssertFalse(alarm.alarmScheduled)
+        XCTAssertNil(native.target)
+        native.denied = false
+        _ = await alarm.reconcileSession(repo, reason: .manualRetry)
+        let expected = now.addingTimeInterval(29 * 60)
+        XCTAssertEqual(native.target, expected)
+        XCTAssertNil(alarm.lastSchedulingError)
+        alarm.prepareAfterRestore(repo)
+        _ = await alarm.reconcileSession(repo, reason: .appActive)
+        XCTAssertNil(alarm.restoreReview)
+        XCTAssertTrue(alarm.alarmScheduled)
+        XCTAssertEqual(native.target, expected)
+        native.target = nil
+        alarm.prepareAfterRestore(repo)
+        _ = await alarm.reconcileSession(repo, reason: .appActive)
+        let review = try XCTUnwrap(alarm.restoreReview)
+        XCTAssertTrue(alarm.availableRestoreIntervals(review).contains(195))
+        await alarm.resolveRestoredAlarm(review, minutes: 195, in: repo)
+        XCTAssertEqual(native.target, now.addingTimeInterval(44 * 60))
+        XCTAssertNil(alarm.lastSchedulingError)
+        let disabled = await alarm.disableDose2Reminders(sessionId: id, activeSessionId: { repo.activeSessionId })
+        XCTAssertEqual(disabled, .cancelled)
+        let fresh = make()
+        _ = await fresh.reconcileSession(repo, reason: .manualRetry, forceReschedule: true)
+        XCTAssertTrue(fresh.dose2RemindersDisabled(sessionId: id))
+        XCTAssertFalse(fresh.alarmScheduled)
+        XCTAssertNil(native.target)
+        XCTAssertTrue(notifications.retainedPending.isEmpty)
     }
 
     func testRestoreRetiredChoiceKeepsVerifiedAbsoluteTargetAndSnoozeAcrossRestart() async throws {
@@ -851,6 +943,19 @@ final class SystemDoseAlarmTests: XCTestCase {
         let dropped = await alarm.scheduleDose2Alarm(at: now.addingTimeInterval(100), dose1Time: now)
         XCTAssertNotNil(dropped.failure)
         XCTAssertFalse(alarm.alarmScheduled)
+    }
+
+    func testFailedReplacementDoesNotRestoreAStaleSystemDeadline() async {
+        let native = Native(), now = Date()
+        let alarm = service(native, now: now)
+        let expected = now.addingTimeInterval(180 * 60)
+        _ = await alarm.scheduleDose2Alarm(at: expected, dose1Time: now)
+        native.target = expected.addingTimeInterval(30)
+        native.failNext = true
+        let result = await alarm.scheduleDose2Alarm(at: expected.addingTimeInterval(600), dose1Time: now)
+        XCTAssertEqual(result.failure?.previousScheduleRestored, false)
+        XCTAssertFalse(alarm.alarmScheduled)
+        XCTAssertNil(native.target)
     }
     func testFailedReplacementRestoresPreviousTargetAndCancellationWinsRace() async {
         let native = Native(), now = Date()

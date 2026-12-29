@@ -48,8 +48,14 @@ struct SystemAlarmSettingsView: View {
                         let fire = Date().addingTimeInterval(60)
                         guard let test = SystemDoseAlarmFactory.makeTestAlarm() else { return }
                         try await test.schedule(at: fire)
-                        guard SystemAlarmDeadline.matches(try test.deadline(), fire) else { throw SystemDoseAlarmError.verification }
+                        try test.verifyScheduled(at: fire)
                         message = "Test alarm scheduled. Lock your phone and check whether you hear it in about 1 minute."
+                    } catch SystemDoseAlarmError.cleanup {
+                        message = "The test alarm may still sound. Use Cancel test alarm to try again."
+                    } catch SystemDoseAlarmError.permission {
+                        message = "Allow Alarms for DoseTap in iOS Settings, then try the test again."
+                    } catch SystemDoseAlarmError.verification {
+                        message = "iOS did not confirm the test alarm. The test was cancelled."
                     } catch { message = "Test failed: \(error.localizedDescription)" }
                 }
             }
