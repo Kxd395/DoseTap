@@ -709,12 +709,7 @@ struct LegacyTonightView: View {
                 sessionDate: sessionRepo.activeSessionDate ?? sessionRepo.currentSessionKey,
                 surface: "tonight_editor",
                 source: "tonight_user_review",
-                onSaved: { message in
-                    let isAttention = message.localizedCaseInsensitiveContains("cannot be scheduled")
-                        || message.localizedCaseInsensitiveContains("could not")
-                        || message.localizedCaseInsensitiveContains("check")
-                    handleOverrideActionResult(isAttention ? .attentionRequired(message: message) : .success(message: message))
-                }
+                onSaved: handleOverrideActionResult
             )
             .nightModePresentation()
         }
@@ -1043,11 +1038,10 @@ struct TonightEventsSheet: View {
                 } else {
                     List {
                         ForEach(events.sorted(by: { $0.time > $1.time })) { event in
+                            let stored = storedEventLookup?(event.id)
+                            let isFinalWake = EventType(stored?.eventType ?? event.name) == .wakeFinal
                             Button {
-                                if let lookup = storedEventLookup,
-                                   let stored = lookup(event.id) {
-                                    editingEvent = stored
-                                }
+                                if let latest = storedEventLookup?(event.id) { editingEvent = latest }
                             } label: {
                                 HStack(spacing: 12) {
                                     Circle()
@@ -1060,8 +1054,7 @@ struct TonightEventsSheet: View {
                                         Text(event.time.formatted(date: .abbreviated, time: .shortened))
                                             .font(.caption)
                                             .foregroundColor(.secondary)
-                                        if let stored = storedEventLookup?(event.id),
-                                           let notes = stored.notes,
+                                        if let notes = stored?.notes,
                                            !notes.isEmpty, notes != "manual" {
                                             Text(notes)
                                                 .font(.caption2)
@@ -1082,6 +1075,8 @@ struct TonightEventsSheet: View {
                                 .padding(.vertical, 4)
                             }
                             .tint(.primary)
+                            .deleteDisabled(isFinalWake)
+                            .accessibilityHint(isFinalWake ? "Open to review, edit or remove the final wake." : "")
                         }
                         .onDelete { indexSet in
                             let sorted = events.sorted(by: { $0.time > $1.time })

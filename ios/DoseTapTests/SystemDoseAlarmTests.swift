@@ -1146,20 +1146,65 @@ final class SystemDoseAlarmTests: XCTestCase {
             let target = after.addingTimeInterval(180 * 60)
             native.target = target
             XCTAssertNil(repo.finalWakeForDose1)
-            _ = try await edit(before)
+            storage.medicationFaultInjector = { $0 == .commit ? MedicationStorageInjectedFailure(code: .diskFull, detail: "Synthetic") : nil }
+            let rejected = try await edit(before)
+            storage.medicationFaultInjector = nil
+            guard case .retryRequired = rejected else { return XCTFail("The failed transaction cannot report success.") }
+            XCTAssertEqual(native.target, target)
+            XCTAssertEqual(native.cancellationAttempts, 0)
+            XCTAssertEqual(repo.dose1Time, after)
+            XCTAssertNil(storage.loadCurrentSessionState().terminalState)
+            let committed = try await edit(before)
+            guard case .success = committed else { return XCTFail("Expected verified cancellation, got \(committed)") }
             XCTAssertEqual(repo.dose1Time, before)
             XCTAssertEqual(repo.finalWakeForDose1, wake)
             XCTAssertEqual(storage.loadCurrentSessionState().terminalState, "finalizing_wake")
             XCTAssertNil(native.target)
             XCTAssertNil(try repo.restoredAlarmDose())
-            _ = try await edit(after)
+            let reopened = try await edit(after)
             repo.reload()
             XCTAssertEqual(repo.dose1Time, after)
             XCTAssertNil(repo.finalWakeForDose1)
             XCTAssertNil(storage.loadCurrentSessionState().terminalState)
             XCTAssertNotNil(try repo.restoredAlarmDose())
+            if case .success = reopened {
+                XCTAssertEqual(native.target, target)
+            } else {
+                guard case .attentionRequired = reopened else { return XCTFail("Missing reminder warning.") }
+            }
+            native.target = target
+            native.ignoresCancel = true
+            let uncertain = try await edit(wake)
+            XCTAssertEqual(repo.finalWakeForDose1, wake)
+            XCTAssertEqual(uncertain, .attentionRequired(message: AlarmService.finalWakeWarning))
+            XCTAssertEqual(DoseActionResultPresentation(result: uncertain).feedback?.kind, .warning)
+            XCTAssertNotNil(alarms.finalWakeCancellationForRetry(in: repo))
             XCTAssertNil(repo.dose2Time)
         }
+    }
+
+    func testChangingFirstDoseToSkippedRestoresWakeAndRequiresReviewedRemoval() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-02T03:00:00Z"))
+        let storage = EventStorage.inMemory()
+        let repo = SessionRepository(storage: storage, notificationScheduler: FakeNotificationScheduler(),
+            clock: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+        let wake = now.addingTimeInterval(-1800)
+        XCTAssertTrue(repo.setWakeFinalTime(wake))
+        XCTAssertTrue(repo.setDose1Time(now.addingTimeInterval(-900)).isCommitted)
+        let review = try repo.historySnapshot(sessionDate: XCTUnwrap(repo.activeSessionDate))
+        let id = try XCTUnwrap(review.events.first { $0.eventType == "dose1" }?.id)
+        let change = HistoryDoseChange(eventType: "dose1_skipped", timestamp: now, replacingEventID: id,
+                                       remove: false, reason: "No medication tonight")
+        let result = repo.applyHistoryDoseChange(change, review: review, confirmed: true, warningConfirmed: true)
+        XCTAssertTrue(result.isCommitted, "\(result)")
+        XCTAssertNil(repo.dose1Time)
+        XCTAssertEqual(storage.loadCurrentSessionState().terminalState, "finalizing_wake")
+        repo.reload()
+        XCTAssertEqual(repo.wakeFinalTime, wake)
+        let logger = EventLogger(sessionRepo: repo, clock: { now })
+        let record = try XCTUnwrap(repo.fetchTonightSleepEvents().first { EventType($0.eventType) == .wakeFinal })
+        XCTAssertNil(logger.deleteEventReturningSnapshot(id: try XCTUnwrap(UUID(uuidString: record.id))))
+        XCTAssertEqual(repo.fetchTonightSleepEvents().first?.id, record.id)
     }
 
     func testEditingDose1KeepsTonightIntervalAndReschedulesFromCorrectedTime() async throws {
@@ -1184,6 +1229,30 @@ final class SystemDoseAlarmTests: XCTestCase {
         XCTAssertEqual(repo.activeDoseTargetMinutes, selected)
         XCTAssertEqual(native.target, edited.addingTimeInterval(Double(selected) * 60))
         XCTAssertEqual(UserSettingsManager.shared.targetIntervalMinutes, usual)
+    }
+
+    func testUnknownDoseOneAfterFinalWakeKeepsVerifiedCancellationOrRetry() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-02T03:00:00Z"))
+        for fails in [false, true] {
+            let native = Native(), alarm = service(native, now: now)
+            let repo = SessionRepository(storage: .inMemory(), notificationScheduler: FakeNotificationScheduler(),
+                clock: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+            XCTAssertTrue(repo.setDose1Time(now.addingTimeInterval(-7200)).isCommitted)
+            XCTAssertTrue(repo.setWakeFinalTime(now.addingTimeInterval(-3600)))
+            let review = try repo.historySnapshot(sessionDate: XCTUnwrap(repo.activeSessionDate))
+            let coordinator = DoseActionCoordinator(core: DoseTapCore(), alarmService: alarm,
+                dateProvider: EditClock(instant: now), sessionRepo: repo)
+            native.target = now.addingTimeInterval(1800)
+            native.ignoresCancel = fails
+            let plan = NightDoseEditPlan(dose1: .takenUnknownTime(amountMg: nil),
+                                         dose2: .unrecorded, reason: "Unknown time")
+            let result = await coordinator.saveNightDoseEditPlan(plan, review: review, surface: "tonight", source: "test")
+            guard case .attentionRequired = result else { return XCTFail("No reminders can be scheduled from an unknown time.") }
+            XCTAssertNil(repo.dose1TimeForReminders)
+            XCTAssertEqual(native.target != nil, fails)
+            XCTAssertEqual(alarm.finalWakeCancellationVerified(in: repo), !fails)
+            XCTAssertEqual(alarm.finalWakeCancellationForRetry(in: repo) != nil, fails)
+        }
     }
 
     func testUnknownDose1EditCancelsAlarmsAndCannotRecreateFromPlaceholder() async throws {

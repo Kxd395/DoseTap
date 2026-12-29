@@ -269,7 +269,7 @@ extension EventStorage {
                 sqlite3_bind_int(s, 3, rows.contains { $0.eventType == "dose2_skipped" } ? 1 : 0)
                 sqlite3_bind_text(s, 4, review.sessionId, -1, SQLITE_TRANSIENT)
             }
-            if change.eventType == "dose1" {
+            if change.eventType == "dose1" || original?.eventType == "dose1" {
                 try reconcileOpenWake(editedSessionID: review.sessionId)
             }
         }

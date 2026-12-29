@@ -48,8 +48,9 @@ struct MorningDoseAuditCard: View {
                 sessionDate: viewModel.sessionDate,
                 surface: "morning_check_in",
                 source: "morning_reconciliation"
-            ) { message in
-                viewModel.reloadAfterDoseEditorSave(feedback: message)
+            ) { result in
+                let feedback = DoseActionResultPresentation(result: result).feedback
+                viewModel.reloadAfterDoseEditorSave(feedback: feedback?.message ?? "Dose changes saved.")
             }
             .nightModePresentation()
         }

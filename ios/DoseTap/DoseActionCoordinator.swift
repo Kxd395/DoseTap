@@ -642,6 +642,17 @@ final class DoseActionCoordinator: ObservableObject {
             return .attentionRequired(message: "Changes saved. Reload Tonight to verify your reminders.")
         }
         cancelDose2Confirmation()
+        // An unknown time cannot drive a new alarm. If a final wake is already
+        // recorded, tie cancellation proof (or the retry) to that exact wake.
+        if case .takenUnknownTime = plan.dose1, plan.dose2 == .unrecorded, let wake = repo.finalWakeForDose1 {
+            switch await alarmService.completeFinalWake(in: repo, sessionId: review.sessionId, wakeTime: wake) {
+            case .cancelled:
+                clearCompletionCleanupNotice(forSessionId: review.sessionId)
+                return .attentionRequired(message: "Dose changes saved. Without a Dose 1 time, Dose 2 reminders cannot be scheduled.")
+            case .unverified: return .attentionRequired(message: AlarmService.finalWakeWarning)
+            case .notApplicable: return .attentionRequired(message: "Changes saved. Reload Tonight to verify your reminders.")
+            }
+        }
         if repo.dose2Time != nil || repo.dose2Skipped || repo.dose1TimeForReminders == nil {
             let cleanup = await alarmService.completeDose2Reminders(sessionId: review.sessionId, activeSessionId: { repo.activeSessionId })
             if let warning = cleanup.warning {

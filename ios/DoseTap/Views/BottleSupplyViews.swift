@@ -664,23 +664,27 @@ struct BottleTrackingEntrySheet: View {
 
     // A segmented control compresses its labels instead of wrapping them.
     @ViewBuilder private func choices<Value: Hashable>(
-        _ label: String, selection: Binding<Value>, options: [(String, Value)], id: String
+        _ label: String, selection: Binding<Value>, options: [(String, Value)], id: String,
+        firstIsPrompt: Bool = false
     ) -> some View {
-        if textSize.isAccessibilitySize {
-            ForEach(options, id: \.1) { title, value in
-                let selected = value == selection.wrappedValue
+        if textSize >= .xLarge {
+            ForEach(options.indices, id: \.self) { index in
+                let (title, value) = options[index]
+                let isPrompt = firstIsPrompt && index == 0
+                let selected = !isPrompt && value == selection.wrappedValue
                 Button {
                     selection.wrappedValue = value
                 } label: {
                     HStack {
-                        Text(title).fixedSize(horizontal: false, vertical: true)
+                        Text(isPrompt ? "Clear choice" : title).fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
                     }
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
-                .accessibilityLabel(title)
+                .disabled(isPrompt && value == selection.wrappedValue)
+                .accessibilityIdentifier("\(id)-\(index)")
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         } else {
@@ -723,13 +727,14 @@ struct BottleTrackingEntrySheet: View {
                     Section("Was it sealed and full?") {
                         choices("Condition", selection: $isFullBottle,
                                 options: [("Choose", nil), ("Yes, 90 g", true), ("Partly used", false)],
-                                id: "bottle-full-choice")
+                                id: "bottle-full-choice", firstIsPrompt: true)
                         if isFullBottle == false {
                             Picker("Amount in bottle", selection: $partialChoice) {
                                 ForEach(PartialStartChoice.allCases) { item in
                                     Text(item.title).tag(item)
                                 }
                             }
+                            .accessibilityIdentifier("bottle-partial-level")
                             if partialChoice == .exact {
                                 TextField("Grams (0–90)", text: $exactGramsText)
                                     .keyboardType(.decimalPad)

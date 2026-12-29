@@ -29,7 +29,8 @@ final class DoseTapUITests: XCTestCase {
         }
         if name.contains("testSupplyTracked") {
             app.launchArguments += ["--uitesting-auto-night-reset", "-UIPreferredContentSizeCategoryName",
-                name.contains("LargeText") ? "UICTContentSizeCategoryAccessibilityXXXL" : "UICTContentSizeCategoryL"]
+                name.contains("LargeText") ? "UICTContentSizeCategoryAccessibilityXXXL" :
+                    name.contains("XXXL") ? "UICTContentSizeCategoryXXXL" : "UICTContentSizeCategoryL"]
         }
         if name.contains("testFirstRunSupplyAndAlarm") {
             app.launchArguments += ["-setup_completed_v2", "NO", "-healthkit_enabled", "NO", "-whoop_enabled", "NO"]
@@ -163,7 +164,7 @@ final class DoseTapUITests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        if (name.contains("testSupplyTracked") && name.contains("LargeText")) || name.contains("testDose1ReviewLargeText") || name.contains("testMorningRecordedDoseInWindowLargeText") {
+        if (name.contains("testSupplyTracked") && (name.contains("LargeText") || name.contains("XXXL"))) || name.contains("testDose1ReviewLargeText") || name.contains("testMorningRecordedDoseInWindowLargeText") {
             app.terminate()
             app.launchArguments = ["--uitesting", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
             launchApp()
@@ -409,6 +410,52 @@ final class DoseTapUITests: XCTestCase {
 
     func testSupplyTrackedQuantity() { quantityJourney() }
     func testSupplyTrackedQuantityLargeText() { quantityJourney() }
+
+    func testSupplyTrackedPartialOpeningXXXL() {
+        func reveal(_ button: XCUIElement) {
+            for _ in 0..<10 {
+                if button.exists && button.isHittable { return }
+                app.swipeUp(velocity: .slow)
+            }
+            XCTFail("Could not reach \(button)")
+        }
+        func choose(_ id: String, label: String) {
+            let button = app.buttons[id]
+            reveal(button)
+            XCTAssertEqual(button.label, label)
+            button.tap()
+            XCTAssertTrue(button.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        }
+        let supply = app.buttons["manage-bottle-supply"]
+        XCTAssertTrue(supply.waitForExistence(timeout: 15))
+        reveal(supply)
+        supply.tap()
+        let start = app.buttons["bottle-start"]
+        XCTAssertTrue(start.waitForExistence(timeout: 8))
+        reveal(start)
+        start.tap()
+        XCTAssertTrue(app.navigationBars["Start a bottle"].waitForExistence(timeout: 8))
+        choose("bottle-when-choice-2", label: "Earlier…")
+        let clear = app.buttons["bottle-full-choice-0"]
+        reveal(clear)
+        XCTAssertFalse(clear.isSelected)
+        XCTAssertFalse(clear.isEnabled)
+        choose("bottle-full-choice-2", label: "Partly used")
+        let partial = app.buttons["bottle-partial-level"]
+        reveal(partial)
+        partial.tap()
+        let exact = app.buttons["Exact g"]
+        XCTAssertTrue(exact.waitForExistence(timeout: 5))
+        exact.tap()
+        let grams = app.textFields["bottle-partial-exact-grams"]
+        reveal(grams)
+        XCTAssertTrue(grams.waitForExistence(timeout: 5))
+        choose("bottle-previous-state-1", label: "Some left")
+        let save = app.buttons["bottle-entry-save"]
+        reveal(save)
+        XCTAssertFalse(save.isEnabled, "An exact amount requires an explicit number.")
+        app.navigationBars["Start a bottle"].buttons["Cancel"].tap()
+    }
 
     func testSupplyTrackedUnlinkedFullBottleAndConfirmedBalance() {
         func tap(_ id: String) {

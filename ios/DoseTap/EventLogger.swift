@@ -151,7 +151,8 @@ class EventLogger: ObservableObject {
             return nil
         }
 
-        guard deleteEvent(id: id) else { return nil }
+        // Final wake changes must use the history editor's reminder review.
+        guard EventType(eventType) != .wakeFinal, deleteEvent(id: id) else { return nil }
 
         return DeletedEventSnapshot(
             id: id.uuidString,
