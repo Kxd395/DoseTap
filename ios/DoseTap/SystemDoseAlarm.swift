@@ -14,6 +14,21 @@ enum SystemDoseAlarmError: LocalizedError {
     }
 }
 
+/// AlarmKit readback can have lower precision than the requested Date.
+/// Keep the original instant in the diary. Accept only millisecond serialization
+/// or a whole-second representation of that instant. A missing or shifted
+/// alarm always needs repair.
+enum SystemAlarmDeadline {
+    static func matches(_ actual: Date?, _ requested: Date) -> Bool {
+        guard let actual else { return false }
+        let observed = actual.timeIntervalSince1970
+        let expected = requested.timeIntervalSince1970
+        guard observed.isFinite, expected.isFinite else { return false }
+        if abs(observed - expected) <= 0.001 { return true }
+        return observed == expected.rounded(.down) || observed == expected.rounded()
+    }
+}
+
 @MainActor
 protocol SystemDoseAlarmScheduling: AnyObject {
     var authorizationDescription: String { get }
@@ -89,7 +104,7 @@ final class SystemDoseAlarmClient: SystemDoseAlarmScheduling {
         let ticket = generation
         try await requestAuthorization()
         guard ticket == generation else { throw SystemDoseAlarmError.cancelled }
-        if try deadline() == date { return }
+        if SystemAlarmDeadline.matches(try deadline(), date) { return }
         if try deadline() != nil { try manager.cancel(id: id) }
         let open = AlarmButton(text: "Open DoseTap", textColor: .white, systemImageName: "arrow.up.right")
         let alert: AlarmPresentation.Alert
@@ -108,7 +123,7 @@ final class SystemDoseAlarmClient: SystemDoseAlarmScheduling {
             try manager.cancel(id: id)
             throw SystemDoseAlarmError.cancelled
         }
-        guard try deadline() == date else { throw SystemDoseAlarmError.verification }
+        guard SystemAlarmDeadline.matches(try deadline(), date) else { throw SystemDoseAlarmError.verification }
     }
 
     func cancel() throws {

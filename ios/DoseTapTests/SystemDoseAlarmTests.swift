@@ -12,13 +12,17 @@ final class SystemDoseAlarmTests: XCTestCase {
         var target: Date?
         var denied = false
         var drops = false
+        var wholeSecondReadback = false
         var failNext = false
         var failsCancel = false
         var ignoresCancel = false
         var onSchedule: (() -> Void)?
         var authorizationDescription: String { "Test authorization" }
         func requestAuthorization() async throws { if denied { throw SystemDoseAlarmError.permission } }
-        func deadline() throws -> Date? { target }
+        func deadline() throws -> Date? {
+            guard wholeSecondReadback, let target else { return target }
+            return Date(timeIntervalSince1970: target.timeIntervalSince1970.rounded(.down))
+        }
         func cancel() throws {
             if failsCancel { throw SystemDoseAlarmError.verification }
             if !ignoresCancel { target = nil }
@@ -73,6 +77,33 @@ final class SystemDoseAlarmTests: XCTestCase {
         }
         func removeDeliveredNotifications(withIdentifiers identifiers: [String]) { removed += identifiers }
     }
+    func testReadbackAllowsSerializationWithoutAcceptingAnotherDeadline() {
+        let whole = Date(timeIntervalSince1970: 1_800_000_000)
+        let request = whole.addingTimeInterval(0.875)
+        XCTAssertTrue(SystemAlarmDeadline.matches(whole, request))
+        XCTAssertTrue(SystemAlarmDeadline.matches(whole.addingTimeInterval(1), request))
+        XCTAssertTrue(SystemAlarmDeadline.matches(request.addingTimeInterval(0.0005), request))
+        XCTAssertFalse(SystemAlarmDeadline.matches(nil, request))
+        XCTAssertFalse(SystemAlarmDeadline.matches(request.addingTimeInterval(0.3), request))
+        XCTAssertFalse(SystemAlarmDeadline.matches(whole.addingTimeInterval(1), whole))
+        XCTAssertFalse(SystemAlarmDeadline.matches(whole.addingTimeInterval(-1), request))
+        XCTAssertFalse(SystemAlarmDeadline.matches(whole.addingTimeInterval(10), request))
+    }
+
+    func testWholeSecondSystemReadbackKeepsOriginalAbsoluteDeadline() async {
+        let native = Native()
+        native.wholeSecondReadback = true
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down) + 0.875)
+        let alarm = service(native, Notifications(), now: now)
+        let requested = now.addingTimeInterval(180 * 60)
+        guard case .scheduled = await alarm.scheduleDose2Alarm(at: requested, dose1Time: now) else {
+            return XCTFail("Expected whole-second system readback to verify")
+        }
+        XCTAssertTrue(alarm.alarmScheduled)
+        XCTAssertEqual(alarm.targetWakeTime, requested)
+        XCTAssertEqual(native.target, requested)
+    }
+
     func testProductionDeletionPathCancelsTheSystemWakeAndClearsThePhoneTarget() async throws {
         let native = Native(), notifications = Notifications()
         let now = Date()

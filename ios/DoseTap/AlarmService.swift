@@ -717,7 +717,7 @@ public class AlarmService: NSObject, ObservableObject {
                 try client.cancel()
                 return .failed(cancelledFailure())
             }
-            guard try client.deadline() == date else { throw SystemDoseAlarmError.verification }
+            guard SystemAlarmDeadline.matches(try client.deadline(), date) else { throw SystemDoseAlarmError.verification }
             // Migration from the notification wake backend is role-specific.
             notificationClient.removePendingRequests(withIdentifiers: Self.wakeNotificationIdentifiers)
             notificationClient.removeDeliveredNotifications(withIdentifiers: Self.wakeNotificationIdentifiers)
@@ -738,7 +738,7 @@ public class AlarmService: NSObject, ObservableObject {
                         try client.cancel()
                         return .failed(cancelledFailure())
                     }
-                    restored = try client.deadline() == prior
+                    restored = SystemAlarmDeadline.matches(try client.deadline(), prior)
                 }
             } catch {
                 return .failed(systemWakeFailure(NSError(domain: "DoseTapAlarm", code: 1,
@@ -947,7 +947,7 @@ public class AlarmService: NSObject, ObservableObject {
                   abs(prior.dose1Time.timeIntervalSince(first)) < 0.001,
                   prior.snoozeCount == snoozeCount, prior.snoozeCount == repo.snoozeCount,
                   !prior.hasPendingUndo, matchesUndoBinding(prior, in: repo) else { return nil }
-            if let systemWakeAlarm, (try? systemWakeAlarm.deadline()) != prior.absoluteWakeDeadline { return nil }
+            if let systemWakeAlarm, !SystemAlarmDeadline.matches(try? systemWakeAlarm.deadline(), prior.absoluteWakeDeadline) { return nil }
             return prior
         }
         return OutcomeReminder(decision: reminderDecision, generation: repo.dataResetGeneration,
@@ -1778,7 +1778,7 @@ public class AlarmService: NSObject, ObservableObject {
         guard target > now,
               target >= dose.timestampUTC.addingTimeInterval(Double(config.minIntervalMin * 60)),
               target <= dose.timestampUTC.addingTimeInterval(Double(config.maxIntervalMin * 60)) else { return false }
-        if let systemWakeAlarm { return try systemWakeAlarm.deadline() == target }
+        if let systemWakeAlarm { return SystemAlarmDeadline.matches(try systemWakeAlarm.deadline(), target) }
         let pending = await notificationClient.pendingRequests()
         let expected = makeWakeRequests(targetWakeTime: target, dose1Time: dose.timestampUTC, now: now, timeZone: timeZoneProvider())
         return reconciliationIssues(desired: expected, pending: pending, group: .wake).isEmpty
@@ -2213,7 +2213,7 @@ public class AlarmService: NSObject, ObservableObject {
         if let systemWakeAlarm, metadata.absoluteWakeDeadline <= now {
             // A system alarm may still be sounding. Foregrounding must not silence it.
             do {
-                if try systemWakeAlarm.deadline() == metadata.absoluteWakeDeadline {
+                if SystemAlarmDeadline.matches(try systemWakeAlarm.deadline(), metadata.absoluteWakeDeadline) {
                     wakeResult = systemWakeReceipt(at: metadata.absoluteWakeDeadline)
                     alarmScheduled = true
                 } else {
