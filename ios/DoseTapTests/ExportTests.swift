@@ -404,6 +404,68 @@ final class ExportRecordFidelityTests: XCTestCase {
         XCTAssertTrue(unknown.contains("No archive was shared"))
     }
 
+    func testStoredDosePrecisionSurvivesDashboardTransferAndStudioExport() throws {
+        let captured = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-12T10:00:00Z"))
+        // Bit 0 means Dose 1 is unknown, bit 1 means Dose 2 is unknown.
+        for unknown in 0...3 {
+            let (storage, repo) = fixture()
+            let metadata = #"{"time_precision":"unknown","amount_mg":2500}"#
+            execute("""
+            INSERT INTO dose_events(id,session_id,event_type,timestamp,session_date,metadata)
+            VALUES('d1','night','dose1','2026-09-11T22:00:00Z','2026-09-11','\((unknown & 1) != 0 ? metadata : "{}")'),
+                  ('d2','night','dose2','2026-09-12T00:45:00Z','2026-09-11','\((unknown & 2) != 0 ? metadata : "{}")');
+            """, in: storage)
+            let snapshot = try storage.dashboardSnapshot(sourceID: "test", sequence: 1, capturedAt: captured)
+            let received = try JSONDecoder().decode(CloudDashboardSnapshot.self, from: JSONEncoder().encode(snapshot))
+            let report = try DashboardReportProjection(snapshot: received, now: captured)
+            let companion = try DashboardCompanionProjection(snapshot: received, now: captured)
+            let night = try XCTUnwrap(companion.nights.first { $0.sessionID == "night" })
+            XCTAssertEqual(night.pattern.reportedCount, 2)
+            XCTAssertEqual(night.pattern.interval.value, unknown == 0 ? 165 : nil)
+            XCTAssertEqual(report.validDosePairCount, unknown == 0 ? 1 : 0)
+
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let writer = StudioBundleExporter()
+            try writer.writeLocalStudioExportBundle(using: repo, to: folder)
+            let archive = try writer.archiveExportDirectory(folder)
+            defer { try? FileManager.default.removeItem(at: archive) }
+            let attachment = XCTAttachment(data: try Data(contentsOf: archive), uniformTypeIdentifier: "public.zip-archive")
+            attachment.name = "dose-precision-\(unknown).zip"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            let csv = try ReportCSV.rows(String(contentsOf: folder.appendingPathComponent("events.csv"), encoding: .utf8))
+            let header = try XCTUnwrap(csv.first)
+            let precision = try XCTUnwrap(header.firstIndex(of: "time_precision"))
+            let stored = try XCTUnwrap(header.firstIndex(of: "timestamp_stored_utc"))
+            let id = try XCTUnwrap(header.firstIndex(of: "id"))
+            let data = try Data(contentsOf: folder.appendingPathComponent("insights_bundle.json"))
+            let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let group = try XCTUnwrap((root["dateGroups"] as? [[String: Any]])?.first { $0["sessionDate"] as? String == "2026-09-11" })
+            let review = try XCTUnwrap(group["doseTimingReview"] as? [String: Any])
+            XCTAssertEqual(review["intervalSeconds"] as? Double, unknown == 0 ? 9900 : nil)
+            let raw = try XCTUnwrap(group["rawEvents"] as? [[String: Any]])
+            for slot in [1, 2] {
+                let row = try XCTUnwrap(csv.dropFirst().first { $0[id] == "d\(slot)" })
+                let event = try XCTUnwrap(raw.first { $0["id"] as? String == "d\(slot)" })
+                XCTAssertEqual(row[1].isEmpty, (unknown & slot) != 0)
+                XCTAssertEqual(row[stored], slot == 1 ? "2026-09-11T22:00:00Z" : "2026-09-12T00:45:00Z")
+                XCTAssertEqual(row[stored], event["timestampStoredUTC"] as? String)
+                if (unknown & slot) != 0 {
+                    XCTAssertEqual(row[precision], "unknown")
+                    XCTAssertEqual(row[2], metadata)
+                    XCTAssertEqual(event["details"] as? String, metadata)
+                    XCTAssertNil(group["dose\(slot)TimeUTC"])
+                    XCTAssertEqual(event["timePrecision"] as? String, "unknown")
+                    let provenance = try XCTUnwrap(group["metricProvenance"] as? [String: String])
+                    XCTAssertNil(provenance["dose\(slot)_time"])
+                    XCTAssertNil(provenance["interval_minutes"])
+                }
+            }
+        }
+    }
+
     func testEventIdentityAndProvenanceReachEveryArchiveRepresentation() throws {
         let (storage, repo) = fixture()
         execute("""

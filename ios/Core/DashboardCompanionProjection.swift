@@ -70,8 +70,17 @@ public struct DashboardCompanionProjection: Sendable {
             for row in evidence {
                 let kind = CompanionDoseKind(canonicalizing: try row.required("event_type"))
                 let id = try row.required("id")
-                let at = Self.timestamp(row.text("timestamp"))
-                if at == nil || at! > snapshot.capturedAt { invalid = true }
+                let unknown = kind?.countsAsTakenDose == true
+                    && MedicationOccurrencePrecision.reportedDose(metadata: row.text("metadata")) == .unknown
+                let at: Date?
+                if unknown {
+                    at = nil
+                } else if let timestamp = Self.timestamp(row.text("timestamp")), timestamp <= snapshot.capturedAt {
+                    at = timestamp
+                } else {
+                    invalid = true
+                    at = nil
+                }
                 switch kind {
                 case .dose1, .dose2:
                     administrations.append(.init(id: id, sessionID: sessionID ?? key,

@@ -62,7 +62,9 @@ public enum StudioDoseTimingExport {
             let reminder = SW.boolean(metadata["dose2_reminder_enabled"])
             let whoop = SW.object(group.original["whoop"])
             let outcome = review["status"] as? String == "needs_review" ? "needs_review"
-                : second.outcome == "Explicitly skipped" ? "explicitly_skipped" : second.time == nil ? "missing" : "taken"
+                : second.outcome == "Explicitly skipped" ? "explicitly_skipped"
+                : second.outcome == "Taken — time unknown" ? "taken_time_unknown"
+                : second.time == nil ? "missing" : "taken"
             let fields: [String] = [time(start), time(second.time), "", data.doseInterval(group).map { String(Int($0)) } ?? "", outcome,
                           SW.number(whoop["recoveryScore"]).map { String(Int($0.rounded())) } ?? "",
                           number(group.health["averageHeartRate"]), number(whoop["sleepEfficiency"]), "",

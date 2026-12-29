@@ -17,6 +17,117 @@ final class DashboardCompanionPhysicianReportTests: XCTestCase {
     private func period() throws -> PhysicianReportPeriod {
         try .resolve(.sixMonths, ledger: .init(), asOf: now, timeZone: TimeZone(secondsFromGMT: 0)!)
     }
+    private func pair(unknown: Set<Int> = []) throws -> CloudDashboardSnapshot {
+        let rows = [1, 2].map { slot -> [String: Any] in
+            var fields = ["id": "d\(slot)", "session_id": "night", "session_date": "2027-01-14",
+                "event_type": slot == 1 ? "Dose 1 Taken" : "dose2_taken",
+                "timestamp": slot == 1 ? "2027-01-14T22:00:00Z" : "2027-01-15T00:45:00Z"]
+            if unknown.contains(slot) { fields["metadata"] = #"{"time_precision":"unknown","amount_mg":2500}"# }
+            return ["sourceTable": "dose_events", "columns": fields.mapValues { ["type": "text", "text": $0] }]
+        }
+        var raw = try source(rows)
+        raw.doseReviews = [.init(version: 1, observationID: "session:night", sessionID: "night",
+            treatmentDate: "2027-01-14", revisionID: UUID(), recordedAt: now, confirmedCount: 2,
+            historicalPlanCount: nil, secondNotTaken: false, evidenceIDs: ["d1", "d2"])]
+        return try JSONDecoder().decode(CloudDashboardSnapshot.self, from: JSONEncoder().encode(raw))
+    }
+
+    private func preview(_ raw: CloudDashboardSnapshot, start: Date, end: Date, partial: Bool) throws -> PhysicianReportSnapshot {
+        let report = try DashboardCompanionProjection(snapshot: raw, now: now)
+        var inspection = DashboardInspectionState()
+        inspection.includePartialMetrics = partial
+        let period = try PhysicianReportPeriod.resolve(.custom(start: start, endExclusive: end),
+            ledger: .init(), asOf: now, timeZone: .gmt)
+        let result = try DashboardCompanionPhysicianReport(snapshot: raw, report: report, nights: report.nights,
+            period: period, inspection: inspection, filterDescription: "All", appVersion: "test")
+        try result.preview.validate()
+        return result.preview
+    }
+
+    func testStoredUnknownAnchorsRemainAdministrationsWithoutReplayOrPhysicianTiming() throws {
+        let cases: [Set<Int>] = [[1], [2], [1, 2]]
+        for slots in cases {
+            let raw = try pair(unknown: slots)
+            let summary = try DashboardReportProjection(snapshot: raw, now: now)
+            let day = try XCTUnwrap(summary.doseDays.first)
+            XCTAssertEqual(summary.doseEventCount, 2)
+            XCTAssertEqual(day.state, .timeUnknown)
+            XCTAssertEqual(Set(day.sourceRecordIDs), ["d1", "d2"])
+            XCTAssertEqual(day.doseSessionID, "night")
+            XCTAssertEqual(day.dose1At == nil, slots.contains(1))
+            XCTAssertEqual(day.dose2At == nil, slots.contains(2))
+            XCTAssertEqual(summary.validDosePairCount, 0)
+            XCTAssertTrue(DashboardReportStatistics(days: [day]).values.isEmpty)
+            let projection = try DashboardCompanionProjection(snapshot: raw, now: now)
+            let night = try XCTUnwrap(projection.nights.first)
+            XCTAssertEqual(night.pattern.pattern, .twoReported)
+            XCTAssertEqual(night.pattern.reportedCount, 2)
+            XCTAssertTrue(night.pattern.countComplete)
+            XCTAssertEqual(night.pattern.interval.reason, "occurrence_time_missing")
+            XCTAssertEqual(night.pattern.postDose2State, slots.contains(2) ? .unavailable : .available)
+            let replay = projection.replay(for: night, timeZone: .gmt, filterDescription: "All")
+            XCTAssertEqual(Set(replay.markers.compactMap(\.sourceRecordID)), Set([1, 2].filter { !slots.contains($0) }.map { "d\($0)" }))
+            XCTAssertNil(replay.interval(.dose1ToDose2).minutes)
+            let result = try preview(raw, start: now.addingTimeInterval(-86400), end: now, partial: true)
+            let interval = try XCTUnwrap(result.observations.first { $0.metricID == "dose.interval" })
+            XCTAssertEqual(Set(interval.recordIDs), ["d1", "d2"])
+            XCTAssertNil(interval.value)
+            XCTAssertEqual(interval.observedAt == nil, slots.contains(1))
+            XCTAssertFalse(interval.detail.contains("165"))
+            XCTAssertTrue(result.summaries.allSatisfy { $0.numericContributionCount == 0 })
+            XCTAssertTrue(result.detailCSV.contains("occurrence_time_missing"))
+        }
+    }
+
+    func testSplitDosePairUsesBothExclusiveReportEndpointsEvenWithPartialEnabled() throws {
+        let raw = try pair()
+        let first = try XCTUnwrap(ISO8601DateFormatter().date(from: "2027-01-14T22:00:00Z"))
+        let second = first.addingTimeInterval(165 * 60)
+        for partial in [false, true] {
+            for offset in [-2700.0, -1, 0, 1] {
+                let result = try preview(raw, start: first, end: second.addingTimeInterval(offset), partial: partial)
+                let interval = try XCTUnwrap(result.observations.first { $0.metricID == "dose.interval" })
+                XCTAssertEqual(interval.state, offset > 0 ? .available : .partial)
+                XCTAssertEqual(interval.value, offset > 0 ? 165 : nil)
+                XCTAssertEqual(Set(interval.recordIDs), ["d1", "d2"])
+                if offset <= 0 { XCTAssertTrue(interval.detail.contains("165")) }
+                for summaries in [result.summaries, result.monthlySummaries] {
+                    for metric in ["dose.interval", "dose.reported-count"] {
+                        let row = try XCTUnwrap(summaries.first { $0.metricID == metric })
+                        XCTAssertEqual(row.numericContributionCount, offset > 0 ? 1 : 0)
+                    }
+                }
+            }
+            let clipped = try preview(raw, start: first.addingTimeInterval(1), end: now, partial: partial)
+            XCTAssertTrue(clipped.summaries.allSatisfy { $0.numericContributionCount == 0 })
+        }
+    }
+
+    func testIndependentSleepAndAfterDoseSleepRespectTheirOwnBoundaries() throws {
+        let start = now.addingTimeInterval(-7200), end = now.addingTimeInterval(-3600)
+        let packet = DashboardSleepEvidence(queryStart: now.addingTimeInterval(-86400), queryEnd: now,
+            completedAt: now, timeZoneID: "UTC", samples: [.init(sampleID: "sample", start: start, end: end,
+                rawCategory: 1, stage: .asleep, origin: .init(sourceName: "Watch", bundleIdentifier: nil))])
+        for unknown in [false, true] {
+            var raw = try pair(unknown: unknown ? [2] : [])
+            let index = try XCTUnwrap(raw.sections.firstIndex { $0.dataset == .appleHealth })
+            raw.sections[index] = try packet.section()
+            raw.sleepEpisodes = [.init(episodeID: "apple-health:matched", treatmentDate: "2027-01-14", source: "Watch",
+                sessionID: "night", associationRevision: UUID(), intervals: [.init(start: start, end: end, asleep: true)],
+                bedTime: nil, sleepOnset: start, finalWake: end, observationEnd: end, finalWakeBasis: "last_observed_sleep_end",
+                derivationVersion: "primary_episode_boundary_v2", totalSleepMinutes: 60,
+                queryStart: packet.queryStart, queryEnd: now, completedAt: now, timeZoneID: "UTC")]
+            for cutoff in [end, end.addingTimeInterval(1)] {
+                let report = try preview(raw, start: packet.queryStart, end: cutoff, partial: true)
+                let sleep = try XCTUnwrap(report.observations.first { $0.metricID == "sleep.mainProviderEpisode" })
+                let after = try XCTUnwrap(report.observations.first { $0.metricID == "sleep.observedAfterDose2" })
+                XCTAssertEqual(sleep.value, cutoff > end ? 60 : nil)
+                XCTAssertEqual(after.value, !unknown && cutoff > end ? 60 : nil)
+                XCTAssertTrue(sleep.recordIDs.contains("apple-health:matched"))
+            }
+        }
+    }
+
     func testMissingPeriodAndMixedCaptureFailClosed() throws {
         let raw = try source([dose()]), report = try DashboardCompanionProjection(snapshot: raw, now: now)
         XCTAssertThrowsError(try DashboardCompanionPhysicianReport(snapshot: raw, report: report, nights: report.nights,
@@ -85,6 +196,26 @@ final class DashboardCompanionPhysicianReportTests: XCTestCase {
             nights: report.nights, period: period(), inspection: .init(), filterDescription: "All", appVersion: "test")
         XCTAssertTrue(captured.matches(snapshot: raw, nights: report.nights, period: try period(), inspection: .init(), filterDescription: "All"))
         XCTAssertFalse(captured.matches(snapshot: raw, nights: [], period: try period(), inspection: .init(), filterDescription: "All"))
+    }
+
+    func testTimedNapEndingAtTheCutoffRetainsOnlySourceEvidence() throws {
+        let start = now.addingTimeInterval(-3600), end = now.addingTimeInterval(-1800)
+        for upper: Date? in [end, nil] {
+            var diary = NapDiaryDocument()
+            let nap = NapEpisode(id: "n", day: "2027-01-15", timeZoneID: "UTC", start: start, end: upper,
+                estimatedSleepMinutes: 15, recordedAt: now)
+            diary.episodes = [nap]
+            let payload = String(decoding: try JSONEncoder().encode(diary), as: UTF8.self)
+            let raw = try source(daytime: [["sourceTable": "nap_diary", "columns": [
+                "id": ["type": "integer", "integer": 1], "payload": ["type": "text", "text": payload]]]])
+            for cutoff in [end, now] {
+                let report = try preview(raw, start: start, end: cutoff, partial: true)
+                let row = try XCTUnwrap(report.observations.first { $0.metricID == "nap.patient-estimated-sleep" })
+                XCTAssertEqual(row.value, upper != nil && cutoff == now ? 15 : nil)
+                XCTAssertTrue(row.recordIDs.contains("nap_diary:" + nap.revision.uuidString))
+                XCTAssertTrue(row.detail.contains("estimatedSleepMinutes"))
+            }
+        }
     }
 
     func testDayOnlyNapDoesNotManufactureOccurrenceAndResolvedDuplicateDoesNotContribute() throws {

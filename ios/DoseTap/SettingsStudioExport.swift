@@ -66,10 +66,10 @@ struct StudioBundleExporter {
                 throw StudioExportFailure(step: "Reading the night summary for \(sessionDate)", underlying: error)
             }
             let dose1HasUnknownTime = doseEvents.contains {
-                normalizedEventType($0.eventType) == "dose1" && $0.hasUnknownOccurrenceTime
+                CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 && unknownOccurrence($0)
             }
             let dose2HasUnknownTime = doseEvents.contains {
-                normalizedEventType($0.eventType) == "dose2" && $0.hasUnknownOccurrenceTime
+                CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2 && unknownOccurrence($0)
             }
             return InsightsBundleSession(
                 identityResolution: sources.identityResolution, rawSourceRecords: sources.records,
@@ -404,13 +404,15 @@ struct StudioBundleExporter {
     }
 
     private func buildStudioEventsCSV(using repo: SessionRepository, sessionDates: [String]) throws -> String {
-        var rows = ["event_type,occurred_at_utc,details,device_time,id,source_table,session_id,session_date,timestamp_stored_utc,created_at_stored_utc,color_hex"]
+        var rows = ["event_type,occurred_at_utc,details,device_time,id,source_table,session_id,session_date,timestamp_stored_utc,created_at_stored_utc,color_hex,time_precision"]
         for sessionDate in sessionDates {
             for event in try repo.eventExportRecords(sessionDate: sessionDate) {
-                rows.append([normalizedBundleEventType(event.eventType), AppFormatters.iso8601Fractional.string(from: event.timestampUTC),
+                let precision = dosePrecision(event)
+                let occurrence = precision == .unknown ? "" : AppFormatters.iso8601Fractional.string(from: event.timestampUTC)
+                rows.append([normalizedBundleEventType(event.eventType), occurrence,
                     event.details ?? "", event.sessionDate, event.id, event.sourceTable,
                     event.sessionId ?? "", event.sessionDate, event.timestampStoredUTC,
-                    event.createdAtStoredUTC ?? "", event.colorHex ?? ""].map(csvField).joined(separator: ","))
+                    event.createdAtStoredUTC ?? "", event.colorHex ?? "", precision?.rawValue ?? ""].map(csvField).joined(separator: ","))
             }
         }
         return rows.joined(separator: "\n") + "\n"
@@ -691,10 +693,10 @@ struct StudioBundleExporter {
         let dose2Outcome = exportDose2OutcomeContext(from: doseEvents, timingContext: timingContext)
 
         let dose1Unknown = doseEvents.contains {
-            normalizedEventType($0.eventType) == "dose1" && $0.hasUnknownOccurrenceTime
+            CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 && unknownOccurrence($0)
         }
         let dose2Unknown = doseEvents.contains {
-            normalizedEventType($0.eventType) == "dose2" && $0.hasUnknownOccurrenceTime
+            CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2 && unknownOccurrence($0)
         }
         let measurableDose1Time = dose1Unknown ? nil : doseLog?.dose1Time
         let measurableDose2Time = dose2Unknown ? nil : doseLog?.dose2Time
@@ -758,8 +760,8 @@ struct StudioBundleExporter {
         let skipMetadata = jsonDictionary(from: skipEvent?.metadata)
         let takenSource = stringValue(from: dose2Metadata["source"])
         let takenAmountMg = intValue(from: dose2Metadata["amount_mg"])
-        let dose1Unknown = sortedEvents.contains { normalizedEventType($0.eventType) == "dose1" && $0.hasUnknownOccurrenceTime }
-        let dose2Unknown = primaryDose2Event?.hasUnknownOccurrenceTime == true
+        let dose1Unknown = sortedEvents.contains { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 && unknownOccurrence($0) }
+        let dose2Unknown = sortedEvents.contains { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2 && unknownOccurrence($0) }
         // Studio requires these two flags even if there is no measurable
         // interval. Omit the unknown occurrence date and assert neither flag.
         let takenEarly = !dose1Unknown && !dose2Unknown && boolValue(from: dose2Metadata["is_early"])
@@ -1088,6 +1090,16 @@ struct StudioBundleExporter {
         return scheduledWakeInfo(for: AppFormatters.sessionDate.string(from: adjacent))
     }
 
+    private func unknownOccurrence(_ event: DoseCore.StoredDoseEvent) -> Bool {
+        MedicationOccurrencePrecision.reportedDose(metadata: event.metadata) == .unknown
+    }
+
+    private func dosePrecision(_ event: StoredEventExportRecord) -> MedicationOccurrencePrecision? {
+        guard event.sourceTable == "dose_events",
+              CanonicalDoseEventType(canonicalizing: event.eventType)?.countsAsTakenDose == true else { return nil }
+        return .reportedDose(metadata: event.details)
+    }
+
     private func exportRawEvents(_ records: [StoredEventExportRecord]) -> [InsightsBundleEvent] {
         records.map { event in
             InsightsBundleEvent(
@@ -1099,7 +1111,8 @@ struct StudioBundleExporter {
                 deviceTime: event.sessionDate,
                 id: event.id, sourceTable: event.sourceTable, sessionId: event.sessionId,
                 sessionDate: event.sessionDate, timestampStoredUTC: event.timestampStoredUTC,
-                createdAtStoredUTC: event.createdAtStoredUTC, colorHex: event.colorHex
+                createdAtStoredUTC: event.createdAtStoredUTC, colorHex: event.colorHex,
+                timePrecision: dosePrecision(event)?.rawValue
             )
         }.sorted { $0.occurredAtUTC < $1.occurredAtUTC }
     }
@@ -1129,16 +1142,18 @@ struct StudioBundleExporter {
 
         var provenance: [String: String] = [:]
 
-        if doseLog?.dose1Time != nil {
+        let unknownFirst = doseEvents.contains { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 && unknownOccurrence($0) }
+        let unknownSecond = doseEvents.contains { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2 && unknownOccurrence($0) }
+        if !unknownFirst, doseLog?.dose1Time != nil {
             provenance["dose1_time"] = stringValue(from: dose1Metadata["source"]) ?? "manual"
         }
-        if doseLog?.dose2Time != nil {
+        if !unknownSecond, doseLog?.dose2Time != nil {
             provenance["dose2_time"] = stringValue(from: dose2Metadata["source"]) ?? "manual"
         }
         if doseLog?.dose2Skipped == true {
             provenance["dose2_skip"] = stringValue(from: skipMetadata["source"]) ?? "manual"
         }
-        if doseLog?.intervalMinutes != nil {
+        if !unknownFirst, !unknownSecond, doseLog?.intervalMinutes != nil {
             provenance["interval_minutes"] = "derived"
         }
 
@@ -1253,8 +1268,9 @@ struct StudioBundleExporter {
         let lightsOutEvents = sleepEvents.filter { normalizedBundleEventType($0.eventType) == "lights_out" }
         let wakeFinalEvents = sleepEvents.filter { normalizedBundleEventType($0.eventType) == "wake_final" }
 
-        let hasUnknownDoseTiming = dose1Events.contains(where: \.hasUnknownOccurrenceTime)
-            || dose2Events.contains(where: \.hasUnknownOccurrenceTime)
+        let hasUnknownDoseTiming = sortedDoseEvents.contains { event in
+            CanonicalDoseEventType(canonicalizing: event.eventType)?.countsAsTakenDose == true && unknownOccurrence(event)
+        }
         var flags: Set<String> = []
 
         if !hasUnknownDoseTiming,
@@ -1474,6 +1490,7 @@ private struct InsightsBundleEvent: Codable {
     let timestampStoredUTC: String
     let createdAtStoredUTC: String?
     let colorHex: String?
+    let timePrecision: String?
 }
 
 private struct InsightsSourceAvailability: Codable {

@@ -135,8 +135,8 @@ struct DoseNightDetail: View {
             List {
                 Section("Treatment night") { Text(night.treatmentDate).font(.title2.bold()); Text(night.status) }
                 Section("Reported administration times") {
-                    LabeledContent("Dose 1", value: night.dose1At?.formatted(date: .abbreviated, time: .shortened) ?? "Not available unambiguously")
-                    LabeledContent("Dose 2", value: night.dose2At?.formatted(date: .abbreviated, time: .shortened) ?? "Not available unambiguously")
+                    LabeledContent("Dose 1", value: night.dose1TimeUnknown ? "Taken, time unknown" : night.dose1At?.formatted(date: .abbreviated, time: .shortened) ?? "Not available unambiguously")
+                    LabeledContent("Dose 2", value: night.dose2TimeUnknown ? "Taken, time unknown" : night.dose2At?.formatted(date: .abbreviated, time: .shortened) ?? "Not available unambiguously")
                     Text("Times shown in \(TimeZone.current.identifier). Dates are shown explicitly across midnight.").font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Recorded spacing") {

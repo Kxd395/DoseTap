@@ -74,11 +74,20 @@ extension StudioWorkbookData {
                 timestamps.localCell(recording), sourceCell(f["details"] ?? f["notes"] ?? f["metadata"]), sourceCell(f["source"]),
                 sourceCell(f["timestampStoredUTC"] ?? f["timestamp"]), sourceCell(f["createdAtStoredUTC"] ?? f["created_at"]), sourceCell(f["deviceTime"])]
         }
-        return SW.table("Events", columns, rows, note: "Every original event vocabulary is retained. Normalized copies do not add observations. Occurrence and stored creation are separate; legacy created_at values are not guaranteed capture times. Explicit recording metadata remains in Details and Source Fields. deviceTime is not a verified local timestamp. \(timezoneNote)")
+        return SW.table("Events", columns, rows, note: "Stored occurrence preserves source text and can be an ordering anchor when time is unknown. Every original event vocabulary is retained. Normalized copies do not add observations. Occurrence and stored creation are separate; legacy created_at values are not guaranteed capture times. Explicit recording metadata remains in Details and Source Fields. deviceTime is not a verified local timestamp. \(timezoneNote)")
     }
     func isOriginalEvent(_ record: SWRecord) -> Bool { record.representation == "Original event export" || ["dose_events", "sleep_events"].contains(record.table) }
     func eventType(_ record: SWRecord) -> String? { SW.string(record.fields["eventType"] ?? record.fields["event_type"] ?? record.fields["kind"]) }
-    func eventDate(_ record: SWRecord) -> Date? { timestamps.parse(record.fields["occurredAtUTC"] ?? record.fields["timestamp"]) }
+    func eventDate(_ record: SWRecord) -> Date? {
+        guard !unknownDoseTime(record) else { return nil }
+        return timestamps.parse(record.fields["occurredAtUTC"] ?? record.fields["timestamp"])
+    }
+    func unknownDoseTime(_ record: SWRecord) -> Bool {
+        guard record.table == "dose_events" || (record.table == "events" && SW.string(record.fields["kind"]) == "dose") else { return false }
+        return MedicationOccurrencePrecision.reportedDose(
+            metadata: SW.string(record.fields["details"] ?? record.fields["metadata"]),
+            column: SW.string(record.fields["timePrecision"])) == .unknown
+    }
 
     func painSheet() -> WorkbookSheet {
         let columns = detailIdentityColumns + ["Assessment", "Recorded (UTC)", "Entry key", "Area", "Side", "Intensity (0–10)",

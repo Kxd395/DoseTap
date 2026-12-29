@@ -712,6 +712,18 @@ workbook projection accept earlier supported schemas and the schema-6 manual
 archive. Neither an export nor the History route establishes full
 app restoration or parity with the build-108 authoring and reminder workflows.
 
+### Companion dose evidence (DOSETAP-124, DOSETAP-133)
+
+Both iPad projections and Studio distinguish a reported administration with
+unknown time from a missing dose or an explicit skip. Keep original IDs,
+metadata and stored timestamps for inspection. Only known occurrences may
+supply clocks, replay points, spacing or dose-linked sleep boundaries.
+Studio keeps the existing JSON event layout for older readers. In events.csv
+the appended time_precision field labels unknown times, occurred_at_utc stays
+blank for those rows and timestamp_stored_utc preserves the source text.
+Readers also honor precision in legacy details. Session bounds, reminders and
+a stale interval review cannot replace an explicitly unknown occurrence.
+
 Studio export 2.9/schema 4 derives sessions.csv and doseTimingReview from the same
 finalized JSON source selection as Excel. Historical target/window values remain
 unavailable; current settings never fill them. Schema 4 requires updated Studio:
