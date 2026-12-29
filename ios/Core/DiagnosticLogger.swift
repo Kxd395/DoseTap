@@ -40,10 +40,62 @@ public actor DiagnosticLogger {
     /// Used as a fallback if directory enumeration fails under restricted environments.
     private var trackedSessionIds: Set<String> = []
     
-    /// Root directory for diagnostics
+    /// Base diagnostics directory (`Documents/diagnostics/`)
+    private var diagnosticsBaseDirectory: URL {
+        let docs = documentsDirectoryOverride
+            ?? fileManager.urls(for: .documentDirectory, in: .userDomainMask).first!
+        return docs.appendingPathComponent("diagnostics", isDirectory: true)
+    }
+
+    /// Root directory for diagnostic sessions (`Documents/diagnostics/sessions/`)
     private var diagnosticsRoot: URL {
-        let docs = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first!
-        return docs.appendingPathComponent("diagnostics/sessions", isDirectory: true)
+        return diagnosticsBaseDirectory.appendingPathComponent("sessions", isDirectory: true)
+    }
+
+    /// Root directory for staged diagnostic ZIP exports (`<tmp>/DoseTapExports/`)
+    private var exportStagingRoot: URL {
+        let baseTemp = temporaryDirectoryOverride ?? fileManager.temporaryDirectory
+        return baseTemp.appendingPathComponent(Self.exportStagingDirectoryName, isDirectory: true)
+    }
+
+    private let documentsDirectoryOverride: URL?
+    private let temporaryDirectoryOverride: URL?
+
+    static let exportStagingDirectoryName = "DoseTapExports"
+    static let exportScopePrefix = "DoseTapDiagnosticExport_"
+    static let diagnosticZipPrefix = "diagnostics-"
+    static let diagnosticZipExtension = ".zip"
+
+    static var completeFileProtectionWriteOptions: Data.WritingOptions {
+        #if os(iOS)
+        return [.atomic, .completeFileProtection]
+        #else
+        return [.atomic]
+        #endif
+    }
+
+    static var afterFirstUnlockWriteOptions: Data.WritingOptions {
+        #if os(iOS)
+        return [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        #else
+        return [.atomic]
+        #endif
+    }
+
+    static var completeFileProtectionDirectoryAttributes: [FileAttributeKey: Any]? {
+        #if os(iOS)
+        return [.protectionKey: FileProtectionType.complete]
+        #else
+        return nil
+        #endif
+    }
+
+    static var afterFirstUnlockDirectoryAttributes: [FileAttributeKey: Any]? {
+        #if os(iOS)
+        return [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        #else
+        return nil
+        #endif
     }
     
     /// Whether logging is enabled (opt-in by default until user preferences load; P1-05)
@@ -82,7 +134,9 @@ public actor DiagnosticLogger {
     
     // MARK: - Initialization
     
-    private init() {
+    init(documentsDirectory: URL? = nil, temporaryDirectory: URL? = nil) {
+        self.documentsDirectoryOverride = documentsDirectory
+        self.temporaryDirectoryOverride = temporaryDirectory
         encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
 
@@ -108,9 +162,9 @@ public actor DiagnosticLogger {
     ) {
         guard isEnabled else { return }
         if Self.tier2Events.contains(event), !tier2Enabled { return }
-        guard !sessionId.isEmpty else {
+        guard Self.isSafeSessionIdentifier(sessionId) else {
             #if canImport(OSLog)
-            Self.logWarning("Rejected event \(event.rawValue) - missing session_id")
+            Self.logWarning("Rejected event \(event.rawValue) - invalid or missing session_id")
             #endif
             return
         }
@@ -150,6 +204,7 @@ public actor DiagnosticLogger {
     /// Ensure session metadata is written (call once when session starts)
     public func ensureSessionMetadata(sessionId: String) {
         guard isEnabled else { return }
+        guard Self.isSafeSessionIdentifier(sessionId) else { return }
         guard ensureDiagnosticsRootExists() else { return }
         
         trackedSessionIds.insert(sessionId)
@@ -161,7 +216,7 @@ public actor DiagnosticLogger {
         guard !fileManager.fileExists(atPath: metaFile.path) else { return }
         
         // Create session directory if needed
-        try? fileManager.createDirectory(at: sessionDir, withIntermediateDirectories: true)
+        ensureSessionDirectoryExists(sessionDir)
         
         let metadata = SessionMetadata(
             sessionId: sessionId,
@@ -178,7 +233,7 @@ public actor DiagnosticLogger {
         
         do {
             let data = try encoder.encode(metadata)
-            try data.write(to: metaFile)
+            try data.write(to: metaFile, options: Self.afterFirstUnlockWriteOptions)
         } catch {
             #if canImport(OSLog)
             Self.logWarning("Failed to write meta.json: \(error)")
@@ -187,19 +242,49 @@ public actor DiagnosticLogger {
     }
     
     /// Export a session's diagnostics as a zip file.
-    /// Returns a temporary zip file URL that the caller should share/copy.
+    /// Returns a temporary zip file URL inside an app-scoped staging folder that the caller should share and clean up.
     public func exportSession(_ sessionId: String) -> URL? {
+        guard Self.isSafeSessionIdentifier(sessionId) else { return nil }
         let sessionDir = sessionDirectory(for: sessionId)
         guard fileManager.fileExists(atPath: sessionDir.path) else { return nil }
         
-        // Create temporary zip file in a more persistent location
-        let tempDir = fileManager.temporaryDirectory.appendingPathComponent("DoseTapExports", isDirectory: true)
-        try? fileManager.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        
-        let zipURL = tempDir.appendingPathComponent("diagnostics-\(sessionId).zip")
-        
-        // Remove existing zip if present
-        try? fileManager.removeItem(at: zipURL)
+        // Create app-scoped staging container with complete file protection at creation on iOS.
+        let exportsRoot = exportStagingRoot
+        let stagingDir = exportsRoot.appendingPathComponent(
+            "\(Self.exportScopePrefix)\(UUID().uuidString)",
+            isDirectory: true
+        )
+        do {
+            try fileManager.createDirectory(
+                at: exportsRoot,
+                withIntermediateDirectories: true,
+                attributes: Self.completeFileProtectionDirectoryAttributes
+            )
+            try fileManager.createDirectory(
+                at: stagingDir,
+                withIntermediateDirectories: true,
+                attributes: Self.completeFileProtectionDirectoryAttributes
+            )
+            #if os(iOS)
+            var mutableRoot = exportsRoot
+            try? excludeFromBackupIfNeeded(&mutableRoot)
+            var mutableStaging = stagingDir
+            try? excludeFromBackupIfNeeded(&mutableStaging)
+            #endif
+        } catch {
+            #if canImport(OSLog)
+            Self.logWarning("Failed to prepare diagnostic export staging directory: \(error)")
+            #endif
+            return nil
+        }
+
+        let zipURL = stagingDir.appendingPathComponent("\(Self.diagnosticZipPrefix)\(sessionId)\(Self.diagnosticZipExtension)")
+        var keepStaging = false
+        defer {
+            if !keepStaging {
+                try? fileManager.removeItem(at: stagingDir)
+            }
+        }
         
         // Create zip archive using NSFileCoordinator
         // The .forUploading option automatically creates a zip
@@ -207,13 +292,14 @@ public actor DiagnosticLogger {
         var success = false
         
         NSFileCoordinator().coordinate(readingItemAt: sessionDir, options: .forUploading, error: &coordinatorError) { zipReadURL in
-            // The system provides a zipped version at zipReadURL
+            // Write bytes directly with complete file protection at creation on iOS (atomic on macOS).
             do {
-                try fileManager.copyItem(at: zipReadURL, to: zipURL)
+                let zipData = try Data(contentsOf: zipReadURL)
+                try zipData.write(to: zipURL, options: Self.completeFileProtectionWriteOptions)
                 success = true
             } catch {
                 #if canImport(OSLog)
-                Self.logWarning("Failed to copy zip: \(error)")
+                Self.logWarning("Failed to write protected diagnostic zip: \(error)")
                 #endif
             }
         }
@@ -224,23 +310,154 @@ public actor DiagnosticLogger {
             #endif
         }
         
-        if !success || !fileManager.fileExists(atPath: zipURL.path) {
+        if coordinatorError != nil || !success || !fileManager.fileExists(atPath: zipURL.path) {
             #if canImport(OSLog)
             Self.logWarning("Failed to create diagnostic zip archive")
             #endif
             return nil
         }
         
-        // Mark file as accessible for sharing
+        // Mark file as excluded from backup
         var resourceValues = URLResourceValues()
         resourceValues.isExcludedFromBackup = true
         var mutableURL = zipURL
         try? mutableURL.setResourceValues(resourceValues)
         
+        keepStaging = true
         #if canImport(OSLog)
         Self.logNotice("Exported zip to: \(zipURL.path)")
         #endif
         return zipURL
+    }
+
+    /// Validate that a session identifier is a single safe path component.
+    public static func isSafeSessionIdentifier(_ value: String) -> Bool {
+        guard !value.isEmpty, value != ".", value != "..", !value.contains("..") else { return false }
+        return value.utf8.allSatisfy { byte in
+            (byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9"))
+                || (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "Z"))
+                || (byte >= UInt8(ascii: "a") && byte <= UInt8(ascii: "z"))
+                || byte == UInt8(ascii: "-")
+                || byte == UInt8(ascii: "_")
+                || byte == UInt8(ascii: ".")
+        }
+    }
+
+    static func isScopedExportContainerName(_ name: String) -> Bool {
+        guard name.hasPrefix(exportScopePrefix) else { return false }
+        let suffix = String(name.dropFirst(exportScopePrefix.count))
+        return suffix.utf8.count == 36 && UUID(uuidString: suffix) != nil
+    }
+
+    static func isScopedDiagnosticZipName(_ name: String) -> Bool {
+        guard name.hasPrefix(diagnosticZipPrefix), name.hasSuffix(diagnosticZipExtension) else { return false }
+        let middle = String(name.dropFirst(diagnosticZipPrefix.count).dropLast(diagnosticZipExtension.count))
+        return isSafeSessionIdentifier(middle)
+    }
+
+    /// Remove a single staged diagnostic export archive if and only if it matches an
+    /// app-generated scoped identifier inside the app's temporary diagnostic export directory.
+    /// Never follows symlinks or touches user-saved files outside temp staging.
+    @discardableResult
+    public func cleanupExportedArchive(at url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        let standardized = url.standardizedFileURL
+        guard let itemType = nonFollowingFileType(at: standardized), itemType == .typeRegular else {
+            return false
+        }
+
+        let rawRoot = exportStagingRoot.standardizedFileURL
+        guard let rootType = nonFollowingFileType(at: rawRoot), rootType == .typeDirectory else {
+            return false
+        }
+        let canonicalRoot = canonicalDirectoryURL(rawRoot)
+
+        let rawParent = standardized.deletingLastPathComponent()
+        guard let parentType = nonFollowingFileType(at: rawParent), parentType == .typeDirectory else {
+            return false
+        }
+        let canonicalParent = canonicalDirectoryURL(rawParent)
+
+        // Current layout: <tmp>/DoseTapExports/DoseTapDiagnosticExport_<UUID>/diagnostics-<sessionId>.zip
+        if canonicalDirectoryURL(canonicalParent.deletingLastPathComponent()) == canonicalRoot,
+           Self.isScopedExportContainerName(canonicalParent.lastPathComponent),
+           Self.isScopedDiagnosticZipName(standardized.lastPathComponent) {
+            do {
+                try fileManager.removeItem(at: canonicalParent)
+                return true
+            } catch {
+                #if canImport(OSLog)
+                Self.logWarning("Failed to remove staged diagnostic export container: \(error.localizedDescription)")
+                #endif
+                return false
+            }
+        }
+
+        // Legacy layout: <tmp>/DoseTapExports/diagnostics-<sessionId>.zip
+        if canonicalParent == canonicalRoot,
+           Self.isScopedDiagnosticZipName(standardized.lastPathComponent) {
+            do {
+                try fileManager.removeItem(at: standardized)
+                return true
+            } catch {
+                #if canImport(OSLog)
+                Self.logWarning("Failed to remove legacy staged diagnostic export: \(error.localizedDescription)")
+                #endif
+                return false
+            }
+        }
+
+        return false
+    }
+
+    /// Remove stale app-generated diagnostic export archives inside `<tmp>/DoseTapExports/`,
+    /// excluding any currently active share URLs and leaving unrelated files untouched.
+    @discardableResult
+    public func cleanupStaleExportedArchives(excluding activeURLs: Set<URL> = []) -> Int {
+        let rawRoot = exportStagingRoot.standardizedFileURL
+        guard let rootType = nonFollowingFileType(at: rawRoot), rootType == .typeDirectory else {
+            return 0
+        }
+        let canonicalRoot = canonicalDirectoryURL(rawRoot)
+
+        var activeEntryNames = Set<String>()
+        for activeURL in activeURLs where activeURL.isFileURL {
+            let standardized = activeURL.standardizedFileURL
+            let parent = canonicalDirectoryURL(standardized.deletingLastPathComponent())
+            if parent == canonicalRoot {
+                activeEntryNames.insert(standardized.lastPathComponent)
+            } else if canonicalDirectoryURL(parent.deletingLastPathComponent()) == canonicalRoot {
+                activeEntryNames.insert(parent.lastPathComponent)
+            }
+        }
+
+        guard let entries = try? fileManager.contentsOfDirectory(
+            at: canonicalRoot,
+            includingPropertiesForKeys: nil
+        ) else {
+            return 0
+        }
+
+        var removedCount = 0
+        for entry in entries {
+            let name = entry.lastPathComponent
+            guard !activeEntryNames.contains(name),
+                  let entryType = nonFollowingFileType(at: entry) else {
+                continue
+            }
+            let isRemovableContainer = entryType == .typeDirectory && Self.isScopedExportContainerName(name)
+            let isRemovableLegacyZip = entryType == .typeRegular && Self.isScopedDiagnosticZipName(name)
+            guard isRemovableContainer || isRemovableLegacyZip else { continue }
+            do {
+                try fileManager.removeItem(at: entry)
+                removedCount += 1
+            } catch {
+                #if canImport(OSLog)
+                Self.logWarning("Failed to remove stale diagnostic export item: \(error.localizedDescription)")
+                #endif
+            }
+        }
+        return removedCount
     }
     
     /// List all available session IDs with diagnostics
@@ -312,6 +529,7 @@ public actor DiagnosticLogger {
     public func deleteAllSessions() -> Bool {
         sessionSequence.removeAll()
         trackedSessionIds.removeAll()
+        _ = cleanupStaleExportedArchives()
         guard fileManager.fileExists(atPath: diagnosticsRoot.path) else { return true }
         do {
             try fileManager.removeItem(at: diagnosticsRoot)
@@ -377,6 +595,7 @@ public actor DiagnosticLogger {
     }
     
     private func appendEntry(_ entry: DiagnosticLogEntry, to filename: String, sessionId: String) {
+        guard Self.isSafeSessionIdentifier(sessionId) else { return }
         guard ensureDiagnosticsRootExists() else { return }
         trackedSessionIds.insert(sessionId)
         
@@ -385,7 +604,7 @@ public actor DiagnosticLogger {
         
         // Create directory if needed
         if !fileManager.fileExists(atPath: sessionDir.path) {
-            try? fileManager.createDirectory(at: sessionDir, withIntermediateDirectories: true)
+            ensureSessionDirectoryExists(sessionDir)
             ensureSessionMetadata(sessionId: sessionId)
         }
         
@@ -407,19 +626,37 @@ public actor DiagnosticLogger {
                 handle.closeFile()
             }
         } else {
-            try? jsonString.write(to: file, atomically: true, encoding: .utf8)
+            try? Data(jsonString.utf8).write(to: file, options: Self.afterFirstUnlockWriteOptions)
         }
     }
-    
+
+    private func ensureSessionDirectoryExists(_ sessionDir: URL) {
+        try? fileManager.createDirectory(
+            at: sessionDir,
+            withIntermediateDirectories: true,
+            attributes: Self.afterFirstUnlockDirectoryAttributes
+        )
+        #if os(iOS)
+        var mutableDir = sessionDir
+        try? excludeFromBackupIfNeeded(&mutableDir)
+        #endif
+    }
+
     private func ensureDiagnosticsRootExists() -> Bool {
         do {
-            var directory = diagnosticsRoot
-            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            var baseDirectory = diagnosticsBaseDirectory
+            var sessionsDirectory = diagnosticsRoot
+            try fileManager.createDirectory(
+                at: sessionsDirectory,
+                withIntermediateDirectories: true,
+                attributes: Self.afterFirstUnlockDirectoryAttributes
+            )
             #if os(iOS)
-            if try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup != true {
-                var values = URLResourceValues()
-                values.isExcludedFromBackup = true
-                try directory.setResourceValues(values)
+            try excludeFromBackupIfNeeded(&baseDirectory)
+            try excludeFromBackupIfNeeded(&sessionsDirectory)
+            if let attributes = Self.afterFirstUnlockDirectoryAttributes {
+                try? fileManager.setAttributes(attributes, ofItemAtPath: baseDirectory.path)
+                try? fileManager.setAttributes(attributes, ofItemAtPath: sessionsDirectory.path)
             }
             #endif
             return true
@@ -429,6 +666,27 @@ public actor DiagnosticLogger {
             #endif
             return false
         }
+    }
+
+    #if os(iOS)
+    private func excludeFromBackupIfNeeded(_ url: inout URL) throws {
+        if try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup != true {
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try url.setResourceValues(values)
+        }
+    }
+    #endif
+
+    private func canonicalDirectoryURL(_ url: URL) -> URL {
+        url.standardizedFileURL.resolvingSymlinksInPath()
+    }
+
+    private func nonFollowingFileType(at url: URL) -> FileAttributeType? {
+        guard let attributes = try? fileManager.attributesOfItem(atPath: url.path) else {
+            return nil
+        }
+        return attributes[.type] as? FileAttributeType
     }
     
     // MARK: - Static Device/App Info

@@ -121,7 +121,7 @@ struct DiagnosticExportView: View {
         } message: {
             Text("This diagnostic zip includes dose timestamps, window phases, timezone info, and (if Tier 2 logging was enabled) sleep-event types and check-in timing. Only share it with recipients you trust.")
         }
-        .sheet(isPresented: $showShareSheet) {
+        .sheet(isPresented: $showShareSheet, onDismiss: cleanupExportedArchive) {
             Group {
                 if let url = exportURL {
                     ActivityViewController(activityItems: [url])
@@ -132,7 +132,9 @@ struct DiagnosticExportView: View {
     }
     
     private func loadAvailableSessions() {
+        let active: Set<URL> = exportURL.map { [$0] } ?? []
         Task {
+            _ = await DiagnosticLogger.shared.cleanupStaleExportedArchives(excluding: active)
             let sessions = await DiagnosticLogger.shared.availableSessions()
             await MainActor.run {
                 availableSessions = sessions
@@ -142,10 +144,19 @@ struct DiagnosticExportView: View {
             }
         }
     }
+
+    private func cleanupExportedArchive() {
+        guard let url = exportURL else { return }
+        exportURL = nil
+        Task {
+            _ = await DiagnosticLogger.shared.cleanupExportedArchive(at: url)
+        }
+    }
     
     private func exportSession() {
         guard let session = selectedSession else { return }
         
+        cleanupExportedArchive()
         isExporting = true
         errorMessage = nil
         
