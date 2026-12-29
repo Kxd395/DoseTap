@@ -291,10 +291,11 @@ struct StudioBundleExporter {
         includeIndependentRecords: Bool = false
     ) throws {
         try Task.checkCancellation()
-        try buildStudioEventsCSV(using: repo, sessionDates: sessionDates)
-            .write(to: directory.appendingPathComponent("events.csv"), atomically: true, encoding: .utf8)
-        try buildStudioInventoryCSV(using: repo)
-            .write(to: directory.appendingPathComponent("inventory.csv"), atomically: true, encoding: .utf8)
+        let writeOptions = SettingsStagedExportStorage.completeProtectionWriteOptions
+        try Data(buildStudioEventsCSV(using: repo, sessionDates: sessionDates).utf8)
+            .write(to: directory.appendingPathComponent("events.csv"), options: writeOptions)
+        try Data(buildStudioInventoryCSV(using: repo).utf8)
+            .write(to: directory.appendingPathComponent("inventory.csv"), options: writeOptions)
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -308,10 +309,12 @@ struct StudioBundleExporter {
                 includeIndependentRecords: includeIndependentRecords
             )
         let reviewed = try StudioDoseTimingExport.prepare(bundleData: encoder.encode(bundle))
-        try reviewed.sessionsCSV.write(to: directory.appendingPathComponent("sessions.csv"), atomically: true, encoding: .utf8)
+        try Data(reviewed.sessionsCSV.utf8)
+            .write(to: directory.appendingPathComponent("sessions.csv"), options: writeOptions)
         try writeCollectedNightCSV(bundle.sessions.compactMap { session in session.collectedNight.map { (session.sessionDate, $0) } }, to: directory)
+        try SettingsStagedExportStorage.applyCompleteProtectionIfNeeded(to: directory.appendingPathComponent("collected_nights.csv"))
         try reviewed.bundleData
-            .write(to: directory.appendingPathComponent("insights_bundle.json"), options: .atomic)
+            .write(to: directory.appendingPathComponent("insights_bundle.json"), options: writeOptions)
     }
 
     #if DEBUG
@@ -1438,7 +1441,12 @@ struct StudioBundleExporter {
         NSFileCoordinator().coordinate(readingItemAt: directory, options: .forUploading, error: &coordinatorError) { zipURL in
             do {
                 try Task.checkCancellation()
-                try FileManager.default.copyItem(at: zipURL, to: archiveURL)
+                guard !FileManager.default.fileExists(atPath: archiveURL.path) else {
+                    throw CocoaError(.fileWriteFileExists)
+                }
+                let zipData = try Data(contentsOf: zipURL)
+                try Task.checkCancellation()
+                try zipData.write(to: archiveURL, options: SettingsStagedExportStorage.completeProtectionWriteOptions)
                 createdArchive = true
             } catch {
                 copyError = error

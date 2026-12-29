@@ -188,6 +188,96 @@ final class ExcelExportTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("insights_bundle.json").path))
     }
 
+    func testStagedExportProtectionAndScopedCleanupPreserveUserFiles() throws {
+        let fm = FileManager.default
+        let sandbox = fm.temporaryDirectory.appendingPathComponent("staged-export-test-\(UUID().uuidString)", isDirectory: true)
+        let tempDir = sandbox.appendingPathComponent("Temp", isDirectory: true)
+        let userDir = sandbox.appendingPathComponent("UserDocuments", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: userDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: sandbox) }
+
+        #if os(iOS)
+        XCTAssertTrue(SettingsStagedExportStorage.completeProtectionWriteOptions.contains(.completeFileProtection))
+        XCTAssertEqual(
+            SettingsStagedExportStorage.completeProtectionDirectoryAttributes?[.protectionKey] as? FileProtectionType,
+            .complete
+        )
+        #endif
+
+        let timestamp = SettingsStagedExportStorage.timestampString(
+            for: Date(timeIntervalSince1970: 1_700_000_000),
+            timeZone: TimeZone(secondsFromGMT: 0)!
+        )
+        XCTAssertEqual(timestamp, "2023-11-14_221320")
+
+        let repo = SessionRepository(storage: EventStorage.inMemory())
+        let stagingDir = SettingsStagedExportStorage.makeStudioStagingDirectoryURL(in: tempDir, timestamp: timestamp)
+        try SettingsStagedExportStorage.createProtectedStagingDirectory(at: stagingDir)
+        let exporter = StudioBundleExporter()
+        try exporter.writeLocalStudioExportBundle(using: repo, to: stagingDir)
+
+        let studioZip = try exporter.archiveExportDirectory(stagingDir)
+        let excelURL = SettingsStagedExportStorage.makeExcelArchiveURL(in: tempDir, timestamp: timestamp)
+        try ExcelWorkbookFileExporter.write(from: stagingDir, to: excelURL)
+        XCTAssertTrue(fm.fileExists(atPath: studioZip.path))
+        XCTAssertTrue(fm.fileExists(atPath: excelURL.path))
+
+        #if os(iOS) && !targetEnvironment(simulator)
+        for protectedFile in [
+            stagingDir.appendingPathComponent("events.csv"),
+            stagingDir.appendingPathComponent("inventory.csv"),
+            stagingDir.appendingPathComponent("sessions.csv"),
+            stagingDir.appendingPathComponent("collected_nights.csv"),
+            stagingDir.appendingPathComponent("insights_bundle.json"),
+            studioZip,
+            excelURL
+        ] {
+            let attrs = try fm.attributesOfItem(atPath: protectedFile.path)
+            let protection = (attrs[.protectionKey] as? FileProtectionType)?.rawValue
+                ?? (attrs[.protectionKey] as? String)
+            XCTAssertEqual(protection, FileProtectionType.complete.rawValue)
+        }
+        #endif
+
+        // Removing the dismissed Excel archive deletes only that file
+        XCTAssertTrue(SettingsStagedExportStorage.removeStagedExport(at: excelURL, in: tempDir))
+        XCTAssertFalse(fm.fileExists(atPath: excelURL.path))
+        XCTAssertTrue(fm.fileExists(atPath: studioZip.path))
+
+        // Must NEVER remove user-saved files outside temp dir even with an identical filename
+        let userSavedExcel = userDir.appendingPathComponent(excelURL.lastPathComponent)
+        try Data("user-copy".utf8).write(to: userSavedExcel)
+        XCTAssertFalse(SettingsStagedExportStorage.removeStagedExport(at: userSavedExcel, in: tempDir))
+        XCTAssertTrue(fm.fileExists(atPath: userSavedExcel.path))
+
+        // Must NEVER remove symlinks inside temp dir pointing to user data
+        let symlinkURL = SettingsStagedExportStorage.makeExcelArchiveURL(in: tempDir, timestamp: timestamp)
+        try fm.createSymbolicLink(at: symlinkURL, withDestinationURL: userSavedExcel)
+        XCTAssertFalse(SettingsStagedExportStorage.removeStagedExport(at: symlinkURL, in: tempDir))
+        XCTAssertTrue(fm.fileExists(atPath: userSavedExcel.path))
+
+        // Must NEVER remove unrelated or scheduled-export files in temp dir
+        let unrelated = tempDir.appendingPathComponent("DoseTapReview_custom.xlsx")
+        let autoExport = tempDir.appendingPathComponent("DoseTap_AutoExport_\(timestamp)_\(UUID().uuidString).zip")
+        try Data("keep".utf8).write(to: unrelated)
+        try Data("scheduled".utf8).write(to: autoExport)
+
+        // Sweep removes stale stagingDir, preserves active studioZip, unrelated, autoExport, and symlink target
+        let activeOnly: Set<URL> = [studioZip]
+        let removedCount = SettingsStagedExportStorage.cleanupStaleStagedExports(in: tempDir, excluding: activeOnly)
+        XCTAssertEqual(removedCount, 1)
+        XCTAssertFalse(fm.fileExists(atPath: stagingDir.path))
+        XCTAssertTrue(fm.fileExists(atPath: studioZip.path))
+        XCTAssertTrue(fm.fileExists(atPath: unrelated.path))
+        XCTAssertTrue(fm.fileExists(atPath: autoExport.path))
+        XCTAssertTrue(fm.fileExists(atPath: userSavedExcel.path))
+
+        // Final dismiss cleanup removes studioZip cleanly
+        XCTAssertTrue(SettingsStagedExportStorage.removeStagedExport(at: studioZip, in: tempDir))
+        XCTAssertFalse(fm.fileExists(atPath: studioZip.path))
+    }
+
     private func attach(_ data: Data, name: String, type: String) {
         let attachment = XCTAttachment(data: data, uniformTypeIdentifier: type)
         attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)

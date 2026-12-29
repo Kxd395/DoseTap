@@ -337,9 +337,21 @@ extension SettingsView {
             } message: {
                 Text(exportErrorMessage)
             }
-            .sheet(item: $exportArchive) { archive in
+            .sheet(item: Binding(
+                get: { exportArchive },
+                set: { next in
+                    let dismissed = exportArchive
+                    exportArchive = next
+                    if let dismissed, dismissed.url != next?.url {
+                        cleanupStagedExportArchive(dismissed)
+                    }
+                }
+            )) { archive in
                 ActivityViewController(activityItems: [archive.url])
                     .nightModePresentation()
+            }
+            .task {
+                cleanupStaleStagedExportsIfIdle()
             }
             .onChange(of: settings.notificationsEnabled) { enabled in
                 guard enabled else { return }
@@ -359,9 +371,11 @@ extension SettingsView {
 
     private var dataManagementSection: some View {
         Section {
+            #if !DOSETAP_IPHONE_ONLY
             NavigationLink(destination: DashboardTransferView()) {
                 Label("Connect iPad Dashboard", systemImage: "ipad.and.iphone")
             }.accessibilityIdentifier("settings.dashboardConnection")
+            #endif
             Button {
                 requestedExportFormat = .excelWorkbook
                 showingFullExportReview = true
@@ -633,10 +647,12 @@ enum SettingsPrivacyCopy {
     static func privacyAndDiagnosticsFooter() -> String {
         #if DOSETAP_IPHONE_ONLY
         let watchNotice = ""
+        let shares = "Exports, physician reports and encrypted backups"
         #else
+        let shares = "Exports, physician reports, encrypted backups, and Nearby iPad snapshots"
         let watchNotice = " Paired Apple Watch snapshots transfer directly between your paired devices while the Watch app is installed (remove the Watch app to stop)."
         #endif
-        return "On-Device Usage Diagnostics (off by default) stores up to 1,000 local app, dose, and sleep timing events in analytics_events.json on this device. Turning it off stops new entries immediately. Diagnostic Logging is controlled and deleted separately above. DoseTap does not upload health data to DoseTap servers.\(watchNotice) Exports, physician reports, encrypted backups, and Nearby iPad snapshots are shared only when you initiate them, and Clear All Data retains existing diagnostic files and exports."
+        return "On-Device Usage Diagnostics (off by default) stores up to 1,000 local app, dose, and sleep timing events in analytics_events.json on this device. Turning it off stops new entries immediately. Diagnostic Logging is controlled and deleted separately above. DoseTap does not upload health data to DoseTap servers.\(watchNotice) \(shares) are shared only when you initiate them, and Clear All Data retains existing diagnostic files and exports."
     }
 }
 
