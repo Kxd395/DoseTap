@@ -13,7 +13,7 @@ private let coordinatorLog = Logger(subsystem: "com.dosetap.app", category: "Dos
 
 // MARK: - Dose Action Coordinator
 /// P0-4: Single entry point for all dose actions across every surface
-/// (CompactDoseButton, DoseButtonsSection, FlicButtonService, URLRouter).
+/// (CompactDoseButton, FlicButtonService, URLRouter).
 ///
 /// Centralises: validation → confirmation routing → persistence →
 /// alarm scheduling → event logging → undo registration.
