@@ -95,6 +95,11 @@ final class DoseTapUITests: XCTestCase {
             app.launchArguments += ["--uitesting-dashboard", "-setup_completed_v2", "YES",
                 "-selectedTheme", "Dark", "-automaticNightModeEnabled", "NO"]
         }
+        if name.contains("testWeeklySchedule") || name.contains("testWorkWarning") {
+            // These journeys need separate saved plans. Toggling work off and back on
+            // restores the draft, and a restart within a journey must keep its SQLite file.
+            app.launchEnvironment["DOSETAP_DAYTIME_TEST_ID"] = UUID().uuidString
+        }
         if name.contains("testWeeklySchedule") {
             app.launchArguments += ["-setup_completed_v2", "YES", "-healthkit_enabled", "NO", "-whoop_enabled", "NO"]
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", name.contains("LargeText") ? "UICTContentSizeCategoryAccessibilityXXXL" : "UICTContentSizeCategoryL"]
@@ -2793,7 +2798,17 @@ final class DoseTapUITests: XCTestCase {
         }
         func goToDay(_ title: String) {
             app.buttons["weekly-day-menu"].tap()
-            app.buttons[title].tap()
+            let days = app.collectionViews["weekly-day-list"]
+            if name.contains("LargeText") {
+                XCTAssertTrue(days.waitForExistence(timeout: 5))
+                let button = days.buttons[title]
+                for _ in 0..<5 where !button.isHittable { days.swipeUp(velocity: .slow) }
+                XCTAssertTrue(button.isHittable)
+                button.tap()
+                XCTAssertTrue(days.waitForNonExistence(timeout: 5))
+            } else {
+                app.tapVisibleMenuRow(title)
+            }
         }
         func set(_ id: String, _ on: Bool, down: Bool = false) {
             let control = app.switches[id]; reveal(control, down: down)
@@ -2845,7 +2860,12 @@ final class DoseTapUITests: XCTestCase {
         schedule.tap()
         let legacy = app.switches["weekly-review-legacy"]
         if !app.buttons["weekly-save"].isEnabled {
-            for _ in 0..<10 where !legacy.exists || !legacy.isHittable { app.swipeUp() }
+            // A partially visible row can report as hittable under the pinned Save bar.
+            for _ in 0..<10 {
+                if legacy.exists && legacy.isHittable && legacy.frame.midY < app.buttons["weekly-save"].frame.minY - 12 { break }
+                app.swipeUp(velocity: .slow)
+            }
+            XCTAssertTrue(legacy.isHittable)
             if legacy.value as? String != "1" {
                 legacy.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
             }

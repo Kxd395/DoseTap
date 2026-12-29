@@ -3,6 +3,9 @@ import DoseCore
 
 /// One explicit draft/save boundary for recurring wake times and work advisories.
 struct SleepPlanDetailView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var choosingDay = false
+    @State private var selectedDay: Int?
     @State private var draft = WorkWakeSchedule()
     @State private var loaded = false
     @State private var error: String?
@@ -20,14 +23,45 @@ struct SleepPlanDetailView: View {
     var body: some View {
         ScrollViewReader { scroll in
             plannerList
+                .sheet(isPresented: $choosingDay, onDismiss: {
+                    guard let selectedDay else { return }
+                    self.selectedDay = nil
+                    scroll.scrollTo(selectedDay, anchor: .top)
+                }) {
+                    NavigationStack {
+                        List(weekdays, id: \.self) { day in
+                            Button(dayName(day)) {
+                                selectedDay = day
+                                choosingDay = false
+                            }
+                        }
+                        .accessibilityIdentifier("weekly-day-list")
+                        .navigationTitle("Go to day")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Close") { choosingDay = false }
+                            }
+                        }
+                    }
+                }
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
-                            ForEach(weekdays, id: \.self) { day in
-                                Button(dayName(day)) { scroll.scrollTo(day, anchor: .top) }
+                        Group {
+                            if typeSize.isAccessibilitySize {
+                                // A compact menu can clip the later weekdays at larger sizes.
+                                Button { choosingDay = true } label: {
+                                    Label("Go to day", systemImage: "calendar")
+                                }
+                            } else {
+                                Menu {
+                                    ForEach(weekdays, id: \.self) { day in
+                                        Button(dayName(day)) { scroll.scrollTo(day, anchor: .top) }
+                                    }
+                                } label: {
+                                    Label("Go to day", systemImage: "calendar")
+                                }
                             }
-                        } label: {
-                            Label("Go to day", systemImage: "calendar")
                         }
                         .disabled(!loaded)
                         .accessibilityIdentifier("weekly-day-menu")
