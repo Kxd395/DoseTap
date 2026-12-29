@@ -9,6 +9,7 @@
 import XCTest
 @testable import DoseTap
 import DoseCore
+import SQLite3
 import UIKit
 import SwiftUI
 
@@ -1275,6 +1276,107 @@ final class RecordedVsPlannedAmountTests: XCTestCase {
         XCTAssertNil(draft.confirmedAmountMg)
     }
 
+    private func makeClosedPriorNightRepo() throws -> (SessionRepository, String, String, Date, Date) {
+        let iso = ISO8601DateFormatter()
+        let first = try XCTUnwrap(iso.date(from: "2026-09-10T22:00:00Z"))
+        let priorDate = "2026-09-10"
+        let store = EventStorage.inMemory()
+        let sessionId = UUID().uuidString
+        store.startSession(sessionId: sessionId, sessionDate: priorDate, start: first.addingTimeInterval(-30 * 60))
+        store.closeSession(sessionId: sessionId, sessionDate: priorDate, end: first.addingTimeInterval(8.5 * 3600), terminalState: "rollover")
+        let repo = SessionRepository(storage: store, notificationScheduler: FakeNotificationScheduler(),
+                                     clock: { first.addingTimeInterval(22 * 3600) }, timeZoneProvider: { .gmt })
+        return (repo, sessionId, priorDate, first, first.addingTimeInterval(165 * 60))
+    }
+
+    func testActiveMalformedAmountBlocksBeforeEitherWriteAcrossPositionsEmptyTimeAndUnknownTime() async throws {
+        try await withRestoredMorningPrefs {
+            let cases: [(String, @MainActor (MorningCheckInViewModel, Date) -> Void, @MainActor (MorningCheckInViewModel, Date, Date) -> Void, [String], Int?, Int?)] = [
+                ("dose2-empty-time-clear", { vm, first in
+                    vm.dose1Reconciliation = .taken; vm.reconcileDose1Time = first
+                    vm.dose2Reconciliation = .taken; vm.dose2AmountEntry.setEnabled(true); vm.dose2AmountEntry.text = "450,0"
+                }, { vm, _, _ in vm.dose2AmountEntry.text = "" }, ["dose1"], nil, nil),
+                ("dose2-empty-time-fix", { vm, first in
+                    vm.dose1Reconciliation = .taken; vm.reconcileDose1Time = first
+                    vm.dose2Reconciliation = .taken; vm.dose2AmountEntry.setEnabled(true); vm.dose2AmountEntry.text = "450,0"
+                }, { vm, _, second in vm.dose2AmountEntry.text = "450"; vm.reconcileDose2Time = second }, ["dose1", "dose2"], nil, 450),
+                ("dose1-empty-time-clear", { vm, _ in
+                    vm.dose1Reconciliation = .taken; vm.dose1AmountEntry.setEnabled(true); vm.dose1AmountEntry.text = "450,0"
+                }, { vm, _, _ in vm.dose1AmountEntry.text = "" }, [], nil, nil),
+                ("dose1-empty-time-fix", { vm, _ in
+                    vm.dose1Reconciliation = .taken; vm.dose1AmountEntry.setEnabled(true); vm.dose1AmountEntry.text = "450,0"
+                }, { vm, first, _ in vm.dose1AmountEntry.text = "3750"; vm.reconcileDose1Time = first }, ["dose1"], 3750, nil),
+                ("dose1-unknown-time", { vm, _ in
+                    vm.dose1Reconciliation = .takenUnknownTime; vm.dose1AmountEntry.setEnabled(true); vm.dose1AmountEntry.text = "3,750"
+                    vm.dose2Reconciliation = .takenUnknownTime; vm.dose2AmountEntry.setEnabled(true); vm.dose2AmountEntry.text = "3250"
+                }, { vm, _, _ in vm.dose1AmountEntry.text = "3750" }, ["dose1", "dose2"], 3750, 3250),
+                ("dose2-unknown-time", { vm, first in
+                    vm.dose1Reconciliation = .taken; vm.reconcileDose1Time = first
+                    vm.dose2Reconciliation = .takenUnknownTime; vm.dose2AmountEntry.setEnabled(true); vm.dose2AmountEntry.text = "450,0"
+                }, { vm, _, _ in vm.dose2AmountEntry.text = "3250" }, ["dose1", "dose2"], nil, 3250),
+                ("dose2-unknown-time-no-dose1", { vm, _ in
+                    vm.dose2Reconciliation = .takenUnknownTime; vm.dose2AmountEntry.setEnabled(true); vm.dose2AmountEntry.text = "450,0"
+                }, { vm, _, _ in vm.dose2AmountEntry.text = "" }, [], nil, nil)
+            ]
+
+            for (label, configure, repair, expectedEvents, d1Mg, d2Mg) in cases {
+                let (repo, sid, date, first, second) = try makeClosedPriorNightRepo()
+                XCTAssertEqual(repo.mostRecentIncompleteSession(), date, label)
+                let vm = MorningCheckInViewModel(sessionId: sid, sessionDate: date, loadRememberedSettings: false, repository: repo)
+                configure(vm, first)
+                let draft1 = (vm.dose1Reconciliation, vm.reconcileDose1Time, vm.dose1AmountEntry)
+                let draft2 = (vm.dose2Reconciliation, vm.reconcileDose2Time, vm.dose2AmountEntry)
+
+                let vmInvalidSubmitResult = await vm.submit(using: repo)
+                XCTAssertFalse(vmInvalidSubmitResult, label)
+                XCTAssertEqual(vm.submissionErrorMessage, DoseAmountEntry.correction, label)
+                XCTAssertFalse(vm.hasCommittedDoseReconciliation, label)
+                XCTAssertTrue(repo.fetchDoseEvents(forSessionDate: date).isEmpty, label)
+                XCTAssertNil(repo.fetchMorningCheckIn(for: date), label)
+                XCTAssertTrue(vm.dose1Reconciliation == draft1.0 && vm.reconcileDose1Time == draft1.1 && vm.dose1AmountEntry == draft1.2, label)
+                XCTAssertTrue(vm.dose2Reconciliation == draft2.0 && vm.reconcileDose2Time == draft2.1 && vm.dose2AmountEntry == draft2.2, label)
+
+                repair(vm, first, second)
+                let vmSubmitResult = await vm.submit(using: repo)
+                XCTAssertTrue(vmSubmitResult, label)
+                let events = repo.fetchDoseEvents(forSessionDate: date)
+                XCTAssertEqual(events.map(\.eventType), expectedEvents, label)
+                XCTAssertEqual(MorningCheckInViewModel.parseDoseAmount(from: events, eventType: "dose1"), d1Mg, label)
+                XCTAssertEqual(MorningCheckInViewModel.parseDoseAmount(from: events, eventType: "dose2"), d2Mg, label)
+                XCTAssertNotNil(repo.fetchMorningCheckIn(for: date), label)
+            }
+
+            // Hidden invalid drafts (leaveAsIs or Dose 1 skipped) and valid empty/whitespace enabled fields stay allowed.
+            let allowedCases: [(String, @MainActor (MorningCheckInViewModel, Date) -> Void, [String])] = [
+                ("hidden-leave-as-is", { vm, _ in
+                    vm.dose1Reconciliation = .taken; vm.dose1AmountEntry.setEnabled(true); vm.dose1AmountEntry.text = "450,0"
+                    vm.dose2Reconciliation = .taken; vm.dose2AmountEntry.setEnabled(true); vm.dose2AmountEntry.text = "450,0"
+                    vm.dose1Reconciliation = .leaveAsIs; vm.dose2Reconciliation = .leaveAsIs
+                    XCTAssertFalse(vm.isDose1AmountEditorActive || vm.isDose2AmountEditorActive)
+                }, []),
+                ("hidden-by-dose1-skip", { vm, _ in
+                    vm.dose2Reconciliation = .taken; vm.dose2AmountEntry.setEnabled(true); vm.dose2AmountEntry.text = "450,0"
+                    vm.dose1Reconciliation = .skipped
+                    XCTAssertFalse(vm.isDose2AmountEditorActive)
+                }, ["dose1_skipped"]),
+                ("valid-blank-enabled", { vm, first in
+                    vm.dose1Reconciliation = .taken; vm.reconcileDose1Time = first; vm.dose1AmountEntry.setEnabled(true); vm.dose1AmountEntry.text = ""
+                    vm.dose2Reconciliation = .taken; vm.dose2AmountEntry.setEnabled(true); vm.dose2AmountEntry.text = "   "
+                }, ["dose1"])
+            ]
+            for (label, configure, expectedEvents) in allowedCases {
+                let (repo, sid, date, first, _) = try makeClosedPriorNightRepo()
+                let vm = MorningCheckInViewModel(sessionId: sid, sessionDate: date, loadRememberedSettings: false, repository: repo)
+                configure(vm, first)
+                let vmSubmitResult = await vm.submit(using: repo)
+                XCTAssertTrue(vmSubmitResult, label)
+                let events = repo.fetchDoseEvents(forSessionDate: date)
+                XCTAssertEqual(events.map(\.eventType), expectedEvents, label)
+                XCTAssertNil(MorningCheckInViewModel.parseDoseAmount(from: events, eventType: "dose1"), label)
+            }
+        }
+    }
+
     func testTimeOnlyDoseWithSavedPlanNeverImpliesPlannedAmountThroughRestartCorrectionReportAndExport() async throws {
         let settings = UserSettingsManager.shared
         let previousSchedule = (settings.prepTimeMinutes, settings.wakeTimeMinutes)
@@ -1599,4 +1701,224 @@ final class MorningOutcomeReasonTests: XCTestCase {
         vm.dose2Reconciliation = .skipped
         XCTAssertEqual(vm.dose2ReasonNotes, "Skip only")
     }
+
+    private enum SeedDose2Outcome { case early, late, skipped, unrecorded }
+
+    private func seedNight(outcome: SeedDose2Outcome, checkInId: String, timingContextJson: String)
+        throws -> (store: EventStorage, repo: SessionRepository, sid: String, date: String, record: DoseTap.StoredMorningCheckIn, events: [String]) {
+        let first = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-10T22:00:00Z"))
+        let morning = first.addingTimeInterval(9 * 3600)
+        var now = first
+        let store = EventStorage.inMemory()
+        let repo = SessionRepository(storage: store, notificationScheduler: FakeNotificationScheduler(), clock: { now }, timeZoneProvider: { .gmt })
+        XCTAssertTrue(repo.setDose1Time(first).isCommitted)
+        switch outcome {
+        case .early: now = first.addingTimeInterval(140 * 60); XCTAssertTrue(repo.setDose2Time(now, isEarly: true).isCommitted)
+        case .late: now = first.addingTimeInterval(250 * 60); XCTAssertTrue(repo.setDose2Time(now).isCommitted)
+        case .skipped: now = first.addingTimeInterval(250 * 60); XCTAssertTrue(repo.skipDose2().isCommitted)
+        case .unrecorded: break
+        }
+        now = morning
+        let sid = try XCTUnwrap(repo.activeSessionId), date = try XCTUnwrap(repo.activeSessionDate)
+        let events = try repo.historySnapshot(sessionDate: date).events.map(\.id)
+        let stored = SQLiteStoredMorningCheckIn(
+            id: checkInId, sessionId: sid, timestamp: morning, sessionDate: date, sleepQuality: 3.0,
+            feelRested: DoseTap.RestedLevel.moderate.rawValue, grogginess: DoseTap.GrogginessLevel.mild.rawValue,
+            sleepInertiaDuration: DoseTap.SleepInertiaDuration.fiveToFifteen.rawValue, dreamRecall: DoseTap.DreamRecallType.none.rawValue,
+            hasPhysicalSymptoms: false, physicalSymptomsJson: nil, hasRespiratorySymptoms: false, respiratorySymptomsJson: nil,
+            mentalClarity: 5, mood: DoseTap.MoodLevel.neutral.rawValue, anxietyLevel: DoseTap.AnxietyLevel.none.rawValue, readinessForDay: 3,
+            hadSleepParalysis: false, hadHallucinations: false, hadAutomaticBehavior: false,
+            fellOutOfBed: false, hadConfusionOnWaking: false, timingContextJson: timingContextJson
+        )
+        XCTAssertTrue(repo.saveMorningCheckIn(stored, sessionDateOverride: date))
+        return (store, repo, sid, date, try XCTUnwrap(repo.fetchMorningCheckIn(for: date)), events)
+    }
+
+    private func studioDose2Outcome(using repo: SessionRepository, date: String) throws -> [String: Any]? {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("studio-c4-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try StudioBundleExporter().writeStudioExportBundleForTesting(using: repo, to: dir, sessionDates: [date])
+        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("insights_bundle.json"))) as? [String: Any])
+        let context = try XCTUnwrap(((json["dateGroups"] as? [[String: Any]])?.first)?["context"] as? [String: Any])
+        return context["dose2Outcome"] as? [String: Any]
+    }
+
+    private func submissionResponses(store: EventStorage, date: String, id: String) throws -> [String: Any] {
+        let submissions = store.fetchCheckInSubmissions(sessionDate: date, checkInType: .morning)
+        XCTAssertEqual(submissions.count, 1)
+        XCTAssertEqual(submissions[0].sourceRecordId, id)
+        return try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(submissions[0].responsesJson.utf8)) as? [String: Any])
+    }
+
+    func testLegacyUntaggedEarlyAndLateTimingNotesSurviveUnrelatedEditsAndRespectClearAndProvenance() async throws {
+        try await withRestoredMorningPrefs {
+            let note = "Travel delayed my log"
+            let legacyJSON = #"{"dose2SkippedReason":"unsure","dose2ReasonNotes":"Travel delayed my log"}"#
+
+            for outcome in [SeedDose2Outcome.early, .late] {
+                let id = "legacy-\(outcome)"
+                let seed = try seedNight(outcome: outcome, checkInId: id, timingContextJson: legacyJSON)
+                let studioBefore = try XCTUnwrap(try studioDose2Outcome(using: seed.repo, date: seed.date))
+                XCTAssertEqual(studioBefore["morningTakenReasonNotes"] as? String, note)
+                XCTAssertEqual(studioBefore["takenReasonNotes"] as? String, note)
+                XCTAssertNil(studioBefore["morningSkipReason"]); XCTAssertNil(studioBefore["skipReasonNotes"])
+
+                let vm = MorningCheckInViewModel(sessionId: seed.sid, sessionDate: seed.date, existing: seed.record, repository: seed.repo)
+                XCTAssertTrue(!vm.isHistory && vm.showsDose2TakenReason && !vm.showsDose2SkippedReason)
+                XCTAssertNil(vm.dose2TakenReason); XCTAssertNil(vm.dose2SkippedReason)
+                XCTAssertEqual(vm.dose2ReasonNotes, note)
+                vm.sleepQuality = 4.5
+                let vmSubmitResult = await vm.submit(using: seed.repo)
+                XCTAssertTrue(vmSubmitResult)
+
+                let after = try XCTUnwrap(seed.repo.fetchMorningCheckIn(for: seed.date))
+                XCTAssertEqual(after.id, id); XCTAssertEqual(after.sleepQuality, 4.5)
+                XCTAssertEqual(after.resolvedTimingContext?.dose2ReasonNotes, note)
+                XCTAssertEqual(after.resolvedTimingContext?.dose2ReasonOutcome, "taken")
+                XCTAssertNil(after.resolvedTimingContext?.dose2TakenReason); XCTAssertNil(after.resolvedTimingContext?.dose2SkippedReason)
+                let rawAfter = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(try XCTUnwrap(after.timingContextJson).utf8)) as? [String: Any])
+                XCTAssertNil(rawAfter["explicitlyAnsweredFields"])
+                XCTAssertEqual(try seed.repo.historySnapshot(sessionDate: seed.date).events.map(\.id), seed.events)
+                let resp = try submissionResponses(store: seed.store, date: seed.date, id: id)
+                XCTAssertEqual(resp["dose2.reason_notes"] as? String, note)
+                XCTAssertNil(resp["dose2.taken_reason"]); XCTAssertNil(resp["dose2.skip_reason"])
+                let studioAfter = try XCTUnwrap(try studioDose2Outcome(using: seed.repo, date: seed.date))
+                XCTAssertEqual(studioAfter["morningTakenReasonNotes"] as? String, note)
+                XCTAssertEqual(studioAfter["takenReasonNotes"] as? String, note)
+                XCTAssertNil(studioAfter["morningSkipReason"]); XCTAssertNil(studioAfter["skipReasonNotes"])
+
+                // Explicit user clear removes the note from stored check-in, submission, and Studio.
+                let clearVM = MorningCheckInViewModel(sessionId: seed.sid, sessionDate: seed.date, existing: after, repository: seed.repo)
+                clearVM.dose2ReasonNotes = "   "
+                let clearVMSubmitResult = await clearVM.submit(using: seed.repo)
+                XCTAssertTrue(clearVMSubmitResult)
+                let cleared = try XCTUnwrap(seed.repo.fetchMorningCheckIn(for: seed.date))
+                XCTAssertEqual(cleared.id, id); XCTAssertNil(cleared.resolvedTimingContext?.dose2ReasonNotes)
+                XCTAssertNil(try submissionResponses(store: seed.store, date: seed.date, id: id)["dose2.reason_notes"])
+                let studioCleared = try XCTUnwrap(try studioDose2Outcome(using: seed.repo, date: seed.date))
+                XCTAssertNil(studioCleared["morningTakenReasonNotes"]); XCTAssertNil(studioCleared["takenReasonNotes"])
+            }
+
+            // Current explicit-field provenance survives alongside post-init repo bind; later dose-editor skip must not steal the taken note.
+            let provSeed = try seedNight(
+                outcome: .late, checkInId: "prov-id",
+                timingContextJson: #"{"dose2SkippedReason":"unsure","dose2ReasonNotes":"Travel delayed my log","explicitlyAnsweredFields":["sleep.quality"]}"#
+            )
+            let provVM = MorningCheckInViewModel(sessionId: provSeed.sid, sessionDate: provSeed.date, existing: provSeed.record)
+            provVM.configureDoseReconciliationState(using: provSeed.repo)
+            XCTAssertEqual(provVM.dose2ReasonNotes, note)
+            provVM.mood = .good
+            let provVMSubmitResult = await provVM.submit(using: provSeed.repo)
+            XCTAssertTrue(provVMSubmitResult)
+            let provAfter = try XCTUnwrap(provSeed.repo.fetchMorningCheckIn(for: provSeed.date))
+            let rawProv = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(try XCTUnwrap(provAfter.timingContextJson).utf8)) as? [String: Any])
+            XCTAssertEqual(rawProv["explicitlyAnsweredFields"] as? [String], ["overall.mood", "sleep.quality"])
+            XCTAssertEqual(provAfter.resolvedTimingContext?.dose2ReasonNotes, note)
+
+            let edSeed = try seedNight(outcome: .late, checkInId: "editor-switch-id", timingContextJson: legacyJSON)
+            let edVM = MorningCheckInViewModel(sessionId: edSeed.sid, sessionDate: edSeed.date, existing: edSeed.record, repository: edSeed.repo)
+            let review = try edSeed.repo.historySnapshot(sessionDate: edSeed.date)
+            let firstTime = try XCTUnwrap(review.events.first { $0.eventType == "dose1" }?.timestamp)
+            let plan = NightDoseEditPlan(dose1: .taken(at: firstTime, approximate: false, amountMg: nil), dose2: .skipped, reason: "Changed to skip")
+            XCTAssertTrue(edSeed.repo.saveNightDoseEditPlan(plan, review: review, surface: "morning_check_in", source: "morning_reconciliation").isCommitted)
+            edVM.reloadAfterDoseEditorSave(feedback: "Updated", using: edSeed.repo)
+            XCTAssertTrue(edVM.showsDose2SkippedReason); XCTAssertEqual(edVM.dose2ReasonNotes, "")
+        }
+    }
+
+    func testOutcomeSeparationExplicitTagsAmbiguousNotesHistoryRouteAndFailedReadRetry() async throws {
+        try await withRestoredMorningPrefs {
+            let matrix: [(String, SeedDose2Outcome, String, String, String?, String?, String?, String?)] = [
+                ("true-legacy-skip", .skipped, #"{"dose2SkippedReason":"unsure","dose2ReasonNotes":"Slept through alarm"}"#,
+                 "Slept through alarm", "Slept through alarm", "skipped", nil, "Slept through alarm"),
+                ("tagged-skip-now-taken", .late, #"{"dose2SkippedReason":"alarm_issue","dose2ReasonNotes":"Skipped explanation","dose2ReasonOutcome":"skipped"}"#,
+                 "", nil, nil, nil, nil),
+                ("tagged-taken-now-skip", .skipped, #"{"dose2TakenReason":"ate_too_late","dose2ReasonNotes":"Taken explanation","dose2ReasonOutcome":"taken"}"#,
+                 "", nil, nil, nil, nil),
+                ("legacy-specific-skip-now-taken", .late, #"{"dose2SkippedReason":"alarm_issue","dose2ReasonNotes":"Alarm never rang"}"#,
+                 "", nil, nil, nil, nil),
+                ("legacy-taken-default-unsure-now-skip", .skipped, #"{"dose2TakenReason":"ate_too_late","dose2SkippedReason":"unsure","dose2ReasonNotes":"Late dinner"}"#,
+                 "", nil, nil, nil, nil),
+                ("ambiguous-conflicting", .late, #"{"dose2TakenReason":"ate_too_late","dose2SkippedReason":"alarm_issue","dose2ReasonNotes":"Conflicting note"}"#,
+                 "", "Conflicting note", "ambiguous", nil, nil),
+                ("ambiguous-unrecorded-dose2", .unrecorded, #"{"dose2SkippedReason":"unsure","dose2ReasonNotes":"Unverified night note"}"#,
+                 "", "Unverified night note", "ambiguous", nil, nil)
+            ]
+
+            for (id, outcome, json, draftText, savedNotes, savedOutcome, studioTaken, studioSkip) in matrix {
+                let seed = try seedNight(outcome: outcome, checkInId: id, timingContextJson: json)
+                let vm = MorningCheckInViewModel(sessionId: seed.sid, sessionDate: seed.date, existing: seed.record, repository: seed.repo)
+                XCTAssertEqual(vm.dose2ReasonNotes, draftText, id)
+                if id == "legacy-taken-default-unsure-now-skip" { XCTAssertNil(vm.dose2SkippedReason, id) }
+                if id == "ambiguous-unrecorded-dose2" { vm.dose2Reconciliation = .skipped }
+                vm.sleepQuality = 4.25
+                let didSaveReview = await vm.submit(using: seed.repo)
+                XCTAssertTrue(didSaveReview, id)
+                let after = try XCTUnwrap(seed.repo.fetchMorningCheckIn(for: seed.date), id)
+                XCTAssertEqual(after.id, id)
+                XCTAssertEqual(after.resolvedTimingContext?.dose2ReasonNotes, savedNotes, id)
+                XCTAssertEqual(after.resolvedTimingContext?.dose2ReasonOutcome, savedOutcome, id)
+                let studio = try studioDose2Outcome(using: seed.repo, date: seed.date)
+                XCTAssertEqual(studio?["morningTakenReasonNotes"] as? String, studioTaken, id)
+                XCTAssertEqual(studio?["morningSkipReasonNotes"] as? String, studioSkip, id)
+            }
+
+            // History route preserves legacy timing context verbatim without mutating doses.
+            let hSeed = try seedNight(outcome: .late, checkInId: "history-legacy-id", timingContextJson: #"{"dose2SkippedReason":"unsure","dose2ReasonNotes":"Travel delayed my log"}"#)
+            var reviewed: SQLiteStoredMorningCheckIn?
+            let hVM = MorningCheckInViewModel(sessionId: hSeed.sid, sessionDate: hSeed.date, existing: hSeed.record, repository: hSeed.repo)
+            hVM.historyReview = { reviewed = $0 }; hVM.sleepQuality = 4.5
+            let hVMSubmitResult = await hVM.submit(using: hSeed.repo)
+            XCTAssertTrue(hVMSubmitResult)
+            let draftTiming = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(try XCTUnwrap(reviewed?.timingContextJson).utf8)) as? [String: Any])
+            XCTAssertEqual(draftTiming["dose2SkippedReason"] as? String, "unsure")
+            XCTAssertEqual(draftTiming["dose2ReasonNotes"] as? String, "Travel delayed my log")
+            XCTAssertNil(draftTiming["dose2ReasonOutcome"])
+            XCTAssertEqual(try hSeed.repo.historySnapshot(sessionDate: hSeed.date).events.map(\.id), hSeed.events)
+
+            // Failed first read preserves original note and independent edits, then resolves after retry.
+            let rSeed = try seedNight(outcome: .late, checkInId: "legacy-retry-id", timingContextJson: #"{"dose2SkippedReason":"unsure","dose2ReasonNotes":"Travel delayed my log"}"#)
+            let db = try XCTUnwrap(rSeed.store.db)
+            XCTAssertEqual(sqlite3_set_authorizer(db, { _, action, table, column, _, _ in
+                action == SQLITE_READ && table.map { String(cString: $0) } == "dose_events" && column.map { String(cString: $0) } == "metadata" ? SQLITE_DENY : SQLITE_OK
+            }, nil), SQLITE_OK)
+            defer { sqlite3_set_authorizer(db, nil, nil) }
+
+            let rVM = MorningCheckInViewModel(sessionId: rSeed.sid, sessionDate: rSeed.date, existing: rSeed.record, repository: rSeed.repo)
+            XCTAssertTrue(rVM.doseReviewUnavailable)
+            rVM.sleepQuality = 4.5; rVM.notes = "Kept across retry"
+            XCTAssertEqual(try timing(rVM)["dose2ReasonNotes"] as? String, "Travel delayed my log")
+            let rVMInvalidSubmitResult = await rVM.submit(using: rSeed.repo)
+            XCTAssertFalse(rVMInvalidSubmitResult)
+
+            XCTAssertEqual(sqlite3_set_authorizer(db, nil, nil), SQLITE_OK)
+            rVM.retryDoseReview(using: rSeed.repo)
+            XCTAssertFalse(rVM.doseReviewUnavailable); XCTAssertTrue(rVM.showsDose2TakenReason)
+            XCTAssertEqual(rVM.dose2ReasonNotes, "Travel delayed my log")
+            XCTAssertEqual(rVM.sleepQuality, 4.5); XCTAssertEqual(rVM.notes, "Kept across retry")
+            let rVMSubmitResult = await rVM.submit(using: rSeed.repo)
+            XCTAssertTrue(rVMSubmitResult)
+            let retried = try XCTUnwrap(rSeed.repo.fetchMorningCheckIn(for: rSeed.date))
+            XCTAssertEqual(retried.id, "legacy-retry-id")
+            XCTAssertEqual(retried.resolvedTimingContext?.dose2ReasonNotes, "Travel delayed my log")
+            XCTAssertEqual(retried.resolvedTimingContext?.dose2ReasonOutcome, "taken")
+            XCTAssertNil(retried.resolvedTimingContext?.dose2SkippedReason)
+            XCTAssertEqual(try submissionResponses(store: rSeed.store, date: rSeed.date, id: "legacy-retry-id")["dose2.reason_notes"] as? String, "Travel delayed my log")
+            XCTAssertEqual(try studioDose2Outcome(using: rSeed.repo, date: rSeed.date)?["morningTakenReasonNotes"] as? String, "Travel delayed my log")
+            XCTAssertEqual(try rSeed.repo.historySnapshot(sessionDate: rSeed.date).events.map(\.id), rSeed.events)
+        }
+    }
+}
+
+@MainActor
+private func withRestoredMorningPrefs(_ body: @MainActor () async throws -> Void) async throws {
+    let keys = ["morningCheckIn.rememberSettings", "morningCheckIn.savedSettings"]
+    let prior = keys.map { UserDefaults.standard.object(forKey: $0) }
+    defer {
+        for (key, value) in zip(keys, prior) {
+            if let value { UserDefaults.standard.set(value, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+    }
+    try await body()
 }
