@@ -286,6 +286,35 @@ final class SystemDoseAlarmTests: XCTestCase {
         XCTAssertNil(native.target)
     }
 
+    func testLedgerReadFailureDoesNotCancelOrRescheduleAnAcknowledgedAlarm() async throws {
+        let first = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-01T22:00:00Z"))
+        let now = first.addingTimeInterval(600), target = first.addingTimeInterval(165 * 60)
+        let native = Native(), notifications = Notifications(), db = EventStorage.inMemory()
+        let alarm = service(native, notifications, now: now)
+        let repo = SessionRepository(storage: db, notificationScheduler: FakeNotificationScheduler(),
+            clock: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+        XCTAssertTrue(repo.setDose1Time(first).isCommitted)
+        _ = await alarm.scheduleDose2Alarm(at: target, dose1Time: first)
+        XCTAssertEqual(native.target, target)
+        let before = notifications.removed
+        native.onSchedule = { XCTFail("Do not replace the last verified alarm") }
+        XCTAssertEqual(sqlite3_exec(db.db, "ALTER TABLE dose_events RENAME TO unavailable", nil, nil, nil), SQLITE_OK)
+        for reload in [false, true] {
+            if reload { repo.reload() }
+            let report = await alarm.reconcileSession(repo, reason: .manualRetry, forceReschedule: true)
+            XCTAssertNotNil(report.wakeResult.failure)
+            XCTAssertEqual(native.target, target)
+            XCTAssertEqual(alarm.targetWakeTime, target)
+            XCTAssertEqual(notifications.removed, before)
+            XCTAssertNil(db.loadCurrentSessionState().sessionEnd)
+            let watch = WatchSnapshotBuilder(sessionRepository: repo, alarmService: alarm, nowProvider: { now })
+                .build(publisherId: UUID(), revision: 1)
+            XCTAssertTrue(watch.isSessionBlockedByPriorReview)
+            XCTAssertNil(watch.scheduledAlarmTime)
+            XCTAssertNil(watch.dose1Time)
+        }
+    }
+
     func testRetryStopsWhenDose1PrecisionChangesAtTheSameStoredTimestamp() async throws {
         let first = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-01T22:00:00Z"))
         let now = first.addingTimeInterval(135 * 60)

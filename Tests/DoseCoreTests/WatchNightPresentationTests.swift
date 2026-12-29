@@ -71,6 +71,18 @@ final class WatchNightPresentationTests: XCTestCase {
         )
     }
 
+    func testPhoneReviewBlockSuppressesReadyPromptAndCountdown() {
+        let now = Date(timeIntervalSince1970: 1_798_073_100)
+        let snapshot = makeSnapshot(generatedAt: now, dose1Recorded: false, dose1Time: nil,
+                                    isSessionBlockedByPriorReview: true, blockedReason: .sessionBoundary)
+        let presentation = WatchNightPresentation.make(snapshot: snapshot, now: now, link: liveLink(syncedAt: now),
+            watchTimeZone: utc, queue: WatchPendingQueue(), localLastBathroom: nil)
+        XCTAssertFalse(presentation.canSendMedication)
+        XCTAssertNil(presentation.countdownTarget)
+        XCTAssertFalse(presentation.phaseTitle.contains("Ready"))
+        guard case .blockedByPriorReview = presentation.doseControl else { return XCTFail("Review on phone") }
+    }
+
     func testExact150MinuteBoundary() {
         // 2026-12-23 22:00:00 UTC (session key 2026-12-23)
         let dose1 = Date(timeIntervalSince1970: 1_798_063_200)

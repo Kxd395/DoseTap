@@ -234,6 +234,23 @@ final class WatchCommandRouterTests: XCTestCase {
 
     // MARK: - Snooze & Skip
 
+    func testSkipRechecksConfirmationAndExpiryAtDispatch() async throws {
+        let first = dateProvider.now()
+        XCTAssertTrue(repository.setDose1Time(first).isCommitted)
+        let session = try XCTUnwrap(repository.activeSessionId)
+        dateProvider.advance(by: 165 * 60)
+        for confirmed in [false, true] {
+            let command = WatchCommand(kind: .skipDose2,
+                issuedAt: confirmed ? first : dateProvider.now(),
+                expectation: .init(sessionId: session, dose1Time: first),
+                payload: .skipDose2(userConfirmed: confirmed))
+            guard case .blocked = await coordinator.skipDose2FromWatch(command) else {
+                return XCTFail("An expired or unconfirmed skip must not commit")
+            }
+            XCTAssertFalse(repository.dose2Skipped)
+        }
+    }
+
     func testSnoozeNearCloseAndCountMismatchAndSkipRules() async throws {
         let dose1 = dateProvider.now()
         XCTAssertTrue(repository.setDose1Time(dose1).isCommitted)
