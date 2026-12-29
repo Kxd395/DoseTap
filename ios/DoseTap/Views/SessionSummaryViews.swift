@@ -15,10 +15,10 @@ struct CompactSessionSummary: View {
         HStack(spacing: 16) {
             CompactSummaryItem(
                 icon: "1.circle.fill",
-                value: core.dose1Time?.formatted(date: .omitted, time: .shortened) ?? "–",
+                value: Self.dose1DisplayValue(dose1Time: core.measurableDose1Time, isUnknown: core.isDose1TimeUnknown),
                 detail: dose1AmountText,
                 label: "Dose 1",
-                color: core.dose1Time != nil ? .green : .gray
+                color: (core.dose1Time != nil || core.isDose1TimeUnknown) ? .green : .gray
             )
             
             Divider()
@@ -101,27 +101,37 @@ struct CompactSessionSummary: View {
         }
     }
     
-    private var dose2Value: String {
-        if let time = core.dose2Time {
+    static func dose1DisplayValue(dose1Time: Date?, isUnknown: Bool) -> String {
+        if isUnknown { return "Time unknown" }
+        return dose1Time?.formatted(date: .omitted, time: .shortened) ?? "–"
+    }
+
+    static func dose2DisplayValue(dose2Time: Date?, isUnknown: Bool, isSkipped: Bool) -> String {
+        if isUnknown { return "Time unknown" }
+        if let time = dose2Time {
             return time.formatted(date: .omitted, time: .shortened)
         }
-        if core.isSkipped { return "Skip" }
+        if isSkipped { return "Skip" }
         return "–"
+    }
+
+    private var dose2Value: String {
+        Self.dose2DisplayValue(dose2Time: core.measurableDose2Time, isUnknown: core.isDose2TimeUnknown, isSkipped: core.isSkipped)
     }
     
     private var dose2Color: Color {
-        if core.dose2Time != nil { return .green }
+        if core.dose2Time != nil || core.isDose2TimeUnknown { return .green }
         if core.isSkipped { return .orange }
         return .gray
     }
 
     private var dose1AmountText: String? {
-        guard core.dose1Time != nil else { return nil }
+        guard core.dose1Time != nil || core.isDose1TimeUnknown else { return nil }
         return plannedAmountText(for: "dose1")
     }
 
     private var dose2AmountText: String? {
-        guard core.dose2Time != nil else { return nil }
+        guard core.dose2Time != nil || core.isDose2TimeUnknown else { return nil }
         return plannedAmountText(for: "dose2")
     }
 
@@ -198,56 +208,92 @@ struct LiveDoseIntervalsCard: View {
 struct DoseIntervalsCard: View {
     let doseEvents: [DoseCore.StoredDoseEvent]
 
+    struct DoseIntervalRow: Identifiable, Equatable {
+        let id: String
+        let fromLabel: String
+        let toLabel: String
+        let minutes: Int?
+        let displayValue: String
+    }
+
     private struct DoseEventDisplayItem: Identifiable {
         let id: String
         let index: Int
         let timestamp: Date
+        let hasUnknownTime: Bool
         let isExtra: Bool
         let isLate: Bool
         let isEarly: Bool
     }
 
-    private struct DoseIntervalDisplay: Identifiable {
-        let id = UUID()
-        let from: DoseEventDisplayItem
-        let to: DoseEventDisplayItem
-        let minutes: Int
-    }
-
-    private var doseDisplays: [DoseEventDisplayItem] {
+    static func intervalRows(for doseEvents: [DoseCore.StoredDoseEvent]) -> [DoseIntervalRow] {
         let filtered = doseEvents.filter { event in
-            switch event.eventType {
-            case "dose1", "dose2", "extra_dose":
+            switch CanonicalDoseEventType(canonicalizing: event.eventType) {
+            case .dose1, .dose2, .extraDose:
                 return true
             default:
                 return false
             }
         }
-        let sorted = filtered.sorted { $0.timestamp < $1.timestamp }
-        return sorted.enumerated().map { index, event in
+        func slotRank(_ event: DoseCore.StoredDoseEvent) -> Int {
+            switch CanonicalDoseEventType(canonicalizing: event.eventType) {
+            case .dose1: return 1
+            case .dose2: return 2
+            case .extraDose: return 3
+            default: return 4
+            }
+        }
+        let sorted = filtered.sorted { lhs, rhs in
+            let lRank = slotRank(lhs)
+            let rRank = slotRank(rhs)
+            if lRank != rRank { return lRank < rRank }
+            return lhs.timestamp < rhs.timestamp
+        }
+        let displays: [DoseEventDisplayItem] = sorted.enumerated().map { index, event in
             let flags = parseDoseMetadata(event.metadata)
-            let isExtra = event.eventType == "extra_dose" || (index + 1) >= 3
+            let isExtra = CanonicalDoseEventType(canonicalizing: event.eventType) == .extraDose || (index + 1) >= 3
             return DoseEventDisplayItem(
                 id: event.id,
                 index: index + 1,
                 timestamp: event.timestamp,
+                hasUnknownTime: event.hasUnknownOccurrenceTime,
                 isExtra: isExtra,
                 isLate: flags.isLate,
                 isEarly: flags.isEarly
             )
         }
+        guard displays.count >= 2 else { return [] }
+        var rows: [DoseIntervalRow] = []
+        for idx in 1..<displays.count {
+            let from = displays[idx - 1]
+            let to = displays[idx]
+            let intervalUnknown = from.hasUnknownTime || to.hasUnknownTime
+            let fromLabel = doseLabel(for: from, allowTimingQualifier: !intervalUnknown)
+            let toLabel = doseLabel(for: to, allowTimingQualifier: !intervalUnknown)
+            if intervalUnknown {
+                rows.append(DoseIntervalRow(
+                    id: "\(from.id)->\(to.id)",
+                    fromLabel: fromLabel,
+                    toLabel: toLabel,
+                    minutes: nil,
+                    displayValue: "Time unknown"
+                ))
+            } else {
+                let minutes = TimeIntervalMath.minutesBetween(start: from.timestamp, end: to.timestamp)
+                rows.append(DoseIntervalRow(
+                    id: "\(from.id)->\(to.id)",
+                    fromLabel: fromLabel,
+                    toLabel: toLabel,
+                    minutes: minutes,
+                    displayValue: TimeIntervalMath.formatMinutes(minutes)
+                ))
+            }
+        }
+        return rows
     }
 
-    private var intervalDisplays: [DoseIntervalDisplay] {
-        guard doseDisplays.count >= 2 else { return [] }
-        var intervals: [DoseIntervalDisplay] = []
-        for idx in 1..<doseDisplays.count {
-            let from = doseDisplays[idx - 1]
-            let to = doseDisplays[idx]
-            let minutes = TimeIntervalMath.minutesBetween(start: from.timestamp, end: to.timestamp)
-            intervals.append(DoseIntervalDisplay(from: from, to: to, minutes: minutes))
-        }
-        return intervals
+    private var intervalDisplays: [DoseIntervalRow] {
+        Self.intervalRows(for: doseEvents)
     }
 
     var body: some View {
@@ -262,10 +308,10 @@ struct DoseIntervalsCard: View {
             } else {
                 ForEach(intervalDisplays) { interval in
                     HStack(spacing: 8) {
-                        Text("\(doseLabel(for: interval.from)) -> \(doseLabel(for: interval.to))")
+                        Text("\(interval.fromLabel) -> \(interval.toLabel)")
                             .font(.subheadline)
                         Spacer()
-                        Text(TimeIntervalMath.formatMinutes(interval.minutes))
+                        Text(interval.displayValue)
                             .font(.subheadline)
                             .foregroundColor(.secondary)
                     }
@@ -280,9 +326,9 @@ struct DoseIntervalsCard: View {
         )
     }
 
-    private func doseLabel(for dose: DoseEventDisplayItem) -> String {
+    private static func doseLabel(for dose: DoseEventDisplayItem, allowTimingQualifier: Bool) -> String {
         var label = "Dose \(dose.index)"
-        if dose.index == 2 {
+        if dose.index == 2, allowTimingQualifier {
             if dose.isLate { label += " (Late)" }
             if dose.isEarly { label += " (Early)" }
         } else if dose.isExtra {
@@ -291,7 +337,7 @@ struct DoseIntervalsCard: View {
         return label
     }
 
-    private func parseDoseMetadata(_ metadata: String?) -> (isLate: Bool, isEarly: Bool) {
+    private static func parseDoseMetadata(_ metadata: String?) -> (isLate: Bool, isEarly: Bool) {
         guard let metadata = metadata,
               let data = metadata.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -352,9 +398,9 @@ struct SessionSummaryCard: View {
                 SummaryItem(
                     icon: "1.circle.fill",
                     label: "Dose 1",
-                    value: core.dose1Time?.formatted(date: .omitted, time: .shortened) ?? "–",
+                    value: CompactSessionSummary.dose1DisplayValue(dose1Time: core.measurableDose1Time, isUnknown: core.isDose1TimeUnknown),
                     detail: dose1AmountText,
-                    color: core.dose1Time != nil ? .green : .gray
+                    color: (core.dose1Time != nil || core.isDose1TimeUnknown) ? .green : .gray
                 )
                 
                 SummaryItem(
@@ -394,7 +440,8 @@ struct SessionSummaryCard: View {
     }
     
     private var doseValue: String {
-        if let time = core.dose2Time {
+        if core.isDose2TimeUnknown { return "Time unknown" }
+        if let time = core.measurableDose2Time {
             return time.formatted(date: .omitted, time: .shortened)
         }
         if core.isSkipped {
@@ -404,18 +451,18 @@ struct SessionSummaryCard: View {
     }
     
     private var dose2Color: Color {
-        if core.dose2Time != nil { return .green }
+        if core.dose2Time != nil || core.isDose2TimeUnknown { return .green }
         if core.isSkipped { return .orange }
         return .gray
     }
 
     private var dose1AmountText: String? {
-        guard core.dose1Time != nil else { return nil }
+        guard core.dose1Time != nil || core.isDose1TimeUnknown else { return nil }
         return plannedAmountText(for: "dose1")
     }
 
     private var dose2AmountText: String? {
-        guard core.dose2Time != nil else { return nil }
+        guard core.dose2Time != nil || core.isDose2TimeUnknown else { return nil }
         return plannedAmountText(for: "dose2")
     }
 

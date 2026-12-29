@@ -99,7 +99,7 @@ struct CompactDoseButton: View {
             }
             
             // Secondary buttons row
-            if core.currentStatus != .noDose1 && core.currentStatus != .completed {
+            if core.currentStatus != .noDose1 && core.currentStatus != .dose1TimeUnknown && core.currentStatus != .completed {
                 HStack(spacing: 12) {
                     Button {
                         Task {
@@ -145,11 +145,19 @@ struct CompactDoseButton: View {
     static func respondsToDose2ReviewRequest(_ status: DoseStatus) -> Bool {
         switch status {
         case .beforeWindow, .active, .nearClose, .closed: return true
-        case .noDose1, .completed, .finalizing: return false
+        case .noDose1, .dose1TimeUnknown, .completed, .finalizing: return false
         }
     }
     
     private func handlePrimaryButtonTap() {
+        // P0-01: Unknown-time Dose 1 never opens prospective Dose 2, bedtime exception, or duplicate Dose 1 flows.
+        if core.currentStatus == .dose1TimeUnknown {
+            handleActionResult(.blocked(
+                reason: "Dose 1 was logged without a confirmed time. Use Edit tonight's doses to review Dose 1 or record Dose 2."
+            ))
+            return
+        }
+
         // Finalizing: primary button acts as morning check-in launcher.
         if core.currentStatus == .finalizing, let binding = showMorningCheckIn {
             binding.wrappedValue = true
@@ -158,14 +166,14 @@ struct CompactDoseButton: View {
         }
 
         if core.currentStatus == .closed
-            || (core.currentStatus == .completed && core.isSkipped && core.dose2Time == nil) {
+            || (core.currentStatus == .completed && core.isSkipped && core.dose2Time == nil && !core.isDose2TimeUnknown) {
             openBedtimeReview()
             Haptics.light.play()
             return
         }
 
         // N5: Tapping "Complete ✓" once Dose 2 is recorded must never open an extra-dose confirmation.
-        if core.currentStatus == .completed && core.dose2Time != nil {
+        if core.currentStatus == .completed && (core.dose2Time != nil || core.isDose2TimeUnknown) {
             showActionFeedback(
                 DoseActionFeedback(
                     kind: .success,
@@ -179,7 +187,7 @@ struct CompactDoseButton: View {
 
         Task {
             let result: DoseActionCoordinator.ActionResult
-            if core.dose1Time == nil {
+            if core.dose1Time == nil && !core.isDose1TimeUnknown {
                 result = await coordinator.takeDose1()
             } else {
                 result = await coordinator.reviewDose2OnTonight()
@@ -238,33 +246,19 @@ struct CompactDoseButton: View {
         }
     }
 
-    private var hasUnconfirmedDose1Only: Bool {
-        core.isDose1TimeUnknown && core.dose2Time == nil && !core.isSkipped
-    }
-
     private var copy: DoseControlCopy.Primary {
-        if hasUnconfirmedDose1Only {
-            return DoseControlCopy.Primary(
-                title: "Dose 1 Time Unconfirmed",
-                subtitle: "Use Edit tonight's doses to review or log Dose 2",
-                accessibilityLabel: "Dose 1 Time Unconfirmed. Use Edit tonight's doses to review or log Dose 2",
-                accessibilityValue: "Timing unconfirmed",
-                accessibilityHint: "Opens guidance to review or edit tonight's doses"
-            )
-        }
-        return DoseControlCopy.primary(
+        DoseControlCopy.primary(
             status: core.currentStatus,
             isSkipped: core.isSkipped,
-            hasDose2: core.dose2Time != nil
+            hasDose2: core.dose2Time != nil || core.isDose2TimeUnknown
         )
     }
 
     private var primaryButtonTextColor: Color {
-        if hasUnconfirmedDose1Only { return .primary }
         switch core.currentStatus {
         case .active, .nearClose, .finalizing:
             return .black
-        case .beforeWindow:
+        case .beforeWindow, .dose1TimeUnknown:
             // White on system gray is below 3:1; use the primary label color.
             return .primary
         default:
@@ -274,9 +268,9 @@ struct CompactDoseButton: View {
 
     private var primaryButtonColor: Color {
         let theme = themeManager.currentTheme
-        if hasUnconfirmedDose1Only { return Color(.systemGray4) }
         switch core.currentStatus {
         case .noDose1: return theme == .night ? theme.buttonBackground : .blue
+        case .dose1TimeUnknown: return Color(.systemGray4)
         case .beforeWindow: return Color(.systemGray4)
         case .active: return theme == .night ? theme.successColor : .green
         case .nearClose: return theme == .night ? theme.warningColor : .orange
@@ -289,9 +283,8 @@ struct CompactDoseButton: View {
     /// Minutes until the Dose 2 window opens, when <= 5 min remain and we're in pre-window.
     /// Returns nil outside the 5-min prepare zone so the banner hides.
     private var prepareNudgeMinutes: Int? {
-        guard !hasUnconfirmedDose1Only,
-              core.currentStatus == .beforeWindow,
-              let dose1Time = core.dose1Time else { return nil }
+        guard core.currentStatus == .beforeWindow,
+              let dose1Time = core.measurableDose1Time else { return nil }
         let windowOpensAt = dose1Time.addingTimeInterval(windowOpenMinutes * 60)
         let remaining = windowOpensAt.timeIntervalSince(coordinator.dateProvider.now())
         guard remaining > 0, remaining <= 5 * 60 else { return nil }
@@ -299,7 +292,7 @@ struct CompactDoseButton: View {
     }
 
     private var snoozeEnabled: Bool {
-        guard !hasUnconfirmedDose1Only else { return false }
+        guard core.currentStatus != .dose1TimeUnknown else { return false }
         if case .snoozeEnabled = core.windowContext.snooze { return true }
         return false
     }
@@ -334,6 +327,12 @@ enum DoseControlCopy {
             return Primary(title: "Take Dose 1", subtitle: nil,
                            accessibilityLabel: "Take Dose 1", accessibilityValue: "",
                            accessibilityHint: "Opens the Dose 1 review before anything is recorded")
+        case .dose1TimeUnknown:
+            return Primary(title: "Dose 1 Time Unconfirmed",
+                           subtitle: "Use Edit tonight's doses to review or log Dose 2",
+                           accessibilityLabel: "Dose 1 Time Unconfirmed. Use Edit tonight's doses to review or log Dose 2",
+                           accessibilityValue: "Timing unconfirmed",
+                           accessibilityHint: "Opens guidance to review or edit tonight's doses")
         case .beforeWindow:
             return Primary(title: "Waiting for Dose 2 window", subtitle: "Tap to review an early Dose 2",
                            accessibilityLabel: "Waiting for Dose 2 window. Tap to review an early Dose 2",

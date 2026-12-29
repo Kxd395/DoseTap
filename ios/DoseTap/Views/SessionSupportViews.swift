@@ -17,7 +17,7 @@ struct FullSessionDetails: View {
                 DetailRow(
                     icon: "1.circle.fill",
                     title: "Dose 1",
-                    value: core.dose1Time?.formatted(date: .abbreviated, time: .shortened) ?? "Not taken",
+                    value: dose1String,
                     color: .blue
                 )
 
@@ -28,7 +28,7 @@ struct FullSessionDetails: View {
                     color: .green
                 )
 
-                if let dose1 = core.dose1Time {
+                if let dose1 = core.measurableDose1Time {
                     DetailRow(
                         icon: "clock.fill",
                         title: "Window Opens",
@@ -43,7 +43,7 @@ struct FullSessionDetails: View {
                         color: .red
                     )
 
-                    if let dose2 = core.dose2Time {
+                    if let dose2 = core.measurableDose2Time {
                         let interval = TimeIntervalMath.minutesBetween(start: dose1, end: dose2)
                         DetailRow(
                             icon: "timer",
@@ -51,7 +51,21 @@ struct FullSessionDetails: View {
                             value: TimeIntervalMath.formatMinutes(interval),
                             color: .purple
                         )
+                    } else if core.isDose2TimeUnknown {
+                        DetailRow(
+                            icon: "timer",
+                            title: "Interval",
+                            value: "Time unknown",
+                            color: .secondary
+                        )
                     }
+                } else if core.isDose1TimeUnknown && (core.dose2Time != nil || core.isDose2TimeUnknown) {
+                    DetailRow(
+                        icon: "timer",
+                        title: "Interval",
+                        value: "Time unknown",
+                        color: .secondary
+                    )
                 }
 
                 DetailRow(
@@ -69,8 +83,14 @@ struct FullSessionDetails: View {
         )
     }
 
+    private var dose1String: String {
+        if core.isDose1TimeUnknown { return "Time unknown" }
+        return core.measurableDose1Time?.formatted(date: .abbreviated, time: .shortened) ?? "Not taken"
+    }
+
     private var dose2String: String {
-        if let time = core.dose2Time {
+        if core.isDose2TimeUnknown { return "Time unknown" }
+        if let time = core.measurableDose2Time {
             return time.formatted(date: .abbreviated, time: .shortened)
         }
         if core.isSkipped { return "Skipped" }
@@ -268,6 +288,7 @@ struct StatusCard: View {
     private var statusIcon: String {
         switch status {
         case .noDose1: return "1.circle"
+        case .dose1TimeUnknown: return "questionmark.circle"
         case .beforeWindow: return "clock"
         case .active: return "checkmark.circle"
         case .nearClose: return "exclamationmark.triangle"
@@ -280,6 +301,7 @@ struct StatusCard: View {
     private var statusTitle: String {
         switch status {
         case .noDose1: return "Ready for Dose 1"
+        case .dose1TimeUnknown: return "Dose 1 Time Unconfirmed"
         case .beforeWindow: return "Waiting for Window"
         case .active: return "Window Open"
         case .nearClose: return "Window Closing Soon"
@@ -292,6 +314,7 @@ struct StatusCard: View {
     private var statusDescription: String {
         switch status {
         case .noDose1: return "Take Dose 1 to start your session"
+        case .dose1TimeUnknown: return "Confirm Dose 1 time or record Dose 2 in Edit tonight's doses"
         case .beforeWindow: return "Dose 2 window opens in \(TimeIntervalMath.formatMinutes(150))"
         case .active: return "Take Dose 2 now"
         case .nearClose: return "Less than \(TimeIntervalMath.formatMinutes(15)) remaining!"
@@ -304,6 +327,7 @@ struct StatusCard: View {
     private var statusColor: Color {
         switch status {
         case .noDose1: return .blue
+        case .dose1TimeUnknown: return .orange
         case .beforeWindow: return .orange
         case .active: return .green
         case .nearClose: return .red
@@ -489,7 +513,11 @@ struct ExtraDoseRecordSheet: View {
                         Text("Record Extra Dose Already Taken")
                             .font(.title2.bold())
                             .multilineTextAlignment(.center)
-                        Text("Dose 2 was already recorded at \(confirmation.dose2Time.formatted(date: .omitted, time: .shortened)). Confirm only if you already took an additional dose tonight. This records history; it does not advise taking medication.")
+                        Text(
+                            confirmation.dose2TimeUnknown
+                                ? "Dose 2 was already recorded with an unknown time. Confirm only if you already took an additional dose tonight. This records history; it does not advise taking medication."
+                                : "Dose 2 was already recorded at \(confirmation.dose2Time.formatted(date: .omitted, time: .shortened)). Confirm only if you already took an additional dose tonight. This records history; it does not advise taking medication."
+                        )
                             .font(.subheadline)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)

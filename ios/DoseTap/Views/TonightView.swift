@@ -7,6 +7,7 @@ struct HomePresentationState: Equatable {
     enum Primary: Equatable {
         case previousSessionNeedsReview
         case tonightReady
+        case dose1TimeUnknown
         case dose2Waiting
         case dose2Ready
         case dose2NeedsResolution
@@ -28,7 +29,7 @@ struct HomePresentationState: Equatable {
 
     var showsDoseStatusCard: Bool {
         switch primary {
-        case .dose2Waiting, .dose2Ready, .dose2NeedsResolution, .morningCloseout:
+        case .dose1TimeUnknown, .dose2Waiting, .dose2Ready, .dose2NeedsResolution, .morningCloseout:
             return true
         case .previousSessionNeedsReview, .tonightReady, .reviewOnly:
             return false
@@ -37,7 +38,7 @@ struct HomePresentationState: Equatable {
 
     var showsDosePrimaryAction: Bool {
         switch primary {
-        case .tonightReady, .dose2Waiting, .dose2Ready, .dose2NeedsResolution:
+        case .tonightReady, .dose1TimeUnknown, .dose2Waiting, .dose2Ready, .dose2NeedsResolution:
             return true
         case .previousSessionNeedsReview, .morningCloseout, .reviewOnly:
             return false
@@ -52,7 +53,7 @@ struct HomePresentationState: Equatable {
         switch primary {
         case .previousSessionNeedsReview, .reviewOnly:
             return false
-        case .tonightReady, .dose2Waiting, .dose2Ready, .dose2NeedsResolution, .morningCloseout:
+        case .tonightReady, .dose1TimeUnknown, .dose2Waiting, .dose2Ready, .dose2NeedsResolution, .morningCloseout:
             return true
         }
     }
@@ -61,7 +62,7 @@ struct HomePresentationState: Equatable {
         switch primary {
         case .previousSessionNeedsReview, .reviewOnly:
             return false
-        case .tonightReady, .dose2Waiting, .dose2Ready, .dose2NeedsResolution, .morningCloseout:
+        case .tonightReady, .dose1TimeUnknown, .dose2Waiting, .dose2Ready, .dose2NeedsResolution, .morningCloseout:
             return true
         }
     }
@@ -70,7 +71,7 @@ struct HomePresentationState: Equatable {
         switch primary {
         case .previousSessionNeedsReview, .tonightReady:
             return false
-        case .dose2Waiting, .dose2Ready, .dose2NeedsResolution, .morningCloseout, .reviewOnly:
+        case .dose1TimeUnknown, .dose2Waiting, .dose2Ready, .dose2NeedsResolution, .morningCloseout, .reviewOnly:
             return true
         }
     }
@@ -81,7 +82,7 @@ struct HomePresentationState: Equatable {
 
     var showsLiveDoseIntervals: Bool {
         switch primary {
-        case .dose2Waiting, .dose2Ready, .dose2NeedsResolution, .morningCloseout, .reviewOnly:
+        case .dose1TimeUnknown, .dose2Waiting, .dose2Ready, .dose2NeedsResolution, .morningCloseout, .reviewOnly:
             return true
         case .previousSessionNeedsReview, .tonightReady:
             return false
@@ -123,6 +124,8 @@ enum HomeStateResolver {
         switch doseStatus {
         case .noDose1:
             primary = .tonightReady
+        case .dose1TimeUnknown:
+            primary = .dose1TimeUnknown
         case .beforeWindow:
             primary = .dose2Waiting
         case .active, .nearClose:
@@ -331,7 +334,7 @@ struct LegacyTonightView: View {
                     .padding(.top, 8)
             }
 
-            if sessionRepo.dose1Time != nil || sessionRepo.dose2Time != nil || sessionRepo.dose2Skipped {
+            if sessionRepo.dose1Time != nil || sessionRepo.isDose1TimeUnknown || sessionRepo.dose2Time != nil || sessionRepo.isDose2TimeUnknown || sessionRepo.dose2Skipped {
                 Button {
                     showEditTonightDoses = true
                 } label: {
@@ -662,7 +665,7 @@ struct LegacyTonightView: View {
             .buttonStyle(.bordered)
             .accessibilityIdentifier("tonight-log-medication")
 
-            if sessionRepo.dose2Time != nil && !sessionRepo.checkInCompleted {
+            if (sessionRepo.dose2Time != nil || sessionRepo.isDose2TimeUnknown) && !sessionRepo.checkInCompleted {
                 Button(role: .destructive) {
                     extraDoseConfirmation = coordinator.prepareExtraDoseConfirmation(surface: .tonightButton)
                 } label: {
