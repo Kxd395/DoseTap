@@ -94,7 +94,7 @@ def active_audit(repo, dashboard):
     raise ValueError("No independent review of this source in the version history")
 
 
-def check_receipt(repo):
+def check_receipt(repo, *, release=False):
     path = repo / RECEIPT
     require(path.is_file() and not path.is_symlink(), "Missing readiness version receipt")
     body = path.read_text()
@@ -114,6 +114,14 @@ def check_receipt(repo):
             "Audited tree mismatch")
     require(version(git(repo, "show", f"{commit}:{PROJECT}")) == key,
             "Audited commit does not contain this version")
+    if release:
+        # Keep normal iteration possible, but do not sign changes the reviewer never saw.
+        paths = ("ios", "Package.swift", "Package.resolved", "tools/check_iphone_local.sh",
+                 "tools/iphone_release.py", "tools/verify_iphone_distribution.py",
+                 "tools/validate_release_pins.sh", ":(exclude)ios/DoseTapTests",
+                 ":(exclude)ios/DoseTapUITests")
+        changed = git(repo, "diff", "--no-renames", "--name-only", commit, "--", *paths)
+        require(not changed, "Release inputs changed since the audit. Review this source and renew the receipt")
     return key
 
 
@@ -123,11 +131,14 @@ def main():
     parser.add_argument("--repo", type=Path, default=ROOT)
     parser.add_argument("--dashboard-dir", type=Path,
                         help="Owner's private dashboard folder, required for audit and receipt")
+    parser.add_argument("--release", action="store_true", help="Require reviewed shipping inputs")
     args = parser.parse_args()
+    if args.release and args.command != "check":
+        parser.error("--release applies to check only")
     if args.command == "check" and args.dashboard_dir:
         parser.error("Use audit to check the full dashboard")
     if args.command == "check":
-        print("Version audit receipt verified for", check_receipt(args.repo))
+        print("Version audit receipt verified for", check_receipt(args.repo, release=args.release))
         return
     if not args.dashboard_dir:
         parser.error("Provide --dashboard-dir with the refreshed private dashboard")

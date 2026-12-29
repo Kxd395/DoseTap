@@ -73,6 +73,20 @@ class ReceiptTests(unittest.TestCase):
         self.commit("add audit receipt")
         self.assertEqual(audit.check_receipt(self.repo), "1.2.3+7")
 
+    def test_release_rejects_unreviewed_inputs_even_at_the_same_version(self):
+        self.export()
+        self.commit("add audit receipt")
+        (self.repo / "README.md").write_text("Documentation only")
+        self.commit("clarify notes")
+        self.assertEqual(audit.check_receipt(self.repo, release=True), "1.2.3+7")
+        app = self.repo / "ios/DoseTap"
+        app.mkdir()
+        (app / "PrivacyInfo.xcprivacy").write_text("revised declaration")
+        self.commit("change app without a version bump")
+        self.assertEqual(audit.check_receipt(self.repo), "1.2.3+7")
+        with self.assertRaisesRegex(ValueError, "Release inputs changed"):
+            audit.check_receipt(self.repo, release=True)
+
     def test_marketing_version_and_build_changes_require_new_audit(self):
         receipt = self.export()
         for version, build in [("1.2.4", "7"), ("1.2.3", "8")]:

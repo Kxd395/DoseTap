@@ -50,7 +50,7 @@ else
   warn "tools/check_app_version.sh not found; skipping app version/build check"
 fi
 
-if bash tools/check_readiness_audit.sh; then
+if bash tools/check_readiness_audit.sh --release; then
   pass "Readiness receipt covers this version and build"
 else
   fail "Verify the version audit receipt and full Git history. See tools/readiness_audit.md"

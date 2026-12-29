@@ -1,6 +1,6 @@
 {
-  "version": "0.5.5+123",
-  "audited_commit": "ef32e8affa70e75dfe5d85b40570afb3b8867935",
-  "reviewed_tree": "ea1e3f95b22d353ad0e64add49b369b38f81fae1",
-  "independent_review_sha256": "bbc0d3cc3c582f7a246da4ce8e9c63edefb5d6394e6ae6f98334a27fdb42e216"
+  "version": "0.5.5+124",
+  "audited_commit": "5bc28e6a4887f4786223fd3b5844a3dedc67fef1",
+  "reviewed_tree": "d76d19ff572bf3e568bc0c28497408604341c0f5",
+  "independent_review_sha256": "0c6cfffc1ed3aab277a122d962724346be58e2296525732cdc7adc88f29f1714"
 }

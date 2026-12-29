@@ -199,6 +199,7 @@ jobs:
 
       - name: Check the version audit receipt
         run: |
+          python3 -B tools/tests/iphone_release_test.py
           python3 -B tools/tests/readiness_audit_test.py
           bash tools/check_readiness_audit.sh
 
