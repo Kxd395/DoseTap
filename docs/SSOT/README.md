@@ -697,6 +697,8 @@ On relaunch, Tonight uses the loaded session's own first dose to identify eligib
 
 History updates the active night's wake markers in the same transaction as adding, moving, changing the type of, or removing a final wake. A wake at or after a backdated Dose 1 still counts when Dose 1 is entered second. Corrections on a different night leave the active night alone. After a saved correction, an eligible final wake triggers cancellation checks. Removing the last eligible wake prompts a reminder review without scheduling an alarm.
 
+The Tonight events list opens that same editor for a final wake. Corrections to the time of Dose 1 recompute the wake markers in the edit transaction, including corrections to both doses together. If the corrected Dose 1 falls at or before an existing final wake, DoseTap checks cancellation before considering any replacement reminder.
+
 Tonight shows cancellation as confirmed only after checking the current wake, system alarms and scheduled notifications. An unverified cancellation from Tonight, History or Siri offers a cancellation-only retry. The session, first dose, wake and diary revision must still match. Restarting the app requires a fresh check.
 
 Settings retains a single Theme selector. Increase Contrast is an iPhone accessibility setting. Sound and haptics remain available independently of Dose Notifications. Granting notification access reconciles the active session with its saved reminder choices and time limits. Denial leaves the switch off and points to iPhone Settings.
@@ -900,6 +902,7 @@ Symptom source identity:
 
 CloudKit delete tombstones:
 - CloudKit-tracked deletes must enqueue the matching `cloudkit_tombstones` row in the same local SQLite transaction as the local row delete.
+- Verify the number of rows changed immediately after writing the queue record. The offline iPhone edition skips the queue entirely. Its local undo still checks the event identity, current session, diary revision and affected local row.
 - If tombstone queueing fails, the local delete must fail closed and leave the local source row in place.
 - Remote sync imports call delete paths with tombstone queueing disabled to avoid echoing inbound remote deletes back into the outbound queue.
 

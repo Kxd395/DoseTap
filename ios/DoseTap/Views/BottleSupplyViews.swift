@@ -603,6 +603,7 @@ struct BottleTrackingEntrySheet: View {
     let receiving: Bool
     var onSavedOpening: ((UUID) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var textSize
     @ObservedObject private var service = SupplyReminderService.shared
     @State private var source: SupplyBackup?
     @State private var count = 0
@@ -660,6 +661,37 @@ struct BottleTrackingEntrySheet: View {
         case .earlier: return min(occurredAt, now)
         }
     }
+
+    // A segmented control compresses its labels instead of wrapping them.
+    @ViewBuilder private func choices<Value: Hashable>(
+        _ label: String, selection: Binding<Value>, options: [(String, Value)], id: String
+    ) -> some View {
+        if textSize.isAccessibilitySize {
+            ForEach(options, id: \.1) { title, value in
+                let selected = value == selection.wrappedValue
+                Button {
+                    selection.wrappedValue = value
+                } label: {
+                    HStack {
+                        Text(title).fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel(title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        } else {
+            Picker(label, selection: selection) {
+                ForEach(options, id: \.1) { title, value in Text(title).tag(value) }
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier(id)
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -682,25 +714,16 @@ struct BottleTrackingEntrySheet: View {
                         }
                     }
                     Section("When") {
-                        Picker("When", selection: $whenChoice) {
-                            ForEach(OpeningWhenChoice.allCases) { item in
-                                Text(item.title).tag(item)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .accessibilityIdentifier("bottle-when-choice")
+                        choices("When", selection: $whenChoice, options: OpeningWhenChoice.allCases.map { ($0.title, $0) },
+                                id: "bottle-when-choice")
                         if whenChoice == .earlier {
                             DatePicker("Opened on", selection: $occurredAt, in: ...Date())
                         }
                     }
                     Section("Was it sealed and full?") {
-                        Picker("Condition", selection: $isFullBottle) {
-                            Text("Choose").tag(nil as Bool?)
-                            Text("Yes, 90 g").tag(true as Bool?)
-                            Text("Partly used").tag(false as Bool?)
-                        }
-                        .pickerStyle(.segmented)
-                        .accessibilityIdentifier("bottle-full-choice")
+                        choices("Condition", selection: $isFullBottle,
+                                options: [("Choose", nil), ("Yes, 90 g", true), ("Partly used", false)],
+                                id: "bottle-full-choice")
                         if isFullBottle == false {
                             Picker("Amount in bottle", selection: $partialChoice) {
                                 ForEach(PartialStartChoice.allCases) { item in
@@ -719,13 +742,9 @@ struct BottleTrackingEntrySheet: View {
                             .accessibilityIdentifier("bottle-full-start-explanation")
                     }
                     Section("The bottle before it") {
-                        Picker("Previous bottle", selection: $previousBottleState) {
-                            Text("Empty").tag("empty")
-                            Text("Some left").tag("some_left")
-                            Text("Not sure").tag("not_sure")
-                        }
-                        .pickerStyle(.segmented)
-                        .accessibilityIdentifier("bottle-previous-state")
+                        choices("Previous bottle", selection: $previousBottleState,
+                                options: [("Empty", "empty"), ("Some left", "some_left"), ("Not sure", "not_sure")],
+                                id: "bottle-previous-state")
                     }
                     if !available.isEmpty {
                         Picker("Use a bottle from", selection: $receiptID) {

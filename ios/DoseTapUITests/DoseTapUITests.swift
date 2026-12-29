@@ -453,6 +453,7 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(full.waitForExistence(timeout: 3))
         if app.buttons["bottle-entry-save"].exists { XCTAssertFalse(app.buttons["bottle-entry-save"].isEnabled) }
         full.tap()
+        XCTAssertTrue(full.wait(for: \.isSelected, toEqual: true, timeout: 5), "Confirm the selection before scrolling away.")
     }
 
     private func enterThreeReceivedBottles() {
