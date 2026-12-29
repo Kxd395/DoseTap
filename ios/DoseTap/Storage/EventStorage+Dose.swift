@@ -66,6 +66,7 @@ struct MedicationUndo: Equatable {
         let revision: [StoredExportColumn]
     }
     let events: [Event]
+    let dose2Diary: Data?
 }
 
 struct HistoryRecordSnapshot {
@@ -173,7 +174,10 @@ extension EventStorage {
                                confirmed: Bool, warningConfirmed: Bool, recordedAt: Date,
                                bounds: ClosedRange<Date>? = nil) -> MedicationMutationResult {
         performMedicationTransaction(operation: .reconcileDoseState, sessionId: review.sessionId,
-                                     sessionDate: review.sessionDate, timestamp: change.timestamp) {
+                                     sessionDate: review.sessionDate, timestamp: change.timestamp,
+                                     dose2Change: ["dose2", "dose2_skipped"].contains(change.eventType)
+                                        ? .init(taken: !change.remove && change.eventType == "dose2", recordedAt: recordedAt)
+                                        : nil) {
             try requireReadableMedicationRows(sessionId: review.sessionId, sessionDate: review.sessionDate)
             let current = try historySnapshot(sessionDate: review.sessionDate)
             guard confirmed, current.events == review.events,
@@ -283,7 +287,8 @@ extension EventStorage {
                                  surface: String = "morning_check_in",
                                  source: String = "morning_reconciliation") -> MedicationMutationResult {
         performMedicationTransaction(operation: .reconcileDoseState, sessionId: review.sessionId,
-                                     sessionDate: review.sessionDate, timestamp: recordedAt) {
+                                     sessionDate: review.sessionDate, timestamp: recordedAt,
+                                     dose2Change: .init(taken: true, recordedAt: recordedAt)) {
             let current = try historySnapshot(sessionDate: review.sessionDate)
             guard current.sessionId == review.sessionId, current.events == review.events,
                   let original = current.firstDoseToMove else {
@@ -370,7 +375,8 @@ extension EventStorage {
         targetMinutes: Int = 165
     ) -> MedicationMutationResult {
         performMedicationTransaction(operation: .reconcileDoseState, sessionId: review.sessionId,
-                                     sessionDate: review.sessionDate, timestamp: recordedAt) {
+                                     sessionDate: review.sessionDate, timestamp: recordedAt,
+                                     dose2Change: .init(taken: plan.dose2.isTaken, recordedAt: recordedAt)) {
             try requireReadableMedicationRows(sessionId: review.sessionId, sessionDate: review.sessionDate)
             let current = try historySnapshot(sessionDate: review.sessionDate)
             guard current.events == review.events,
@@ -576,6 +582,7 @@ extension EventStorage {
         sessionDate: String,
         timestamp: Date?,
         undoEventID: String? = nil,
+        dose2Change: Dose2WakeChange? = nil,
         body: () throws -> Void
     ) -> MedicationMutationResult {
         if let initializationFailure = databaseInitializationFailure {
@@ -624,7 +631,26 @@ extension EventStorage {
             default:
                 break
             }
+            let prior = try dose2Change.flatMap { _ in
+                try dose2ForWake(sessionId: sessionId, sessionDate: sessionDate)
+            }
+            if let prior, operation == .clearDose2 || operation == .clearDoseSequence {
+                try requireNoCorrectionHistory(prior)
+                if operation == .clearDoseSequence {
+                    // The unified editor can attach both original rows to Dose 1.
+                    for row in try checkedMedicationRows(on: sessionDate, identity: sessionId)
+                        where row.eventType == "dose1" &&
+                            (row.sessionId == sessionId || row.sessionId == nil || row.sessionId == sessionDate) {
+                        try requireNoCorrectionHistory(row)
+                    }
+                }
+                try enqueueCloudKitTombstoneOrThrow(recordType: "DoseTapDoseEvent", recordName: prior.id)
+                guard sqlite3_changes(db) == 1 else { throw Self.staleUndo }
+            }
             try body()
+            if let dose2Change {
+                try reconcileDose2Wake(dose2Change, before: prior, sessionId: sessionId, sessionDate: sessionDate)
+            }
             // Capture before COMMIT, never by looking up the latest event after an await.
             // A failed optional read disables Undo without losing the reported dose.
             let candidate = undoEventID.flatMap {
@@ -1246,7 +1272,8 @@ extension EventStorage {
             operation: operation,
             sessionId: resolvedSessionId,
             sessionDate: sessionDate,
-            timestamp: timestamp, undoEventID: isExtraDose ? nil : eventId
+            timestamp: timestamp, undoEventID: isExtraDose ? nil : eventId,
+            dose2Change: isExtraDose ? nil : .init(taken: true, recordedAt: recordedAt ?? timestamp, method: wakeMethod)
         ) {
             if let workWarning {
                 guard workWarning.sessionId == resolvedSessionId, try loadWorkWakeSchedule().revision == workWarning.revision else {
@@ -1309,8 +1336,6 @@ extension EventStorage {
             }
 
             if !isExtraDose {
-                try recordDose2WakeInCurrentTransaction(wakeMethod, sessionId: resolvedSessionId,
-                    sessionDate: sessionDate, recordedAt: recordedAt ?? timestamp)
                 try executeMedicationStatement(
                     """
                     UPDATE current_session
@@ -1532,7 +1557,10 @@ extension EventStorage {
             operation: .reconcileDoseState,
             sessionId: resolvedSessionId,
             sessionDate: sessionDate,
-            timestamp: timestamp
+            timestamp: timestamp,
+            dose2Change: eventType == .dose1 ? nil : .init(taken: eventType == .dose2,
+                recordedAt: recordedAt ?? (wakeMethod != nil && wakeMethod != .unknown ? timestamp : nowProvider()),
+                method: wakeMethod)
         ) {
             try requireReadableMedicationRows(sessionId: resolvedSessionId, sessionDate: sessionDate)
             if let workWarning {
@@ -1620,8 +1648,6 @@ extension EventStorage {
                     sqlite3_bind_text(statement, 1, resolvedSessionId, -1, SQLITE_TRANSIENT)
                 }
             case .dose2:
-                try recordDose2WakeInCurrentTransaction(wakeMethod, sessionId: resolvedSessionId,
-                    sessionDate: sessionDate, recordedAt: recordedAt ?? timestamp)
                 try executeMedicationStatement(
                     """
                     UPDATE current_session
@@ -1804,8 +1830,24 @@ extension EventStorage {
               !events.contains(where: { $0.eventType == "extra_dose" || $0.eventType == "dose1_skipped" }) else {
             throw Self.staleUndo
         }
+        var diary: Data?
+        if kind == .dose2 {
+            let dose = try dose2ForWake(sessionId: sessionId, sessionDate: sessionDate)
+            guard dose?.id == eventID else { throw Self.staleUndo }
+            try requireNoCorrectionHistory(dose)
+            let outcome = try checkedNightOutcome(sessionId: sessionId, sessionDate: sessionDate)
+            diary = outcome.rawJSON.map { Data($0.utf8) }
+        }
         return MedicationUndo(eventID: eventID, sessionId: sessionId, sessionDate: sessionDate,
-                              kind: kind, events: events)
+                              kind: kind, events: events, dose2Diary: diary)
+    }
+
+    // A retrospective replacement may be the only surviving record of a previous skip.
+    // History preserves that chain. A plain deletion would destroy it.
+    private func requireNoCorrectionHistory(_ dose: DoseCore.StoredDoseEvent?) throws {
+        guard let raw = dose?.metadata else { return }
+        guard let metadata = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+              metadata["correction"] == nil else { throw Self.staleUndo }
     }
 
     private static var staleUndo: MedicationStorageInjectedFailure {
@@ -1837,7 +1879,9 @@ extension EventStorage {
         default: return ambiguousMedicationSessionFailure(.reconcileDoseState)
         }
         return performMedicationTransaction(operation: operation, sessionId: expected.sessionId,
-                                             sessionDate: expected.sessionDate, timestamp: nil) {
+                                             sessionDate: expected.sessionDate, timestamp: nil,
+                                             dose2Change: expected.kind == .dose2
+                                                ? .init(taken: false, recordedAt: nowProvider()) : nil) {
             guard medicationUndo == expected,
                   try undoRevision(eventID: expected.eventID, sessionId: expected.sessionId,
                                    sessionDate: expected.sessionDate) == expected else { throw Self.staleUndo }
@@ -1906,7 +1950,8 @@ extension EventStorage {
             operation: .clearDose2,
             sessionId: resolvedSessionId,
             sessionDate: sessionDate,
-            timestamp: nil
+            timestamp: nil,
+            dose2Change: .init(taken: false, recordedAt: nowProvider())
         ) {
             let events = try undoEvents(sessionId: resolvedSessionId, sessionDate: sessionDate)
             guard events.filter({ $0.eventType == "dose2" }).count == 1,
@@ -1984,7 +2029,8 @@ extension EventStorage {
             operation: .clearDoseSequence,
             sessionId: resolvedSessionId,
             sessionDate: sessionDate,
-            timestamp: nil
+            timestamp: nil,
+            dose2Change: .init(taken: false, recordedAt: nowProvider())
         ) {
             try executeMedicationStatement(
                 "DELETE FROM dose_events WHERE (session_id = ? OR ((session_id IS NULL OR session_id = session_date) AND session_date = ?)) AND event_type IN ('dose1','dose2','extra_dose','dose2_skipped','snooze')",

@@ -6,18 +6,12 @@ extension SessionRepository {
     func collectedNightSummary(for key: String, intervals: [RecordedSleepInterval] = [],
                                providerFinalWake: Date? = nil,
                                windowAssessment: ReviewedWindowAssessment? = nil) throws -> CollectedNightSummary {
-        let dose = fetchDoseLog(forSession: key)
-        let doseEvents = fetchDoseEvents(forSessionDate: key)
-        let dose1HasUnknownTime = doseEvents.contains {
-            CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 && $0.hasUnknownOccurrenceTime
-        }
-        let dose2HasUnknownTime = doseEvents.contains {
-            CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2 && $0.hasUnknownOccurrenceTime
-        }
-        let measurableDose1Time = dose1HasUnknownTime ? nil : dose?.dose1Time
-        let measurableDose2Time = dose2HasUnknownTime ? nil : dose?.dose2Time
+        let snapshot = try nightOutcomeSnapshot(sessionDate: key)
+        let doses = snapshot.doses
+        let measurableDose1Time = doses.exactFirst
+        let measurableDose2Time = doses.completed ? doses.exactSecond : nil
         let food = fetchPreSleepLog(forSessionDate: key)?.answers?.lastFood
-        let record = try nightOutcomeSnapshot(sessionDate: key).record
+        let record = snapshot.record
         var result = CollectedNightSummary()
         result.lastFoodFinishedAt = food?.finishedAt
         result.lastFoodKind = food?.kind?.rawValue
@@ -40,20 +34,31 @@ extension SessionRepository {
 }
 
 struct NightOutcomeRecord: Codable {
+    struct WakeLink: Codable, Equatable {
+        var eventID: String
+        let method: Dose2WakeKind
+        let previous: Dose2WakeKind?
+        let revision: Int
+    }
     struct Revision: Codable {
         let answers: NightOutcomeDiary
         let recordedAt: Date
         let reason: String
+        var wakeLink: WakeLink? = nil
     }
     let answers: NightOutcomeDiary
     let recordedAt: Date
     let revisions: [Revision]
+    var wakeLink: WakeLink? = nil
 }
 
 struct NightOutcomeSnapshot {
     let history: HistoryRecordSnapshot
     let rawJSON: String?
     let record: NightOutcomeRecord?
+
+    var doses: NightDoseMeasurements { NightDoseMeasurements(history.events) }
+    var suggestedWindowStart: Date? { record?.answers.reviewedSleepWindow?.start ?? doses.exactFirst }
 }
 
 extension EventStorage {
@@ -159,64 +164,149 @@ extension EventStorage {
         }
     }
 
-    /// Called only inside a confirmed Dose 2 transaction, after its ledger insert.
-    /// A failed answer write rolls back the dose too; selecting a checkbox never writes.
-    func recordDose2WakeInCurrentTransaction(_ method: Dose2WakeKind?, sessionId: String,
-                                             sessionDate: String, recordedAt: Date) throws {
-        guard let method, method != .unknown else { return }
-        let current = try nightOutcomeSnapshot(sessionDate: sessionDate)
-        guard current.history.sessionId == sessionId,
-              current.history.events.contains(where: { $0.eventType == "dose2" }) else {
-            throw MedicationStorageInjectedFailure(code: .precondition, detail: "The Dose 2 wake answer needs the confirmed dose record.")
+    /// Snapshot both sides of a Dose 2 change under the medication write lock.
+    /// History can assign a new event ID even for a time-only edit.
+    struct Dose2WakeChange {
+        let taken: Bool
+        let recordedAt: Date
+        var method: Dose2WakeKind? = nil
+    }
+
+    func dose2ForWake(sessionId: String, sessionDate: String) throws -> DoseCore.StoredDoseEvent? {
+        let doses = try checkedMedicationRows(on: sessionDate, identity: sessionId).filter {
+            CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2 &&
+                ($0.sessionId == sessionId || $0.sessionId == sessionDate || $0.sessionId == nil)
         }
-        var answers = current.record?.answers ?? NightOutcomeDiary()
-        answers.wakeMethod = method
-        if let error = answers.validationError(now: recordedAt) {
+        guard doses.count <= 1 else { throw Self.wakeReviewRequired }
+        return doses.first
+    }
+
+    private static var wakeReviewRequired: MedicationStorageInjectedFailure {
+        .init(code: .precondition, detail: "Review the Dose 2 wake answer in History before changing this dose.")
+    }
+
+    func reconcileDose2Wake(_ change: Dose2WakeChange, before: DoseCore.StoredDoseEvent?,
+                            sessionId: String, sessionDate: String) throws {
+        let after = try dose2ForWake(sessionId: sessionId, sessionDate: sessionDate)
+        guard change.taken == (after != nil) else { throw Self.wakeReviewRequired }
+        guard before != nil || after != nil else { return }
+        let current = try checkedNightOutcome(sessionId: sessionId, sessionDate: sessionDate)
+        let previous = current.record
+        var answers = previous?.answers ?? NightOutcomeDiary()
+        var revisions = previous?.revisions ?? []
+        let choice: Dose2WakeKind? = change.method.flatMap { $0 == .unknown ? nil : $0 }
+        var link = previous?.wakeLink
+        let reason: String
+        if let original = link {
+            // An independent wake correction retires the link, including an A → B → A edit.
+            guard original.eventID == before?.id, original.method == answers.wakeMethod,
+                  original.method != .unknown, original.revision >= 0, original.revision <= revisions.count,
+                  original.previous == (original.revision == 0 ? nil : revisions[original.revision - 1].answers.wakeMethod),
+                  original.previous == nil || original.previous == .unknown,
+                  revisions.dropFirst(original.revision).allSatisfy({
+                      $0.answers.wakeMethod == original.method && $0.wakeLink?.revision == original.revision
+                  }) else { throw Self.wakeReviewRequired }
+            if let after {
+                guard choice == nil || choice == original.method else { throw Self.wakeReviewRequired }
+                link?.eventID = after.id
+                reason = "Dose 2 corrected with the same wake answer"
+            } else {
+                answers.wakeMethod = original.previous ?? .unknown
+                link = nil
+                reason = "Dose 2 removed or marked not taken"
+            }
+        } else if answers.wakeMethod != .unknown {
+            // Never adopt an orphan or clear a separately authored answer.
+            guard before != nil, after != nil, choice == nil || choice == answers.wakeMethod else {
+                throw Self.wakeReviewRequired
+            }
+            return
+        } else {
+            guard let choice, let after else { return }
+            link = .init(eventID: after.id, method: choice, previous: previous?.answers.wakeMethod,
+                         revision: revisions.count + (previous == nil ? 0 : 1))
+            answers.wakeMethod = choice
+            reason = "Wake method selected with explicit Dose 2 confirmation"
+        }
+        if let previous {
+            // Preserve unrecognized fields by declining a lossy rewrite of a newer diary.
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            guard let raw = current.rawJSON,
+                  let original = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? NSDictionary,
+                  original.isEqual(try JSONSerialization.jsonObject(with: encoder.encode(previous))) else {
+                throw Self.wakeReviewRequired
+            }
+            revisions.append(.init(answers: previous.answers, recordedAt: previous.recordedAt,
+                                   reason: reason, wakeLink: previous.wakeLink))
+        }
+        let record = NightOutcomeRecord(answers: answers, recordedAt: change.recordedAt,
+                                        revisions: revisions, wakeLink: link)
+        try writeNightOutcome(record, sessionId: sessionId, sessionDate: sessionDate)
+    }
+
+    private func writeNightOutcome(_ record: NightOutcomeRecord, sessionId: String, sessionDate: String) throws {
+        if let error = record.answers.validationError(now: record.recordedAt) {
             throw MedicationStorageInjectedFailure(code: .precondition, detail: error)
         }
-        var revisions = current.record?.revisions ?? []
-        if let previous = current.record, previous.answers != answers {
-            revisions.append(.init(answers: previous.answers, recordedAt: previous.recordedAt,
-                reason: "Wake method selected with explicit Dose 2 confirmation"))
-        }
-        let record = NightOutcomeRecord(answers: answers, recordedAt: recordedAt, revisions: revisions)
-        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(record)
-        guard let responses = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw MedicationStorageInjectedFailure(code: .statement, detail: "The wake answer could not be encoded.")
+        guard let responses = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let expected = jsonString(from: responses) else {
+            throw MedicationStorageInjectedFailure(code: .statement, detail: "Night outcomes could not be encoded.")
         }
         try upsertCheckInSubmissionOrThrow(sourceRecordId: sessionId, sessionId: sessionId,
             sessionDate: sessionDate, checkInType: .nightOutcome, questionnaireVersion: "night_outcome.v1",
-            submittedAt: recordedAt, responsesByQuestionID: responses)
+            submittedAt: record.recordedAt, responsesByQuestionID: responses)
+        guard sqlite3_changes(db) == 1,
+              let saved = try checkedNightOutcome(sessionId: sessionId, sessionDate: sessionDate).rawJSON,
+              saved.utf8.elementsEqual(expected.utf8) else {
+            throw MedicationStorageInjectedFailure(code: .statement, detail: "Night outcomes could not be verified.")
+        }
     }
 
     /// Unlike the reporting query, editing must throw on missing/partial reads,
     /// unknown versions, malformed answers, and conflicting stable identities.
     func nightOutcomeSnapshot(sessionDate: String) throws -> NightOutcomeSnapshot {
         let history = try historySnapshot(sessionDate: sessionDate)
-        let sql = "SELECT source_record_id, session_id, session_date, questionnaire_version, responses_json FROM checkin_submissions WHERE checkin_type = 'night_outcome' AND (session_date = ?1 OR source_record_id = ?2)"
+        let outcome = try checkedNightOutcome(sessionId: history.sessionId, sessionDate: sessionDate)
+        return .init(history: history, rawJSON: outcome.rawJSON, record: outcome.record)
+    }
+
+    func checkedNightOutcome(sessionId: String, sessionDate: String) throws
+        -> (rawJSON: String?, record: NightOutcomeRecord?) {
+        let sql = """
+            SELECT source_record_id, session_id, session_date, questionnaire_version, responses_json, id, checkin_type
+            FROM checkin_submissions
+            WHERE (checkin_type = 'night_outcome' AND (session_date = ?1 OR source_record_id = ?2 OR session_id = ?2))
+               OR id = 'night_outcome:' || ?2
+            """
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
             throw MedicationStorageInjectedFailure(code: .statement, detail: "Night outcomes could not be read.")
         }
         defer { sqlite3_finalize(statement) }
-        sqlite3_bind_text(statement, 1, sessionDate, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_text(statement, 2, history.sessionId, -1, SQLITE_TRANSIENT)
+        guard sqlite3_bind_text(statement, 1, sessionDate, -1, SQLITE_TRANSIENT) == SQLITE_OK,
+              sqlite3_bind_text(statement, 2, sessionId, -1, SQLITE_TRANSIENT) == SQLITE_OK else {
+            throw MedicationStorageInjectedFailure(code: .statement, detail: "Night outcomes could not be read.")
+        }
         let status = sqlite3_step(statement)
-        if status == SQLITE_DONE { return .init(history: history, rawJSON: nil, record: nil) }
-        func text(_ column: Int32) -> String? { sqlite3_column_text(statement, column).map { String(cString: $0) } }
-        guard status == SQLITE_ROW, text(0) == history.sessionId, text(1) == history.sessionId,
-              text(2) == sessionDate, text(3) == "night_outcome.v1", let raw = text(4),
-              sqlite3_step(statement) == SQLITE_DONE else {
+        if status == SQLITE_DONE { return (nil, nil) }
+        guard status == SQLITE_ROW, let statement else { throw MedicationReadError.incomplete }
+        let values = try (0..<7).map { try StoredExportColumn(statement: statement, index: Int32($0)).text }
+        guard values[0] == sessionId, values[1] == sessionId, values[2] == sessionDate,
+              values[3] == "night_outcome.v1", let raw = values[4], values[5] == "night_outcome:\(sessionId)",
+              values[6] == "night_outcome", sqlite3_step(statement) == SQLITE_DONE else {
             throw MedicationStorageInjectedFailure(code: .precondition, detail: "Conflicting night outcomes need review. No answer was selected or changed.")
         }
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
         let record = try decoder.decode(NightOutcomeRecord.self, from: Data(raw.utf8))
         guard record.answers.validationError(now: record.recordedAt) == nil,
-              record.answers.reviewedSleepWindow.map({ $0.sessionID == history.sessionId }) ?? true else {
+              record.answers.reviewedSleepWindow.map({ $0.sessionID == sessionId }) ?? true else {
             throw MedicationStorageInjectedFailure(code: .precondition, detail: "Stored night outcomes need review.")
         }
-        return .init(history: history, rawJSON: raw, record: record)
+        return (raw, record)
     }
 
     func saveNightOutcome(_ answers: NightOutcomeDiary, review: NightOutcomeSnapshot,
@@ -234,11 +324,11 @@ extension EventStorage {
             guard answers.reviewedSleepWindow.map({ $0.sessionID == current.history.sessionId }) ?? true else {
                 throw MedicationStorageInjectedFailure(code: .precondition, detail: "This window belongs to another night. Reload before saving.")
             }
-            let dose2 = current.history.events.first { $0.eventType == "dose2" }?.timestamp
-            let dose1 = current.history.events.first { $0.eventType == "dose1" }?.timestamp
-            guard answers.wakeMethod == .unknown || dose2 != nil,
+            let doses = current.doses
+            let latestExact = [doses.exactFirst, doses.exactSecond].compactMap { $0 }.max()
+            guard answers.wakeMethod == .unknown || doses.second != nil,
                   answers.sleepiness == nil || answers.finalWakeAt != nil,
-                  answers.finalWakeAt.map({ $0 >= (dose2 ?? dose1 ?? $0) }) ?? true else {
+                  answers.finalWakeAt.map({ $0 >= (latestExact ?? $0) }) ?? true else {
                 throw MedicationStorageInjectedFailure(code: .precondition, detail: "Record Dose 2 before its wake method. For next-day sleepiness, record final awakening after the dose.")
             }
             let explanation = reason.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -248,17 +338,12 @@ extension EventStorage {
             }
             var revisions = current.record?.revisions ?? []
             if let previous = current.record {
-                revisions.append(.init(answers: previous.answers, recordedAt: previous.recordedAt, reason: explanation))
+                revisions.append(.init(answers: previous.answers, recordedAt: previous.recordedAt,
+                                       reason: explanation, wakeLink: previous.wakeLink))
             }
-            let record = NightOutcomeRecord(answers: answers, recordedAt: recordedAt, revisions: revisions)
-            let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
-            let data = try encoder.encode(record)
-            guard let responses = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw MedicationStorageInjectedFailure(code: .statement, detail: "Night outcomes could not be encoded.")
-            }
-            try upsertCheckInSubmissionOrThrow(sourceRecordId: current.history.sessionId, sessionId: current.history.sessionId,
-                sessionDate: current.history.sessionDate, checkInType: .nightOutcome,
-                questionnaireVersion: "night_outcome.v1", submittedAt: recordedAt, responsesByQuestionID: responses)
+            let link = answers.wakeMethod == current.record?.answers.wakeMethod ? current.record?.wakeLink : nil
+            let record = NightOutcomeRecord(answers: answers, recordedAt: recordedAt, revisions: revisions, wakeLink: link)
+            try writeNightOutcome(record, sessionId: current.history.sessionId, sessionDate: current.history.sessionDate)
         }
     }
 }

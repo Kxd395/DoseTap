@@ -75,3 +75,23 @@ extension StoredDoseEvent {
     var hasUnknownOccurrenceTime: Bool { timePrecision == "unknown" }
     var hasNonExactOccurrenceTime: Bool { hasApproximateOccurrence || hasUnknownOccurrenceTime }
 }
+
+/// Use checked history rows for measurements. Session caches contain ordering timestamps.
+struct NightDoseMeasurements {
+    let first: DoseCore.StoredDoseEvent?
+    let second: DoseCore.StoredDoseEvent?
+    let secondSkipped: Bool
+
+    init(_ events: [DoseCore.StoredDoseEvent]) {
+        let rows = Dictionary(grouping: events) { CanonicalDoseEventType(canonicalizing: $0.eventType) }
+        let firsts = rows[.dose1] ?? []
+        let seconds = rows[.dose2] ?? []
+        secondSkipped = rows[.dose2Skipped] != nil
+        first = firsts.count == 1 && rows[.dose1Skipped] == nil ? firsts.first : nil
+        second = seconds.count == 1 && !secondSkipped ? seconds.first : nil
+    }
+
+    var exactFirst: Date? { first?.exactOccurrenceTime }
+    var exactSecond: Date? { second?.exactOccurrenceTime }
+    var completed: Bool { first != nil && second != nil }
+}
