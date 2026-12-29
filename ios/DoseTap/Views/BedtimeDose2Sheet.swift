@@ -8,6 +8,7 @@ struct BedtimeDose2Sheet: View {
     let onCommitted: (DoseActionCoordinator.ActionResult) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var scheme
     @State private var earlier: Date?
     @State private var wake: Dose2WakeKind = .unknown
     @State private var saving = false
@@ -28,9 +29,9 @@ struct BedtimeDose2Sheet: View {
     }
     private var notice: String {
         switch timing {
-        case .early: return "Early. The Dose 2 window hadn’t opened at this time."
-        case .late: return "Late. The Dose 2 window has closed."
-        case .inWindow, .invalid: return "This time is within the Dose 2 window."
+        case .early: return "Early. Only log a dose already taken."
+        case .late: return "Late. Only log a dose already taken."
+        case .inWindow, .invalid: return "In window. Only log a dose already taken."
         }
     }
 
@@ -44,10 +45,11 @@ struct BedtimeDose2Sheet: View {
                     }
                 } else {
                     Section {
-                        Label(notice, systemImage: "clock.badge.exclamationmark")
+                        Text(notice)
                             .font(.headline)
-                            .foregroundStyle(.orange)
-                        Text("Only record a dose you’ve already taken.")
+                            .foregroundStyle(scheme == .light ? Color(red: 0.57, green: 0.23, blue: 0) : .orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("dose2-window-notice")
                         if review.wasSkipped {
                             Text("This replaces the missed dose record.")
                                 .font(.subheadline.bold())
@@ -108,6 +110,7 @@ struct BedtimeDose2Sheet: View {
         Button { save(missed: true) } label: {
             Text("Mark Missed / Not Taken")
                 .font(.body.weight(.medium))
+                .foregroundStyle(Color.primary)
                 .frame(maxWidth: .infinity, minHeight: 44)
         }
         .accessibilityIdentifier("dose2-mark-missed")
@@ -145,6 +148,7 @@ struct Dose2TimeChoice: View {
     let firstDose: Date
     let now: () -> Date
     @Binding var earlier: Date?
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         let latest = now()
@@ -158,7 +162,10 @@ struct Dose2TimeChoice: View {
             }
             .pickerStyle(.segmented)
             if let selected = earlier {
-                HStack(spacing: 8) {
+                let shortcuts = textSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(spacing: 8))
+                    : AnyLayout(HStackLayout(spacing: 8))
+                shortcuts {
                     ForEach([10, 15, 30], id: \.self) { minutes in
                         let delta = -Double(minutes) * 60
                         Button("\(minutes)m ago") {

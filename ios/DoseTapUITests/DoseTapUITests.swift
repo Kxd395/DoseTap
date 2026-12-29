@@ -1499,6 +1499,20 @@ final class DoseTapUITests: XCTestCase {
         return hold
     }
 
+    func testBedtimeLateNowRequiresFullHoldWithoutWakeAnswer() {
+        let hold = openBedtimeReview()
+        XCTAssertTrue(app.staticTexts["dose2-window-notice"].waitForExistence(timeout: 3))
+        XCTAssertTrue(hold.label.contains("Late"))
+        XCTAssertTrue(hold.label.contains("Now"))
+        XCTAssertEqual(app.buttons["dose2-wake-alarm"].value as? String, "Not selected")
+        XCTAssertEqual(app.buttons["dose2-wake-natural"].value as? String, "Not selected")
+        hold.press(forDuration: 2.5)
+        XCTAssertTrue(hold.isHittable, "Releasing before three seconds must not record a dose")
+        hold.press(forDuration: 3.4)
+        XCTAssertTrue(hold.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["dose-primary-action"].exists)
+    }
+
     func testBedtimeLateShortPressAndEarlierHold() {
         let hold = openBedtimeReview()
         XCTAssertTrue(hold.label.contains("Late"))
@@ -1551,6 +1565,9 @@ final class DoseTapUITests: XCTestCase {
     func testBedtimeLateLargeText() {
         let hold = openBedtimeReview()
         XCTAssertTrue(hold.isHittable)
+        let warning = app.staticTexts["dose2-window-notice"]
+        XCTAssertTrue(warning.waitForExistence(timeout: 3))
+        XCTAssertLessThanOrEqual(warning.frame.maxY, hold.frame.minY, "Keep the complete warning above the hold control")
         captureDashboard("Late dose at accessibility text size")
         hold.press(forDuration: 3.4)
         XCTAssertTrue(hold.waitForNonExistence(timeout: 5))
