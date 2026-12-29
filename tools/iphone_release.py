@@ -232,6 +232,14 @@ def check_settings(command, expected):
           f"Release | iphoneos | family 1 | {FLAG} | local entitlements", flush=True)
 
 
+def signing_revision(expected=None):
+    revision = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT, text=True).strip()
+    require(expected is None or revision == expected, "The revision changed during archive creation")
+    status = subprocess.check_output(["git", "status", "--porcelain=v1", "--untracked-files=normal"], cwd=ROOT)
+    require(not status, "Signing requires a clean checkout with all release inputs committed")
+    return revision
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
@@ -245,6 +253,8 @@ def main():
     if signed:
         require(args.output.suffix == ".xcarchive" and not os.path.lexists(args.output),
                 "Choose a new .xcarchive path")
+        revision = signing_revision()
+        print("Signing source revision", revision, flush=True)
     if args.mode != "settings":
         check_pins(pins, signed)
     with tempfile.TemporaryDirectory(prefix="dosetap-iphone-") as temp:
@@ -260,6 +270,7 @@ def main():
         if signed:
             subprocess.run(["bash", "tools/release_preflight.sh", "v" + settings["MARKETING_VERSION"]],
                            cwd=ROOT, check=True, capture_output=True)
+            signing_revision(revision)
             stage(run / "recheck")
             require(fingerprint(run / "recheck") == source_hash, "Inputs changed during tagged preflight")
         else:
@@ -278,6 +289,7 @@ def main():
         digest = verify_archive(archive, settings, pins, signed)
         print(f"iPhone family 1, no Watch, scheduled export or Files sharing, SQLite, privacy and pins verified. SHA-256 {digest}")
         if signed:
+            signing_revision(revision)
             require(not os.path.lexists(args.output), "Output already exists")
             shutil.move(archive, args.output)
             print(f"Signed iPhone archive verified at {args.output}")

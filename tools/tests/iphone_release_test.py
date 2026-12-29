@@ -96,23 +96,38 @@ class ProjectTests(unittest.TestCase):
 
 
 class PackagingTests(unittest.TestCase):
+    def test_signing_checks_revision_and_rejects_staged_unstaged_or_untracked_changes(self):
+        with patch.object(release.subprocess, "check_output") as read:
+            for change in [b"M  tracked", b" M tracked", b"?? new-input"]:
+                read.side_effect = ["rev1", change]
+                with self.assertRaisesRegex(ValueError, "clean checkout"):
+                    release.signing_revision()
+            read.side_effect = ["rev1", b""]
+            self.assertEqual(release.signing_revision(), "rev1")
+            read.side_effect = ["rev2"]
+            with self.assertRaisesRegex(ValueError, "revision changed"):
+                release.signing_revision("rev1")
+
     def test_release_rejects_missing_invalid_and_test_pins(self):
         for pins in ("", "bad", release.FIXTURE, ",".join(reversed(release.FIXTURE.split(",")))):
             with self.subTest(pins_present=bool(pins)), self.assertRaises(ValueError):
                 release.check_pins(pins, signed=True)
 
+    @patch.object(release, "signing_revision", return_value="rev1")
     @patch("sys.stdout", new_callable=io.StringIO)
     @patch.object(release, "check_settings")
     @patch.object(release, "stage", return_value=("project", {"MARKETING_VERSION": "1.2.3"}))
     @patch.object(release, "check_pins")
     @patch.object(release.subprocess, "run")
-    def test_tagged_preflight_precedes_signing_and_fixture_is_always_unsigned(self, run, pins, stage, settings, log):
+    def test_tagged_preflight_precedes_signing_and_fixture_is_always_unsigned(self, run, pins, stage, settings, log, revisions):
         run.return_value.returncode = 1  # Stop before archive inspection.
         run.return_value.stdout = run.return_value.stderr = ""
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"DOSETAP_CERT_PINS": "reviewed"}):
             path = str(Path(temp) / "signed.xcarchive")
             with patch.object(sys, "argv", ["tool", "archive", path]), self.assertRaisesRegex(ValueError, "archive failed"):
                 release.main()
+            self.assertEqual(revisions.call_count, 2)
+            revisions.assert_called_with("rev1")
             preflight, build = run.call_args_list
             self.assertEqual(preflight.args[0], ["bash", "tools/release_preflight.sh", "v1.2.3"])
             self.assertTrue(preflight.kwargs["check"])

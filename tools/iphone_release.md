@@ -20,13 +20,13 @@ The archived plist must omit both background keys and keep broad Files access di
 
 ## Sign an archive
 
-Use a reviewed revision, the approved `DOSETAP_CERT_PINS` environment, existing signing setup and a new private output path.
+Use a clean, reviewed commit, the approved `DOSETAP_CERT_PINS` environment, existing signing setup and a new private output path.
 
 ```sh
 python3 -B tools/iphone_release.py archive "$HOME/DoseTap-iPhone.xcarchive"
 ```
 
-This rejects CI pins, runs strict tagged preflight, checks for changed inputs and preserves the Xcode pin phase.
+Signing records HEAD and requires a clean checkout before staging, after tagged preflight and before saving the archive. It rejects CI pins, verifies unchanged build inputs and preserves the Xcode pin phase.
 It verifies the product, privacy manifest, pins, signature and local entitlements before saving. It never installs or uploads.
 App Store availability, distribution, runtime and owner acceptance remain subject to the
 [release checklist](../docs/RELEASE_CHECKLIST.md) and [production gates](../docs/PRODUCTION_READINESS_CHECKLIST.md).
