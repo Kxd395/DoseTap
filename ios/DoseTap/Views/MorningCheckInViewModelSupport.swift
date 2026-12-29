@@ -70,18 +70,10 @@ extension MorningCheckInViewModel {
     func configureDoseReconciliationState(using sessionRepo: SessionRepository = .shared) {
         let doseLog = sessionRepo.fetchDoseLog(forSession: sessionDate)
         let doseEvents = sessionRepo.fetchDoseEvents(forSessionDate: sessionDate)
-        let preSleepAnswers = sessionRepo.fetchMostRecentPreSleepLog(sessionId: sessionId)?.answers
 
-        let plannedDose1 = Self.normalizedDoseAmount(
-            Self.parseDoseAmount(from: doseEvents, eventType: "dose1")
-                ?? Self.plannedDoseAmount(from: preSleepAnswers, eventType: "dose1")
-                ?? Self.defaultDoseAmountMg()
-        )
-        let plannedDose2 = Self.normalizedDoseAmount(
-            Self.parseDoseAmount(from: doseEvents, eventType: "dose2")
-                ?? Self.plannedDoseAmount(from: preSleepAnswers, eventType: "dose2")
-                ?? Self.defaultDoseAmountMg()
-        )
+        // Never prefill planned or default mg into unconfirmed dose reconciliation fields.
+        let recordedDose1 = Self.parseDoseAmount(from: doseEvents, eventType: "dose1").map(Self.normalizedDoseAmount)
+        let recordedDose2 = Self.parseDoseAmount(from: doseEvents, eventType: "dose2").map(Self.normalizedDoseAmount)
 
         loggedDose1Time = doseLog?.dose1Time
         loggedDose2Time = doseLog?.dose2Time
@@ -102,8 +94,8 @@ extension MorningCheckInViewModel {
         reconcileDose2Time = nil
         hasUnconfirmedDose1Draft = false
         hasUnconfirmedDose2Draft = false
-        reconcileDose1AmountMg = plannedDose1
-        reconcileDose2AmountMg = plannedDose2
+        reconcileDose1AmountMg = recordedDose1
+        reconcileDose2AmountMg = recordedDose2
         didConfirmDose1Amount = false
         didConfirmDose2Amount = false
         dose2Reconciliation = .leaveAsIs
@@ -156,9 +148,9 @@ extension MorningCheckInViewModel {
                                  detail: "Confirm the estimate outside the Dose 2 window or clear it to save only your morning answers."))
         }
 
-        // M4: Only persist amount_mg if the user explicitly confirmed/edited the amount.
-        let confirmedDose1Amount = didConfirmDose1Amount ? Self.normalizedDoseAmount(reconcileDose1AmountMg) : nil
-        let confirmedDose2Amount = didConfirmDose2Amount ? Self.normalizedDoseAmount(reconcileDose2AmountMg) : nil
+        // M4: Only persist amount_mg if the user explicitly confirmed/entered an amount.
+        let confirmedDose1Amount = didConfirmDose1Amount ? reconcileDose1AmountMg.map(Self.normalizedDoseAmount) : nil
+        let confirmedDose2Amount = didConfirmDose2Amount ? reconcileDose2AmountMg.map(Self.normalizedDoseAmount) : nil
 
         var lastMutation: MedicationMutationResult?
         if firstSkipped {
@@ -239,33 +231,17 @@ extension MorningCheckInViewModel {
     }
 
     static func parseDoseAmount(from events: [DoseCore.StoredDoseEvent], eventType: String) -> Int? {
-        guard
-            let metadata = events.first(where: { $0.eventType == eventType })?.metadata,
-            let data = metadata.data(using: .utf8),
-            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else {
+        let targetType = CanonicalDoseEventType(canonicalizing: eventType)
+        guard let event = events.first(where: {
+            if let targetType {
+                return CanonicalDoseEventType(canonicalizing: $0.eventType) == targetType
+            }
+            return $0.eventType == eventType
+        }),
+        let amount = DosePatternPresentation.recordedAmountMg(event) else {
             return nil
         }
-        return intValue(from: object["amount_mg"])
-    }
-
-    static func plannedDoseAmount(from answers: PreSleepLogAnswers?, eventType: String) -> Int? {
-        guard let answers else { return nil }
-        if eventType == "dose1", let explicit = answers.plannedDose1Mg {
-            return explicit
-        }
-        if eventType == "dose2", let explicit = answers.plannedDose2Mg {
-            return explicit
-        }
-        guard let total = answers.resolvedPlannedTotalNightlyMg else { return nil }
-        let ratioIndex = eventType == "dose1" ? 0 : 1
-        return Int((Double(total) * answers.resolvedPlannedDoseSplitRatio[ratioIndex]).rounded())
-    }
-
-    static func defaultDoseAmountMg() -> Int {
-        DoseCore.MedicationConfig.nightMedications.first(where: { $0.id != "lumryz" })?.defaultDoseMg
-            ?? DoseCore.MedicationConfig.nightMedications.first?.defaultDoseMg
-            ?? 4500
+        return Int(amount.rounded())
     }
 
     static func normalizedDoseAmount(_ value: Int) -> Int {

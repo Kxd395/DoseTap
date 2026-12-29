@@ -179,8 +179,12 @@ class MorningCheckInViewModel: ObservableObject {
     @Published var reconcileDose1Time: Date? {
         didSet { if reconcileDose1Time != oldValue { outsideWindowEstimateConfirmed = false } }
     }
-    @Published var reconcileDose1AmountMg: Int = 4500 {
-        didSet { if reconcileDose1AmountMg != oldValue { didConfirmDose1Amount = true } }
+    @Published var reconcileDose1AmountMg: Int? = nil {
+        didSet {
+            if reconcileDose1AmountMg != oldValue {
+                didConfirmDose1Amount = reconcileDose1AmountMg != nil
+            }
+        }
     }
     @Published var didConfirmDose1Amount = false
     @Published var dose2Reconciliation: Dose2ReconciliationChoice = .leaveAsIs
@@ -188,8 +192,12 @@ class MorningCheckInViewModel: ObservableObject {
         didSet { if reconcileDose2Time != oldValue { outsideWindowEstimateConfirmed = false } }
     }
     @Published var outsideWindowEstimateConfirmed = false
-    @Published var reconcileDose2AmountMg: Int = 4500 {
-        didSet { if reconcileDose2AmountMg != oldValue { didConfirmDose2Amount = true } }
+    @Published var reconcileDose2AmountMg: Int? = nil {
+        didSet {
+            if reconcileDose2AmountMg != oldValue {
+                didConfirmDose2Amount = reconcileDose2AmountMg != nil
+            }
+        }
     }
     @Published var didConfirmDose2Amount = false
 
@@ -330,11 +338,11 @@ class MorningCheckInViewModel: ObservableObject {
     }
 
     var reconcileDose1NeedsWarning: Bool {
-        reconcileDose1AmountMg > Self.doseWarningThresholdMg
+        (reconcileDose1AmountMg ?? 0) > Self.doseWarningThresholdMg
     }
 
     var reconcileDose2NeedsWarning: Bool {
-        reconcileDose2AmountMg > Self.doseWarningThresholdMg
+        (reconcileDose2AmountMg ?? 0) > Self.doseWarningThresholdMg
     }
 
     var effectiveDose2Status: Dose2ReconciliationChoice? {

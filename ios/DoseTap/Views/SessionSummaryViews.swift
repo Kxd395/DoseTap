@@ -5,11 +5,16 @@ import DoseCore
 struct CompactSessionSummary: View {
     @ObservedObject var core: DoseTapCore
     @ObservedObject var eventLogger: EventLogger
-    @ObservedObject private var sessionRepo = SessionRepository.shared
+    @ObservedObject var sessionRepo: SessionRepository
     @EnvironmentObject var undoState: UndoStateManager
     @State private var showEventsPopover = false
     @State private var doseEvents: [StoredDoseEvent] = []
-    @State private var preSleepLog: StoredPreSleepLog?
+
+    init(core: DoseTapCore, eventLogger: EventLogger, sessionRepo: SessionRepository = .shared) {
+        self.core = core
+        self.eventLogger = eventLogger
+        self._sessionRepo = ObservedObject(wrappedValue: sessionRepo)
+    }
     
     var body: some View {
         HStack(spacing: 16) {
@@ -125,66 +130,33 @@ struct CompactSessionSummary: View {
         return .gray
     }
 
+    /// Displays only explicitly recorded positive finite `amount_mg` metadata.
+    /// Never falls back to a pre-sleep planned amount or default when unknown.
+    static func recordedAmountMg(for eventType: CanonicalDoseEventType, in doseEvents: [StoredDoseEvent]) -> Double? {
+        guard eventType.countsAsTakenDose,
+              let event = doseEvents.first(where: { CanonicalDoseEventType(canonicalizing: $0.eventType) == eventType }) else {
+            return nil
+        }
+        return DosePatternPresentation.recordedAmountMg(event)
+    }
+
+    static func recordedAmountText(for eventType: CanonicalDoseEventType, in doseEvents: [StoredDoseEvent]) -> String? {
+        guard let amount = recordedAmountMg(for: eventType, in: doseEvents) else { return nil }
+        return "\(amount.formatted(.number.grouping(.automatic))) mg"
+    }
+
     private var dose1AmountText: String? {
         guard core.dose1Time != nil || core.isDose1TimeUnknown else { return nil }
-        return plannedAmountText(for: "dose1")
+        return Self.recordedAmountText(for: .dose1, in: doseEvents)
     }
 
     private var dose2AmountText: String? {
         guard core.dose2Time != nil || core.isDose2TimeUnknown else { return nil }
-        return plannedAmountText(for: "dose2")
+        return Self.recordedAmountText(for: .dose2, in: doseEvents)
     }
 
     private func loadDoseContext() {
         doseEvents = sessionRepo.fetchDoseEventsForActiveSession()
-        let sessionKey = sessionRepo.preSleepDisplaySessionKey()
-        preSleepLog = sessionRepo.fetchMostRecentPreSleepLog(sessionId: sessionKey)
-    }
-
-    private func plannedAmountText(for eventType: String) -> String? {
-        if let amount = amountFromMetadata(for: eventType) {
-            return "\(amount.formatted(.number.grouping(.automatic))) mg"
-        }
-
-        guard let answers = preSleepLog?.answers else { return nil }
-        let plannedAmount: Int?
-        if eventType == "dose1" {
-            if let explicit = answers.plannedDose1Mg {
-                plannedAmount = explicit
-            } else if let total = answers.resolvedPlannedTotalNightlyMg {
-                plannedAmount = Int((Double(total) * answers.resolvedPlannedDoseSplitRatio[0]).rounded())
-            } else {
-                plannedAmount = nil
-            }
-        } else {
-            if let explicit = answers.plannedDose2Mg {
-                plannedAmount = explicit
-            } else if let total = answers.resolvedPlannedTotalNightlyMg {
-                plannedAmount = Int((Double(total) * answers.resolvedPlannedDoseSplitRatio[1]).rounded())
-            } else {
-                plannedAmount = nil
-            }
-        }
-        guard let plannedAmount else { return nil }
-        return "\(plannedAmount.formatted(.number.grouping(.automatic))) mg"
-    }
-
-    private func amountFromMetadata(for eventType: String) -> Int? {
-        guard
-            let metadata = doseEvents.first(where: { $0.eventType == eventType })?.metadata,
-            let data = metadata.data(using: .utf8),
-            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else {
-            return nil
-        }
-
-        if let value = json["amount_mg"] as? Int {
-            return value
-        }
-        if let value = json["amount_mg"] as? Double {
-            return Int(value.rounded())
-        }
-        return nil
     }
 }
 
@@ -388,9 +360,14 @@ struct CompactSummaryItem: View {
 struct SessionSummaryCard: View {
     @ObservedObject var core: DoseTapCore
     let eventCount: Int
-    @ObservedObject private var sessionRepo = SessionRepository.shared
+    @ObservedObject var sessionRepo: SessionRepository
     @State private var doseEvents: [StoredDoseEvent] = []
-    @State private var preSleepLog: StoredPreSleepLog?
+
+    init(core: DoseTapCore, eventCount: Int, sessionRepo: SessionRepository = .shared) {
+        self.core = core
+        self.eventCount = eventCount
+        self._sessionRepo = ObservedObject(wrappedValue: sessionRepo)
+    }
     
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -461,64 +438,16 @@ struct SessionSummaryCard: View {
 
     private var dose1AmountText: String? {
         guard core.dose1Time != nil || core.isDose1TimeUnknown else { return nil }
-        return plannedAmountText(for: "dose1")
+        return CompactSessionSummary.recordedAmountText(for: .dose1, in: doseEvents)
     }
 
     private var dose2AmountText: String? {
         guard core.dose2Time != nil || core.isDose2TimeUnknown else { return nil }
-        return plannedAmountText(for: "dose2")
+        return CompactSessionSummary.recordedAmountText(for: .dose2, in: doseEvents)
     }
 
     private func loadDoseContext() {
         doseEvents = sessionRepo.fetchDoseEventsForActiveSession()
-        let sessionKey = sessionRepo.preSleepDisplaySessionKey()
-        preSleepLog = sessionRepo.fetchMostRecentPreSleepLog(sessionId: sessionKey)
-    }
-
-    private func plannedAmountText(for eventType: String) -> String? {
-        if let amount = amountFromMetadata(for: eventType) {
-            return "\(amount.formatted(.number.grouping(.automatic))) mg"
-        }
-
-        guard let answers = preSleepLog?.answers else { return nil }
-        let plannedAmount: Int?
-        if eventType == "dose1" {
-            if let explicit = answers.plannedDose1Mg {
-                plannedAmount = explicit
-            } else if let total = answers.resolvedPlannedTotalNightlyMg {
-                plannedAmount = Int((Double(total) * answers.resolvedPlannedDoseSplitRatio[0]).rounded())
-            } else {
-                plannedAmount = nil
-            }
-        } else {
-            if let explicit = answers.plannedDose2Mg {
-                plannedAmount = explicit
-            } else if let total = answers.resolvedPlannedTotalNightlyMg {
-                plannedAmount = Int((Double(total) * answers.resolvedPlannedDoseSplitRatio[1]).rounded())
-            } else {
-                plannedAmount = nil
-            }
-        }
-        guard let plannedAmount else { return nil }
-        return "\(plannedAmount.formatted(.number.grouping(.automatic))) mg"
-    }
-
-    private func amountFromMetadata(for eventType: String) -> Int? {
-        guard
-            let metadata = doseEvents.first(where: { $0.eventType == eventType })?.metadata,
-            let data = metadata.data(using: .utf8),
-            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else {
-            return nil
-        }
-
-        if let value = json["amount_mg"] as? Int {
-            return value
-        }
-        if let value = json["amount_mg"] as? Double {
-            return Int(value.rounded())
-        }
-        return nil
     }
 }
 

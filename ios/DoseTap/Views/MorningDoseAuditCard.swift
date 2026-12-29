@@ -369,25 +369,120 @@ struct MorningDoseAuditCard: View {
     @ViewBuilder
     private func amountEditor(
         label: String,
-        amountMg: Binding<Int>,
+        amountMg: Binding<Int?>,
         confirmed: Binding<Bool>,
-        needsWarning: Bool
+        needsWarning _: Bool
     ) -> some View {
-        Toggle("Record specific dose amount (optional)", isOn: confirmed)
+        OptionalDoseAmountEditor(
+            label: label,
+            confirmed: confirmed,
+            amountMg: amountMg,
+            warningThresholdMg: 9_000,
+            accessibilityPrefix: label.lowercased().replacingOccurrences(of: " ", with: "-")
+        )
+    }
+}
+
+/// Explicit optional mg entry. Never prefills a planned dose or default amount;
+/// leaving the field blank keeps the recorded amount unknown (`nil`).
+struct OptionalDoseAmountEditor: View {
+    static let minDoseAmountMg = 250
+    static let maxDoseAmountMg = 20_000
+
+    let label: String
+    @Binding var confirmed: Bool
+    @Binding var amountMg: Int?
+    var warningThresholdMg: Int? = 9_000
+    var accessibilityPrefix: String = "dose"
+    @State private var rawText = ""
+
+    static func parseEnteredAmountMg(_ text: String) -> Int? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: "")
+        guard !trimmed.isEmpty, trimmed.allSatisfy(\.isNumber), let value = Int(trimmed),
+              (minDoseAmountMg...maxDoseAmountMg).contains(value) else {
+            return nil
+        }
+        return value
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("Record specific dose amount (optional)", isOn: Binding(
+                get: { confirmed },
+                set: { enabled in
+                    confirmed = enabled
+                    if !enabled {
+                        amountMg = nil
+                        rawText = ""
+                    } else if let existing = amountMg {
+                        rawText = "\(existing)"
+                    }
+                }
+            ))
             .font(.subheadline)
-        if confirmed.wrappedValue {
-            Stepper(value: amountMg, in: 250...20_000, step: 250) {
-                HStack {
+            .accessibilityIdentifier("\(accessibilityPrefix)-amount-toggle")
+
+            if confirmed {
+                HStack(spacing: 8) {
                     Text(label)
                     Spacer()
-                    Text("\(amountMg.wrappedValue.formatted(.number.grouping(.automatic))) mg")
+                    TextField("mg taken", text: Binding(
+                        get: { rawText },
+                        set: { newValue in
+                            rawText = newValue
+                            amountMg = Self.parseEnteredAmountMg(newValue)
+                        }
+                    ))
+                    .keyboardType(.numberPad)
+                    .multilineTextAlignment(.trailing)
+                    .frame(maxWidth: 120)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("\(label) in milligrams")
+                    .accessibilityIdentifier("\(accessibilityPrefix)-amount-input")
+                    Text("mg")
                         .foregroundStyle(.secondary)
                 }
+
+                if let value = amountMg {
+                    Stepper(value: Binding(
+                        get: { value },
+                        set: { updated in
+                            amountMg = updated
+                            rawText = "\(updated)"
+                        }
+                    ), in: Self.minDoseAmountMg...Self.maxDoseAmountMg, step: 250) {
+                        Text("Confirmed: \(value.formatted(.number.grouping(.automatic))) mg")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let threshold = warningThresholdMg, value > threshold {
+                        Text("\(label) is above \(threshold.formatted(.number.grouping(.automatic))) mg. Double-check before saving.")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                } else if rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text("Amount stays unknown until you enter a value.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Enter a whole number from \(Self.minDoseAmountMg) to \(Self.maxDoseAmountMg.formatted(.number.grouping(.automatic))) mg.")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
             }
-            if needsWarning {
-                Text("\(label) is above 9,000 mg. Double-check before saving.")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
+        }
+        .onAppear {
+            if let existing = amountMg {
+                rawText = "\(existing)"
+            }
+        }
+        .onChange(of: amountMg) { newValue in
+            let expected = newValue.map(String.init) ?? ""
+            if newValue != nil && rawText != expected {
+                rawText = expected
+            } else if newValue == nil && Self.parseEnteredAmountMg(rawText) != nil {
+                rawText = ""
             }
         }
     }

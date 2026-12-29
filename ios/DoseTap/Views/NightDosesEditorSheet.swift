@@ -47,13 +47,13 @@ struct NightDosesEditorSheet: View {
     @State private var dose1Time: Date = Date()
     @State private var dose1Approximate = false
     @State private var dose1ConfirmAmount = false
-    @State private var dose1AmountMg = 4500
+    @State private var dose1AmountMg: Int? = nil
 
     @State private var dose2Mode: Dose2Mode = .unrecorded
     @State private var dose2Time: Date = Date()
     @State private var dose2Approximate = false
     @State private var dose2ConfirmAmount = false
-    @State private var dose2AmountMg = 4500
+    @State private var dose2AmountMg: Int? = nil
 
     @State private var reason = ""
     @State private var outsideWindowConfirmed = false
@@ -486,19 +486,14 @@ struct NightDosesEditorSheet: View {
     }
 
     @ViewBuilder
-    private func amountRow(label: String, enabled: Binding<Bool>, amountMg: Binding<Int>) -> some View {
-        Toggle("Record specific amount (optional)", isOn: enabled)
-            .font(.subheadline)
-        if enabled.wrappedValue {
-            Stepper(value: amountMg, in: 250...20_000, step: 250) {
-                HStack {
-                    Text(label)
-                    Spacer()
-                    Text("\(amountMg.wrappedValue.formatted(.number.grouping(.automatic))) mg")
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
+    private func amountRow(label: String, enabled: Binding<Bool>, amountMg: Binding<Int?>) -> some View {
+        OptionalDoseAmountEditor(
+            label: label,
+            confirmed: enabled,
+            amountMg: amountMg,
+            warningThresholdMg: 9_000,
+            accessibilityPrefix: label.lowercased().replacingOccurrences(of: " ", with: "-")
+        )
     }
 
     // MARK: - Summary Helpers
@@ -574,6 +569,7 @@ struct NightDosesEditorSheet: View {
         dose1Time = clampToBounds(movedTime.addingTimeInterval(-target))
         dose1Approximate = true
         dose1ConfirmAmount = false
+        dose1AmountMg = nil
         if reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             reason = "Logged Dose 2 as Dose 1"
         }
@@ -604,6 +600,10 @@ struct NightDosesEditorSheet: View {
             review = snapshot
             loadError = nil
 
+            dose1ConfirmAmount = false
+            dose1AmountMg = nil
+            dose2ConfirmAmount = false
+            dose2AmountMg = nil
             let defaultD1 = clampToBounds(bounds.lowerBound.addingTimeInterval(6 * 3600)) // 22:00
             let defaultTarget = Double(container.sessionRepository.activeDoseTargetMinutes) * 60
             let defaultD2 = clampToBounds(defaultD1.addingTimeInterval(defaultTarget))
