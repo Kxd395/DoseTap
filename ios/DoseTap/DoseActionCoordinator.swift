@@ -520,7 +520,100 @@ final class DoseActionCoordinator: ObservableObject {
         )
     }
 
+    /// A single-use review for a reported exception, never permission to take a dose.
+    struct BedtimeDose2Review: Identifiable, Equatable {
+        let id = UUID()
+        let sessionId: String
+        let sessionDate: String
+        let dose1Time: Date
+        let openedAt: Date
+        let wasSkipped: Bool
+        let skipOnly: Bool
+        fileprivate let surface: RegistrationSurface
+        fileprivate let events: [StoredDoseEvent]
+        fileprivate let generation: UInt
+        fileprivate let schedule: WorkWakeSchedule?
+        fileprivate let target: Int
+
+        func warning(at occurrence: Date) -> WorkWakeWarning? {
+            schedule?.warning(sessionId: sessionId, sessionDate: sessionDate, dose1: dose1Time,
+                              now: occurrence, doseTargetMinutes: target, retrospective: true)
+        }
+    }
+
+    private var pendingBedtimeReview: BedtimeDose2Review?
+
+    func prepareBedtimeDose2Review(skipOnly: Bool = false, surface: RegistrationSurface = .tonightButton) -> BedtimeDose2Review? {
+        guard let repo = sessionRepo else { return nil }
+        repo.refreshForTimeChange()
+        let now = dateProvider.now()
+        guard let id = repo.activeSessionId, let date = repo.activeSessionDate,
+              let first = repo.dose1TimeForReminders, first < now,
+              repo.activeSessionEnd == nil, repo.wakeFinalTime == nil, !repo.checkInCompleted,
+              repo.dose2Time == nil, !skipOnly || !repo.dose2Skipped else { return nil }
+        let events = repo.fetchDoseEventsForActiveSession()
+        guard !events.isEmpty else { return nil }
+        let timing = MedicationTiming.classify(dose1: first, dose2: now)
+        guard skipOnly || repo.dose2Skipped || timing == .early || timing == .late else { return nil }
+        let review = BedtimeDose2Review(
+            sessionId: id, sessionDate: date, dose1Time: first, openedAt: now,
+            wasSkipped: repo.dose2Skipped, skipOnly: skipOnly, surface: surface,
+            events: events, generation: repo.dataResetGeneration,
+            schedule: skipOnly ? nil : try? repo.workWakeSchedule(), target: repo.activeDoseTargetMinutes)
+        pendingBedtimeReview = review
+        pendingDose2Confirmation = nil
+        return review
+    }
+
+    func cancelBedtimeDose2Review(_ review: BedtimeDose2Review) {
+        if pendingBedtimeReview == review { pendingBedtimeReview = nil }
+    }
+
+    private func consumeBedtimeReview(_ review: BedtimeDose2Review) -> Bool {
+        guard pendingBedtimeReview == review, let repo = sessionRepo else { return false }
+        pendingBedtimeReview = nil
+        repo.refreshForTimeChange()
+        return repo.dataResetGeneration == review.generation &&
+            repo.activeSessionId == review.sessionId && repo.activeSessionDate == review.sessionDate &&
+            repo.dose1TimeForReminders == review.dose1Time && repo.activeSessionEnd == nil &&
+            repo.wakeFinalTime == nil && !repo.checkInCompleted && repo.dose2Time == nil &&
+            repo.dose2Skipped == review.wasSkipped && repo.fetchDoseEventsForActiveSession() == review.events
+    }
+
+    func markBedtimeDose2Missed(_ review: BedtimeDose2Review) async -> ActionResult {
+        guard consumeBedtimeReview(review), !review.wasSkipped else {
+            return .blocked(reason: "This review expired. Reopen Tonight to check the current record.")
+        }
+        return await skipDose(surface: review.surface)
+    }
+
+    func confirmBedtimeDose2(_ review: BedtimeDose2Review, occurrence: Date? = nil,
+                             wakeMethod: Dose2WakeKind? = nil, warning: WorkWakeWarning? = nil) async -> ActionResult {
+        guard consumeBedtimeReview(review), !review.skipOnly, let repo = sessionRepo else {
+            return .blocked(reason: "This review expired. Reopen Tonight to check the current record.")
+        }
+        let now = dateProvider.now()
+        let actual = occurrence ?? now
+        guard actual.timeIntervalSince1970.isFinite, actual > review.dose1Time, actual <= now else {
+            return .blocked(reason: "Choose a time after Dose 1 and no later than now.")
+        }
+        guard MedicationTiming.classify(dose1: review.dose1Time, dose2: now)
+                == MedicationTiming.classify(dose1: review.dose1Time, dose2: review.openedAt) else {
+            return .blocked(reason: "The window changed. Reopen Tonight to check the timing.")
+        }
+        guard let schedule = try? repo.workWakeSchedule(), review.schedule != nil,
+              review.warning(at: actual) == warning,
+              schedule.warning(sessionId: review.sessionId, sessionDate: review.sessionDate,
+                               dose1: review.dose1Time, now: actual, doseTargetMinutes: repo.activeDoseTargetMinutes,
+                               retrospective: true) == warning else {
+            return .blocked(reason: "Your work schedule needs review. Reopen Tonight before recording.")
+        }
+        return await recordOccurrence(at: actual, decisionTime: now, warningConfirmed: true,
+                                      acknowledgedWorkWarning: warning, surface: review.surface, wakeMethod: wakeMethod)
+    }
+
     func cancelDose2Confirmation(_ confirmation: Dose2Confirmation? = nil) {
+        if confirmation == nil { pendingBedtimeReview = nil }
         if confirmation == nil || pendingDose2Confirmation == confirmation {
             pendingDose2Confirmation = nil
         }
@@ -688,6 +781,7 @@ final class DoseActionCoordinator: ObservableObject {
                     workWarning: workWarning, reason: reason, reasonNotes: reasonNotes,
                     surface: surface
                 )
+                pendingBedtimeReview = nil
                 pendingDose2Confirmation = confirmation
                 return .needsConfirm(.dose2Record(confirmation))
             }
@@ -735,11 +829,20 @@ final class DoseActionCoordinator: ObservableObject {
         surface: RegistrationSurface = .tonightButton,
         wakeMethod: Dose2WakeKind? = nil
     ) async -> ActionResult {
+        await recordOccurrence(at: occurrenceTime, decisionTime: dateProvider.now(), warningConfirmed: warningConfirmed,
+                               acknowledgedWorkWarning: acknowledgedWorkWarning, reason: reason, reasonNotes: reasonNotes,
+                               surface: surface, wakeMethod: wakeMethod)
+    }
+
+    private func recordOccurrence(
+        at occurrenceTime: Date, decisionTime: Date, warningConfirmed: Bool,
+        acknowledgedWorkWarning: WorkWakeWarning?, reason: String? = nil, reasonNotes: String? = nil,
+        surface: RegistrationSurface, wakeMethod: Dose2WakeKind?
+    ) async -> ActionResult {
         guard sessionRepo != nil else {
             return .blocked(reason: "Session store unavailable")
         }
 
-        let decisionTime = dateProvider.now()
         let input = registrationInput(surface: surface, at: decisionTime)
 
         switch DoseRegistrationPolicy.evaluateRetrospectiveDose2(
@@ -882,7 +985,8 @@ final class DoseActionCoordinator: ObservableObject {
 
         let diagnosticActionId = UUID().uuidString
         let diagnosticSessionId = sessionRepo.currentSessionIdString()
-        await DiagnosticLogger.shared.logDoseAction(
+        // Do not suspend between the final consent check and the SQLite transaction.
+        async let attempted: Void = DiagnosticLogger.shared.logDoseAction(
             .doseActionAttempted,
             sessionId: diagnosticSessionId,
             actionId: diagnosticActionId,
@@ -894,6 +998,7 @@ final class DoseActionCoordinator: ObservableObject {
             reasonNotes: reasonNotes,
             surface: surface
         )
+        await attempted
         await logDoseMutationResult(
             mutationResult,
             sessionId: diagnosticSessionId,
@@ -943,7 +1048,8 @@ final class DoseActionCoordinator: ObservableObject {
         let diagnosticActionId = UUID().uuidString
         let diagnosticSessionId = sessionRepo.currentSessionIdString()
         let diagnosticAction = isEarly ? "dose2_early" : (isLate ? "dose2_late" : "dose2")
-        await DiagnosticLogger.shared.logDoseAction(
+        // Do not suspend between the final consent check and the SQLite transaction.
+        async let attempted: Void = DiagnosticLogger.shared.logDoseAction(
             .doseActionAttempted,
             sessionId: diagnosticSessionId,
             actionId: diagnosticActionId,
@@ -961,6 +1067,7 @@ final class DoseActionCoordinator: ObservableObject {
             reason: reason,
             reasonNotes: reasonNotes, wakeMethod: wakeMethod
         )
+        await attempted
         await logDoseMutationResult(
             mutationResult,
             sessionId: diagnosticSessionId,
@@ -1005,7 +1112,8 @@ final class DoseActionCoordinator: ObservableObject {
 
         let diagnosticActionId = UUID().uuidString
         let diagnosticSessionId = sessionRepo.currentSessionIdString()
-        await DiagnosticLogger.shared.logDoseAction(
+        // Do not suspend between the final consent check and the SQLite transaction.
+        async let attempted: Void = DiagnosticLogger.shared.logDoseAction(
             .doseActionAttempted,
             sessionId: diagnosticSessionId,
             actionId: diagnosticActionId,
@@ -1019,6 +1127,7 @@ final class DoseActionCoordinator: ObservableObject {
             reason: reason,
             reasonNotes: reasonNotes
         )
+        await attempted
         await logDoseMutationResult(
             mutationResult,
             sessionId: diagnosticSessionId,
