@@ -174,7 +174,6 @@ class UserSettingsManager: ObservableObject {
     
     // MARK: - Privacy
     @AppStorage("analytics_enabled") var analyticsEnabled: Bool = false
-    @AppStorage("crash_reports_enabled") var crashReportsEnabled: Bool = true
     
     // MARK: - Diagnostic Logging
     /// Master toggle for diagnostic logging (Tier 1 + Tier 2).
@@ -751,7 +750,7 @@ extension UserSettingsManager {
         
         // Privacy
         analyticsEnabled = false
-        crashReportsEnabled = true
+        UserDefaults.standard.removeObject(forKey: "crash_reports_enabled")
         
         #if DEBUG
         settingsManagerLog.debug("UserSettingsManager reset to defaults")

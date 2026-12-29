@@ -23,7 +23,11 @@ The Store edition requests exclusion of the live diary and associated SQLite fil
 
 Medication selection starts empty. Record only confirmed amounts. Stock, prescriptions and preparation amounts do not replace a dose log. An automatic call-by estimate requires a currently effective confirmed plan and known usable stock. An unavailable estimate cannot schedule a placeholder reminder. A separately chosen calendar reminder remains available.
 
+If DoseTap cannot read dose history, it clears the estimate, preserves any pending automatic reminder and follow-up, and asks the user to retry. Manual reminders can still use their chosen date. An earlier-date suggestion requires a successful history read.
+
 ## No alarm reminder choice
+
+Turning off Enable Dose Notifications removes the app's Dose 2 notification requests and verifies their removal. An authorized AlarmKit wake is independent. The switch does not turn off AlarmKit or supply reminders.
 
 Dose 1 reminder choice: the existing interval pills are followed by **No alarm**.
 This is an explicit tonight-only opt-out from the active session's Dose 2 wake,
@@ -681,11 +685,13 @@ unresolved save failure retains its separate retry/discard guidance. The owner
 report of intermittent untappable controls is tracked under DOSETAP-72;
 simulator verification does not establish its exact phone cause.
 
-Quick-log success, list insertion, cooldown and haptics follow a committed SQLite write. A new active session and its first quick log commit together; failed writes leave both absent. Final wake and its finalizing state also commit together. Failed manual entries retain their fields, while a failed quick tap retains its occurrence for an explicit same-session retry. If that session changes, retry is cleared, the unsaved occurrence stays visible for History review, and new quick logs remain usable. Alternate final-wake logs share the finalizing transaction. Siri, deep links and Flic report failure instead of success. Medication names remain outside the quick-log route.
+Quick-log success, list insertion, cooldown and haptics follow a committed SQLite write. A new active session and its first quick log commit together. Failed writes leave both absent. Final wake and its finalizing state also commit together. Failed manual entries retain their fields. Ordinary quick taps retain their occurrence for an explicit same-session retry until the session changes or the diary is replaced. A failed final wake requires fresh confirmation. Medication names remain outside the quick-log route.
 
 General medication entries report storage failure separately from duplicate review. The picker retains unsaved entries and explicit duplicate consent, removes only committed entries from a partially saved batch, and dismisses only when every entry commits. Retrying a failed batch must not replay its saved prefix. These entries do not change Dose 1/2 state or alarms. Deletion/edit failure handling, export preservation and staging sync acceptance remain separate work.
 
-Siri and Shortcuts require local device authentication before reading dose status or logging a sleep event. Sleep shortcuts use the same event logger and cooldowns as Tonight. Final wake requires explicit confirmation and a fresh check of the session identity and reset generation. Cancelling the prompt leaves the night unchanged.
+Siri and Shortcuts require local device authentication before reading dose status or logging a sleep event. Sleep shortcuts use the same event logger and cooldowns as Tonight. Final wake requires explicit confirmation. DoseTap refreshes the treatment day and checks the medication record before and after the prompt. A changed session, replaced diary, unreadable record or cancellation prevents the write. A deep link or Flic gesture can only direct the user to confirm Wake Up in Tonight.
+
+Once final wake is saved for the current Dose 1, DoseTap verifies removal of the night's Dose 2 reminders. If verification fails it keeps the wake and warns the user. Reconciliation and Snooze cannot rearm that ended night. A wake before a later Dose 1 cannot cancel the new night's reminders. This action leaves medication outcomes and future reminder preferences unchanged.
 
 The iPhone Store edition keeps the alarm schedule, the session-specific No alarm choice and the initial alarm event identifier with the protected diary preferences. A boolean restore guard remains available during startup to block scheduling before protected storage can be verified. An unreadable choice requires a retry. Ordinary notification authorization and AlarmKit authorization are checked separately.
 

@@ -27,6 +27,9 @@ final class SessionRepositoryTests: XCTestCase {
     func testShortcutsRequireAuthenticationAndShareCooldownAndFinalWakeConfirmation() async throws {
         XCTAssertEqual(CheckDoseStatusIntent.authenticationPolicy, .requiresLocalDeviceAuthentication)
         XCTAssertEqual(LogSleepEventIntent.authenticationPolicy, .requiresLocalDeviceAuthentication)
+        let previous = UserSettingsManager.shared.cooldownWakeUp
+        defer { UserSettingsManager.shared.cooldownWakeUp = previous }
+        UserSettingsManager.shared.cooldownWakeUp = 600
         let now = Date()
         let repo = SessionRepository(storage: .inMemory(), clock: { now })
         let logger = EventLogger(sessionRepo: repo, clock: { now })
@@ -40,14 +43,58 @@ final class SessionRepositoryTests: XCTestCase {
             XCTFail("Cancelled confirmation returned normally")
         } catch is CancellationError { }
         XCTAssertNil(repo.wakeFinalTime)
-        var confirmations = 0
-        let saved = try await LogSleepEventIntent.record(.wakeFinal, in: repo, logger: logger) { confirmations += 1 }
+        var confirmations = 0, cleanups = 0
+        let saved = try await LogSleepEventIntent.record(.wakeFinal, in: repo, logger: logger, finalWakeCommitted: { id, time in
+            cleanups += 1
+            XCTAssertEqual(confirmations, 1)
+            XCTAssertEqual(id, repo.activeSessionId)
+            XCTAssertEqual(time, repo.wakeFinalTime)
+            XCTAssertNotNil(time)
+        }) { confirmations += 1 }
         XCTAssertTrue(saved)
         XCTAssertEqual(confirmations, 1)
+        XCTAssertEqual(cleanups, 1)
         XCTAssertNotNil(repo.wakeFinalTime)
         XCTAssertTrue(logger.isOnCooldown("Wake Up"))
+        XCTAssertEqual(logger.cooldownEnd(for: "Wake Up"), now.addingTimeInterval(600))
         XCTAssertNil(repo.dose1Time)
         XCTAssertNil(repo.dose2Time)
+    }
+
+    func testFinalWakeShortcutRefreshesBeforeReviewAndRejectsAChangedNight() async throws {
+        let store = EventStorage.inMemory()
+        var now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-24T17:59:00Z"))
+        let repo = SessionRepository(storage: store, clock: { now }, timeZoneProvider: { .gmt })
+        let logger = EventLogger(sessionRepo: repo, clock: { now })
+        let priorDay = repo.currentSessionIdString()
+        now = now.addingTimeInterval(120)
+        var prompts = 0
+        let saved = try await LogSleepEventIntent.record(.wakeFinal, in: repo, logger: logger) {
+            prompts += 1
+            XCTAssertNotEqual(repo.currentSessionIdString(), priorDay)
+            now = now.addingTimeInterval(86400)
+        }
+        XCTAssertEqual(prompts, 1)
+        XCTAssertFalse(saved)
+        XCTAssertNil(repo.wakeFinalTime)
+        XCTAssertTrue(repo.fetchTonightSleepEvents().isEmpty)
+        XCTAssertFalse(logger.isOnCooldown("Wake Up"))
+    }
+
+    func testFinalWakeShortcutDoesNotPromptWhenMedicationRecordsAreUnreadable() async throws {
+        let store = EventStorage.inMemory()
+        let now = Date()
+        let repo = SessionRepository(storage: store, clock: { now })
+        XCTAssertTrue(repo.setDose1Time(now.addingTimeInterval(-60)).isCommitted)
+        let logger = EventLogger(sessionRepo: repo, clock: { now })
+        XCTAssertEqual(sqlite3_exec(store.db, "ALTER TABLE dose_events RENAME TO unavailable", nil, nil, nil), SQLITE_OK)
+        let saved = try await LogSleepEventIntent.record(.wakeFinal, in: repo, logger: logger) {
+            XCTFail("A failed read cannot authorize a wake confirmation")
+        }
+        XCTAssertFalse(saved)
+        XCTAssertTrue(repo.lastStorageReadFailed)
+        XCTAssertNil(repo.wakeFinalTime)
+        XCTAssertFalse(logger.isOnCooldown("Wake Up"))
     }
 
     func test_quickLogsBeforeDose1AndBeforeDose2WindowKeepMedicationSeparate() {
@@ -72,6 +119,28 @@ final class SessionRepositoryTests: XCTestCase {
         XCTAssertNil(repository.dose2Time)
         XCTAssertEqual(repository.fetchDoseEvents(forSessionDate: "2026-09-24").map(\.eventType), ["dose1"])
         XCTAssertEqual(store.fetchSleepEvents(forSession: "2026-09-24").count, 5)
+    }
+
+    func testFailedFinalWakeCannotCommitThroughGenericRetryAfterStorageRecovers() async throws {
+        let store = EventStorage.inMemory(), now = Date()
+        let repo = SessionRepository(storage: store, clock: { now })
+        let logger = EventLogger(sessionRepo: repo, clock: { now })
+        XCTAssertTrue(repo.setDose1Time(now.addingTimeInterval(-1800)).isCommitted)
+        XCTAssertEqual(sqlite3_exec(store.db, "CREATE TRIGGER reject_wake BEFORE INSERT ON sleep_events BEGIN SELECT RAISE(ABORT,'test'); END", nil, nil, nil), SQLITE_OK)
+        let saved = try await LogSleepEventIntent.record(.wakeFinal, in: repo, logger: logger, finalWakeCommitted: { _, _ in
+            XCTFail("A failed write must leave the alarm alone")
+        }) {}
+        XCTAssertFalse(saved)
+        XCTAssertFalse(logger.canRetryFailedEvent)
+        XCTAssertTrue(logger.saveError?.contains("Confirm Wake Up") == true)
+        XCTAssertEqual(sqlite3_exec(store.db, "DROP TRIGGER reject_wake", nil, nil, nil), SQLITE_OK)
+        logger.retryFailedEvent()
+        XCTAssertNil(repo.wakeFinalTime)
+        XCTAssertFalse(logger.isOnCooldown("Wake Up"))
+        let confirmed = try await LogSleepEventIntent.record(.wakeFinal, in: repo, logger: logger) {}
+        XCTAssertTrue(confirmed)
+        XCTAssertNotNil(repo.wakeFinalTime)
+        XCTAssertNil(logger.saveError)
     }
 
     func test_quickLogFailureRollsBackNewSessionAndRetryPersistsExactlyOnce() throws {

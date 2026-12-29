@@ -243,7 +243,12 @@ struct LogSleepEventIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let saved = try await Self.record(eventType, in: .shared, logger: .shared) {
+        let repo = SessionRepository.shared
+        var cleanupWarning: String?
+        let saved = try await Self.record(eventType, in: repo, logger: .shared, finalWakeCommitted: { sessionId, wakeTime in
+            let cleanup = await AlarmService.shared.completeFinalWake(in: repo, sessionId: sessionId, wakeTime: wakeTime)
+            cleanupWarning = cleanup.warning
+        }) {
             let prompt: IntentDialog = "Log your final wake and end this sleep session?"
             if #available(iOS 18.0, *) {
                 try await requestConfirmation(dialog: prompt)
@@ -254,24 +259,38 @@ struct LogSleepEventIntent: AppIntent {
         guard saved else {
             return .result(dialog: "Event not saved. Try again in DoseTap.")
         }
+        if let cleanupWarning {
+            return .result(dialog: "Wake saved. \(cleanupWarning)")
+        }
         intentLog.info("Siri logged a sleep event")
         return .result(dialog: "Logged \(EventType(eventType.rawValue).displayName).")
     }
 
     @MainActor
     static func record(_ event: SleepEventTypeEnum, in repo: SessionRepository, logger: EventLogger,
+                       finalWakeCommitted: @MainActor (String?, Date?) async -> Void = { _, _ in },
                        confirmFinalWake: () async throws -> Void) async throws -> Bool {
+        // A background shortcut can outlive the treatment day or a restore.
+        repo.refreshForTimeChange()
+        guard !repo.lastStorageReadFailed, !repo.hasUnprojectedMedicationEvidence else { return false }
         let name = EventType(event.rawValue).displayName
         guard !logger.isOnCooldown(name) else { return false }
         if event == .wakeFinal {
             let session = repo.currentSessionIdString(), revision = repo.dataResetGeneration
             guard repo.wakeFinalTime == nil, !repo.checkInCompleted else { return false }
             try await confirmFinalWake()
-            guard repo.currentSessionIdString() == session, repo.dataResetGeneration == revision,
+            repo.refreshForTimeChange()
+            guard !repo.lastStorageReadFailed, !repo.hasUnprojectedMedicationEvidence,
+                  repo.currentSessionIdString() == session, repo.dataResetGeneration == revision,
                   repo.wakeFinalTime == nil, !repo.checkInCompleted else { return false }
         }
         let interval = event == .wakeFinal ? EventLogger.finalWakeCooldown : UserSettingsManager.shared.cooldown(for: name)
-        return logger.logEvent(name: name, color: .gray, cooldownSeconds: interval)
+        let saved = logger.logEvent(name: name, color: .gray, cooldownSeconds: interval)
+        if saved, event == .wakeFinal {
+            // Bind cleanup to this commit before another actor turn can switch nights.
+            await finalWakeCommitted(repo.activeSessionId, repo.wakeFinalTime)
+        }
+        return saved
     }
 }
 

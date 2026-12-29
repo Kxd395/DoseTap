@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep saved diary records available on the phone. The iPhone Store edition requests exclusion from iOS device backup and explains recovery with a separate passphrase-protected file. Developer builds keep the original diary backup policy.
 - Restrict the Store package to the iPhone. Defer the Watch companion, Nearby iPad transfer, remote API clients, cloud sync and scheduled exports. Keep manual clinician reports and local Apple Health reads.
 - Protect temporary exports and restore files. Check the iPhone archive for unexpected network clients, entitlements and permissions before distribution.
+- Confirm Wake Up before ending a night. Verify that its reminders have stopped and report any remaining uncertainty. Turning off Dose Notifications keeps the separate AlarmKit wake available.
+- Keep existing automatic refill reminders if dose history cannot be read and show a retry message.
 
 ### 0.5.3 (121) iPhone review candidate
 
