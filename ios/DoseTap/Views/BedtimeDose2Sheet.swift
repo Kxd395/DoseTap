@@ -150,17 +150,27 @@ struct Dose2TimeChoice: View {
     @Binding var earlier: Date?
     @Environment(\.dynamicTypeSize) private var textSize
 
+    private var timeOptions: some View {
+        Picker("Dose 2 taken at", selection: Binding(get: { earlier == nil }, set: { isNow in
+            let current = now()
+            let earliest = min(current, firstDose.addingTimeInterval(1))
+            earlier = isNow ? nil : max(earliest, current.addingTimeInterval(-600))
+        })) {
+            Text("Now").tag(true)
+            Text("Earlier tonight").tag(false)
+        }
+        .labelsHidden()
+    }
+
     var body: some View {
         let latest = now()
         let earliest = min(latest, firstDose.addingTimeInterval(1))
-        Section("Dose 2 taken at") {
-            Picker("Recorded occurrence", selection: Binding(get: { earlier == nil }, set: { isNow in
-                earlier = isNow ? nil : max(earliest, now().addingTimeInterval(-600))
-            })) {
-                Text("Now").tag(true)
-                Text("Earlier tonight").tag(false)
+        Section {
+            if textSize.isAccessibilitySize {
+                timeOptions.pickerStyle(.inline)
+            } else {
+                timeOptions.pickerStyle(.segmented)
             }
-            .pickerStyle(.segmented)
             if let selected = earlier {
                 let shortcuts = textSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(spacing: 8))
@@ -180,6 +190,8 @@ struct Dose2TimeChoice: View {
                 DatePicker("Taken at", selection: Binding(get: { earlier ?? selected }, set: { earlier = $0 }),
                            in: earliest...latest, displayedComponents: [.date, .hourAndMinute])
             }
+        } header: {
+            Text("Dose 2 taken at").foregroundStyle(Color.primary)
         }
     }
 }

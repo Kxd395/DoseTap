@@ -42,13 +42,15 @@ struct Dose2WakeSelection: View {
     private func option(_ kind: Dose2WakeKind, _ title: String) -> some View {
         Button { selection = selection == kind ? .unknown : kind } label: {
             Label {
-                Text(title).foregroundStyle(.primary)
+                Text(title)
             } icon: {
                 Image(systemName: selection == kind ? "checkmark.square.fill" : "square")
             }
+            .foregroundStyle(Color.primary)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
         .accessibilityIdentifier("dose2-wake-\(kind.rawValue)")
         .accessibilityValue(selection == kind ? "Selected" : "Not selected")
         .accessibilityAddTraits(selection == kind ? .isSelected : [])
