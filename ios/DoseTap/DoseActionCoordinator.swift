@@ -1015,7 +1015,7 @@ final class DoseActionCoordinator: ObservableObject {
         guard !sessionRepo.lastStorageReadFailed else {
             return .attentionRequired(message: "Snooze was recorded. Reload Tonight to verify the alarm.")
         }
-        guard let newTime = await alarmService.snoozeAlarm(dose1Time: dose1Time) else {
+        guard let newTime = await alarmService.snoozeAlarm(dose1Time: dose1Time, receipt: snoozeMutation.receipt) else {
             guard let target = sessionRepo.medicationUndo, target.eventID == snoozeMutation.receipt?.eventID else {
                 return .attentionRequired(message: "Snooze changed during alarm setup. Review Tonight.")
             }
@@ -1029,7 +1029,9 @@ final class DoseActionCoordinator: ObservableObject {
             return .blocked(reason: "No alarm available to snooze")
         }
 
-        undoState?.register(.snooze(minutes: alarmService.snoozeDurationMinutes), receipt: snoozeMutation.receipt, in: sessionRepo, expected: undoRegistration)
+        if alarmService.canOfferSnoozeUndo {
+            undoState?.register(.snooze(minutes: alarmService.snoozeDurationMinutes), receipt: snoozeMutation.receipt, in: sessionRepo, expected: undoRegistration)
+        }
         let formatted = newTime.formatted(date: .omitted, time: .shortened)
         coordinatorLog.info("Snoozed to \(formatted, privacy: .private) from \(surface.rawValue, privacy: .private)")
         playHaptic(.action)

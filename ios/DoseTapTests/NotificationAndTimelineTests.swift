@@ -452,6 +452,109 @@ final class AlarmSchedulingTests: XCTestCase {
         XCTAssertTrue(app.sessionRepository.storage.validateActiveDoseStateInvariant().isEmpty)
     }
 
+    private func snoozedFixture(_ defaults: UserDefaults) async throws -> (UndoFixture, FakeNotificationCenter, Date, MedicationUndo) {
+        let (app, client, now) = try makeUndoFixture(defaults: defaults)
+        let original = now.addingTimeInterval(30 * 60)
+        let first = try XCTUnwrap(app.sessionRepository.dose1Time)
+        guard case .scheduled = await app.alarmService.scheduleDose2Alarm(at: original, dose1Time: first),
+              case .success = await app.doseCoordinator.snooze() else {
+            XCTFail("Unable to snooze")
+            throw InjectedNotificationError(identifier: "fixture")
+        }
+        return (app, client, original, try XCTUnwrap(app.sessionRepository.medicationUndo))
+    }
+
+    func testSnoozeUndoCommitFailureDoesNotMoveTheAlarmEvenOnRestart() async throws {
+        let defaults = makeDefaults()
+        let (app, client, original, token) = try await snoozedFixture(defaults)
+        let repo = app.sessionRepository
+        let deadlines = wakeNotificationDeadlines(client)
+        let snoozed = original.addingTimeInterval(600)
+        XCTAssertEqual(deadlines[AlarmService.NotificationID.dose2Alarm], snoozed.timeIntervalSince1970)
+        repo.storage.medicationFaultInjector = { $0 == .commit ? .init(code: .io, detail: "Injected") : nil }
+        let result = await app.undoState.performUndoResult()
+        XCTAssertEqual(result, .noAction)
+        XCTAssertNotNil(app.undoState.failureBannerMessage)
+        XCTAssertEqual(repo.snoozeCount, 1)
+        XCTAssertEqual(repo.storage.loadCurrentSessionState().snoozeCount, 1)
+        XCTAssertTrue(repo.fetchDoseEventsForActiveSession().contains { $0.id == token.eventID })
+        XCTAssertEqual(app.alarmService.snoozeCount, 1)
+        XCTAssertEqual(app.alarmService.targetWakeTime, snoozed)
+        XCTAssertEqual(wakeNotificationDeadlines(client), deadlines)
+        let fresh = makeService(client: client, environment: makeEnvironment(), defaults: defaults)
+        XCTAssertEqual(fresh.targetWakeTime, snoozed)
+        XCTAssertEqual(fresh.snoozeCount, 1)
+    }
+
+    func testInterruptedSnoozeUndoUsesTheCommittedEventSetAndNeverRepeatsTheWrite() async throws {
+        for committed in [false, true] {
+            let defaults = makeDefaults()
+            let (app, client, original, token) = try await snoozedFixture(defaults)
+            let repo = app.sessionRepository
+            XCTAssertTrue(app.alarmService.stageSnoozeUndo(token, in: repo))
+            if committed { XCTAssertTrue(repo.undoMedication(token).isCommitted) }
+            let environment = TestEnvironment(now: original.addingTimeInterval(-1800), timeZone: .current)
+            let fresh = makeService(client: client, environment: environment, defaults: defaults)
+            let desired = committed ? original : original.addingTimeInterval(600)
+            for _ in 0..<2 {
+                let report = await fresh.reconcileSession(repo, reason: .appActive)
+                XCTAssertNil(report.wakeResult.failure)
+                XCTAssertEqual(fresh.targetWakeTime, desired)
+                XCTAssertEqual(fresh.snoozeCount, committed ? 0 : 1)
+                XCTAssertEqual(repo.snoozeCount, fresh.snoozeCount)
+                XCTAssertEqual(repo.fetchDoseEventsForActiveSession().contains { $0.id == token.eventID }, !committed)
+                XCTAssertEqual(wakeNotificationDeadlines(client)[AlarmService.NotificationID.dose2Alarm], desired.timeIntervalSince1970)
+            }
+        }
+    }
+
+    func testWakeScheduleVerificationDoesNotBreakSnoozeUndo() async throws {
+        let (app, client, original, _) = try await snoozedFixture(makeDefaults())
+        let report = await app.alarmService.reconcileSession(app.sessionRepository, reason: .timeZoneChange)
+        XCTAssertNil(report.wakeResult.failure)
+        guard case .success = await app.undoState.performUndoResult() else { return XCTFail("Undo lost during verification") }
+        XCTAssertEqual(wakeNotificationDeadlines(client)[AlarmService.NotificationID.dose2Alarm], original.timeIntervalSince1970)
+    }
+
+    func testSnoozeUndoOSFailureRetainsCorrectedAlarmForRetry() async throws {
+        let defaults = makeDefaults()
+        let (app, client, original, token) = try await snoozedFixture(defaults)
+        let repo = app.sessionRepository
+        client.authorization = .denied
+        _ = await app.undoState.performUndoResult()
+        XCTAssertFalse(repo.fetchDoseEventsForActiveSession().contains { $0.id == token.eventID })
+        XCTAssertEqual(repo.snoozeCount, 0)
+        XCTAssertEqual(app.alarmService.snoozeCount, 0)
+        XCTAssertNotNil(app.alarmService.lastSchedulingError)
+        XCTAssertFalse(app.alarmService.alarmScheduled)
+        XCTAssertNotNil(app.undoState.failureBannerMessage)
+        client.authorization = .authorized
+        let environment = TestEnvironment(now: original.addingTimeInterval(-1800), timeZone: .current)
+        let fresh = makeService(client: client, environment: environment, defaults: defaults)
+        let report = await fresh.reconcileSession(repo, reason: .manualRetry)
+        XCTAssertNil(report.wakeResult.failure)
+        XCTAssertEqual(wakeNotificationDeadlines(client)[AlarmService.NotificationID.dose2Alarm], original.timeIntervalSince1970)
+        XCTAssertEqual(fresh.snoozeCount, 0)
+        XCTAssertEqual(repo.storage.loadCurrentSessionState().snoozeCount, 0)
+    }
+
+    func testSnoozeUndoDoesNotRearmAfterConcurrentSessionDeletion() async throws {
+        let defaults = makeDefaults()
+        let (app, client, _, _) = try await snoozedFixture(defaults)
+        let repo = app.sessionRepository
+        let date = try XCTUnwrap(repo.activeSessionDate)
+        client.onPendingRead = {
+            XCTAssertTrue(repo.deleteSession(sessionDate: date))
+            app.alarmService.cancelAllAlarms()
+            app.alarmService.clearDose2AlarmState()
+        }
+        _ = await app.undoState.performUndoResult()
+        XCTAssertNil(repo.dose1Time)
+        XCTAssertNil(app.alarmService.targetWakeTime)
+        XCTAssertTrue(wakeNotificationDeadlines(client).isEmpty)
+        XCTAssertNil(makeService(client: client, environment: makeEnvironment(), defaults: defaults).targetWakeTime)
+    }
+
     private struct UndoFixture {
         let sessionRepository: SessionRepository
         let undoState: UndoStateManager
@@ -459,7 +562,7 @@ final class AlarmSchedulingTests: XCTestCase {
         let alarmService: AlarmService
     }
 
-    private func makeUndoFixture(storage: EventStorage? = nil) throws -> (UndoFixture, FakeNotificationCenter, Date) {
+    private func makeUndoFixture(storage: EventStorage? = nil, defaults: UserDefaults? = nil) throws -> (UndoFixture, FakeNotificationCenter, Date) {
         let settings = UserSettingsManager.shared
         let prior = (settings.undoWindowSeconds, settings.prepTimeMinutes, settings.wakeTimeMinutes, settings.soundEnabled)
         addTeardownBlock { @MainActor in
@@ -477,7 +580,7 @@ final class AlarmSchedulingTests: XCTestCase {
         let client = FakeNotificationCenter()
         let core = DoseTapCore(), undo = UndoStateManager()
         core.setSessionRepository(repo)
-        let alarm = makeService(client: client, environment: env)
+        let alarm = makeService(client: client, environment: env, defaults: defaults)
         let coordinator = DoseActionCoordinator(core: core, alarmService: alarm, dateProvider: FixedDateProvider(date: now),
                                                 undoState: undo, sessionRepo: repo)
         AppContainer.setupUndoCallbacks(for: coordinator)

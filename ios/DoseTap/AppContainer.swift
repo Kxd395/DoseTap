@@ -131,11 +131,18 @@ final class AppContainer: ObservableObject {
                 return true
             }
             guard let target, sessionRepository.medicationUndo == target else { return false }
-            if case .snooze(let minutes) = action {
-                guard sessionRepository.canUndoSnooze(target),
-                      await alarmService.undoSnooze(minutes: minutes, dose1Time: sessionRepository.dose1TimeForReminders) else {
-                    undoState.reportFailure("Snooze undo could not restore the prior alarm.")
+            if case .snooze = action {
+                switch await alarmService.undoSnooze(target, in: sessionRepository) {
+                case .restored:
+                    return true
+                case .unchanged:
+                    undoState.reportFailure("Snooze not undone. Check Tonight for the current alarm.")
                     return false
+                case .needsAlarmReview:
+                    if generation == sessionRepository.dataResetGeneration, sessionRepository.activeSessionId == target.sessionId {
+                        undoState.reportFailure("Snooze undone. Verify the alarm in Tonight.")
+                    }
+                    return true
                 }
             }
             guard generation == sessionRepository.dataResetGeneration else { return false }
