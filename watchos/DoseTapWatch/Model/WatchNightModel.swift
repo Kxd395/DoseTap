@@ -17,7 +17,6 @@ final class WatchNightModel {
     private let client: WatchSessionClient
     private let snapshotStore: WatchSnapshotStore
     private let queueStore: WatchPendingQueueStore
-    private var unknownReconcileCommand: WatchCommand?
     private var undoExpiryTask: Task<Void, Never>?
 
     init(
@@ -60,11 +59,11 @@ final class WatchNightModel {
         )
         requestSnapshotRefresh()
         flushPendingQueue()
-        reconcileUnknownCommandIfEligible()
     }
 
     func handleBackgrounded() {
         isForeground = false
+        if live == nil { presentedSheet = nil }
     }
 
     func presentation(at now: Date, watchTimeZone: TimeZone = .autoupdatingCurrent) -> WatchNightPresentation {
@@ -176,32 +175,39 @@ final class WatchNightModel {
 
     func dismissFailedEntry(_ commandId: UUID) {
         queue.dismiss(commandId)
+        queue.prune(acknowledgedBefore: .distantPast)
         queueStore.save(queue)
     }
 
     // MARK: - Medication Commands (Live-Only, Explicit Confirmation)
 
-    func submitDose1(reminder: WatchDose1Reminder, now: Date = Date()) {
-        let command = WatchCommand(
-            kind: .confirmDose1,
-            issuedAt: now,
-            expectation: WatchCommandExpectation.from(snapshot),
-            payload: .dose1(reminder: reminder)
-        )
+    func openReview(_ action: WatchMedicationReview.Action, now: Date = Date()) {
+        guard presentedSheet == nil, live == nil,
+              let review = WatchMedicationReview(action: action, snapshot: snapshot,
+                  presentation: presentation(at: now), isForeground: isForeground) else { return }
+        presentedSheet = .review(review)
+    }
+
+    func submit(_ review: WatchMedicationReview, payload: WatchCommandPayload, now: Date = Date()) {
+        guard live == nil, presentedSheet == .review(review) else { return }
+        guard let command = review.command(payload, snapshot: snapshot, presentation: presentation(at: now),
+                                           isForeground: isForeground, now: now) else {
+            presentedSheet = nil
+            return
+        }
         sendLiveMedicationCommand(command)
     }
 
-    func submitDose2(wakeMethod: Dose2WakeKind, now: Date = Date()) {
-        let command = WatchCommand(
-            kind: .confirmDose2,
-            issuedAt: now,
-            expectation: WatchCommandExpectation.from(snapshot),
-            payload: .dose2(wakeMethod: wakeMethod)
-        )
-        sendLiveMedicationCommand(command)
+    private func invalidateStaleReview(now: Date) {
+        guard live == nil, case .review(let review) = presentedSheet else { return }
+        if !review.isCurrent(snapshot: snapshot, presentation: presentation(at: now), isForeground: isForeground) {
+            presentedSheet = nil
+        }
     }
 
     func submitSnooze(now: Date = Date()) {
+        guard isForeground, live == nil, presentedSheet == nil,
+              case .enabled = presentation(at: now).snoozeControl else { return }
         let command = WatchCommand(
             kind: .snooze,
             issuedAt: now,
@@ -212,19 +218,8 @@ final class WatchNightModel {
         sendLiveMedicationCommand(command)
     }
 
-    func confirmSkipDose2(now: Date = Date()) {
-        let command = WatchCommand(
-            kind: .skipDose2,
-            issuedAt: now,
-            expectation: WatchCommandExpectation.from(snapshot),
-            payload: .skipDose2(userConfirmed: true)
-        )
-        sendLiveMedicationCommand(command)
-    }
-
     func clearLiveCommandState() {
         live = nil
-        unknownReconcileCommand = nil
     }
 
     func requestSnapshotRefresh(now: Date = Date()) {
@@ -247,18 +242,13 @@ final class WatchNightModel {
             refreshedDuringCurrentActivation: link.refreshedDuringCurrentActivation
         )
 
-        let request = WatchCommand(
-            kind: .requestSnapshot,
-            issuedAt: now,
-            expectation: WatchCommandExpectation.from(snapshot),
-            payload: .snapshotRequest
-        )
+        let request = WatchCommand.refresh(snapshot: snapshot, now: now)
         client.sender.sendLiveCommand(request, timeoutSeconds: 5) { [weak self] result in
             guard let self else { return }
             switch result {
             case .success(let pair):
-                if let updated = pair.1 {
-                    self.acceptSnapshot(updated, markRefreshed: true)
+                if let updated = pair.1, self.acceptSnapshot(updated, markRefreshed: true) {
+                    self.flushPendingQueue()
                 } else {
                     self.finishRefreshAttempt(refreshed: false)
                 }
@@ -275,9 +265,12 @@ final class WatchNightModel {
     }
 
     private func bindClient() {
+        client.sender.canRetryTransfer = { [weak self] command in
+            self?.queue.canRetryTransfer(command) == true
+        }
         client.onSnapshotReceived = { [weak self] snapshot in
-            self?.acceptSnapshot(snapshot, markRefreshed: true)
-            self?.flushPendingQueue()
+            guard let self, self.acceptSnapshot(snapshot, markRefreshed: true) else { return }
+            self.flushPendingQueue()
         }
         client.onAcksReceived = { [weak self] acks in
             guard let self else { return }
@@ -295,10 +288,11 @@ final class WatchNightModel {
                 awaitingRefresh: self.link.awaitingRefresh && reachable,
                 refreshedDuringCurrentActivation: self.link.refreshedDuringCurrentActivation
             )
-            if becameReachable {
+            if !reachable || !installed {
+                self.invalidateStaleReview(now: Date())
+            } else if becameReachable {
                 self.requestSnapshotRefresh()
                 self.flushPendingQueue()
-                self.reconcileUnknownCommandIfEligible()
             }
         }
     }
@@ -308,16 +302,16 @@ final class WatchNightModel {
         live = .sending(commandId: command.commandId, kind: command.kind, issuedAt: command.issuedAt)
 
         client.sender.sendLiveCommand(command, timeoutSeconds: 15) { [weak self] result in
-            guard let self else { return }
+            guard let self, case .sending(let id, let kind, _) = self.live,
+                  id == command.id, kind == command.kind else { return }
             switch result {
             case .success(let pair):
                 let (ack, updatedSnapshot) = pair
+                self.live = .result(ack)
+                self.playHaptic(for: ack)
                 if let updatedSnapshot {
                     self.acceptSnapshot(updatedSnapshot, markRefreshed: true)
                 }
-                self.unknownReconcileCommand = nil
-                self.live = .result(ack)
-                self.playHaptic(for: ack)
 
             case .failure(.notReachable):
                 let ack = WatchCommandAck(
@@ -331,9 +325,9 @@ final class WatchNightModel {
                 WatchHaptics.play(.deniedOrFailed, enabled: self.hapticsEnabled, isForeground: self.isForeground)
 
             case .failure(.timedOut), .failure(.transportFailed), .failure(.malformedReply):
-                self.unknownReconcileCommand = command
                 self.live = .unknown(commandId: command.commandId, kind: command.kind, issuedAt: command.issuedAt)
                 WatchHaptics.play(.statusUnknown, enabled: self.hapticsEnabled, isForeground: self.isForeground)
+                if self.isForeground { self.requestSnapshotRefresh() }
 
             case .failure(.encodingFailed):
                 let ack = WatchCommandAck(
@@ -349,49 +343,22 @@ final class WatchNightModel {
         }
     }
 
-    private func reconcileUnknownCommandIfEligible(now: Date = Date()) {
-        guard let command = unknownReconcileCommand,
-              case .unknown(let id, _, let issuedAt) = live,
-              id == command.commandId else {
-            return
-        }
-        if let matched = snapshot?.recentAcks.first(where: { $0.commandId == id }) {
-            unknownReconcileCommand = nil
-            live = .result(matched)
-            playHaptic(for: matched)
-            return
-        }
-        guard client.isReachable, now.timeIntervalSince(issuedAt) <= 120 else { return }
-        client.sender.sendLiveCommand(command, timeoutSeconds: 10) { [weak self] result in
-            guard let self else { return }
-            if case .success(let pair) = result {
-                if let updated = pair.1 {
-                    self.acceptSnapshot(updated, markRefreshed: true)
-                }
-                self.unknownReconcileCommand = nil
-                self.live = .result(pair.0)
-                self.playHaptic(for: pair.0)
-            }
-        }
+    private func reconcileReceipt(_ acks: [WatchCommandAck]) {
+        guard let matched = live?.receipt(in: acks) else { return }
+        live = .result(matched)
+        playHaptic(for: matched)
     }
 
-    private func acceptSnapshot(_ incoming: WatchSessionSnapshot, markRefreshed: Bool = false) {
+    @discardableResult
+    private func acceptSnapshot(_ incoming: WatchSessionSnapshot, markRefreshed: Bool = false) -> Bool {
+        guard WatchSessionSnapshot.shouldAccept(incoming: incoming, over: snapshot) else { return false }
         let now = Date()
-        if WatchSessionSnapshot.shouldAccept(incoming: incoming, over: snapshot) {
-            snapshot = incoming
-            snapshotStore.save(incoming)
-        }
+        snapshot = incoming
+        snapshotStore.save(incoming)
         queue.apply(recent: incoming.recentAcks)
         queue.prune(acknowledgedBefore: now.addingTimeInterval(-24 * 3600))
         queueStore.save(queue)
-
-        // Check if an unknown live command was reconciled via snapshot.recentAcks.
-        if case .unknown(let id, _, _) = live,
-           let matched = incoming.recentAcks.first(where: { $0.commandId == id }) {
-            unknownReconcileCommand = nil
-            live = .result(matched)
-            playHaptic(for: matched)
-        }
+        reconcileReceipt(incoming.recentAcks)
 
         link = WatchLinkState(
             isReachable: client.isReachable,
@@ -400,6 +367,8 @@ final class WatchNightModel {
             awaitingRefresh: false,
             refreshedDuringCurrentActivation: markRefreshed || link.refreshedDuringCurrentActivation
         )
+        invalidateStaleReview(now: now)
+        return true
     }
 
     private func finishRefreshAttempt(refreshed: Bool) {
@@ -415,11 +384,7 @@ final class WatchNightModel {
     private func applyAck(_ ack: WatchCommandAck) {
         queue.apply(ack)
         queueStore.save(queue)
-        if case .unknown(let id, _, _) = live, id == ack.commandId {
-            unknownReconcileCommand = nil
-            live = .result(ack)
-            playHaptic(for: ack)
-        }
+        reconcileReceipt([ack])
     }
 
     private func flushPendingQueue(now: Date = Date()) {

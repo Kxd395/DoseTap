@@ -583,4 +583,41 @@ final class WatchCommandRouterTests: XCTestCase {
         XCTAssertTrue(repo2.clearAllData())
         XCTAssertNil(repo2.watchReceipt(for: bath1Id))
     }
+
+    func testFrozenWatchDose2AndSkipCannotFollowDose1Correction() async throws {
+        let first = dateProvider.now()
+        XCTAssertTrue(repository.setDose1Time(first).isCommitted)
+        dateProvider.advance(by: 170 * 60)
+        let now = dateProvider.now()
+        let builder = WatchSnapshotBuilder(sessionRepository: repository, nowProvider: { now }, timeZoneProvider: { self.utc })
+        let a = builder.build(publisherId: UUID(), revision: 1)
+        let shown = WatchNightPresentation.make(snapshot: a, now: now, link: .init(isReachable: true),
+                                                watchTimeZone: utc, queue: .init(), localLastBathroom: nil)
+        let actions: [WatchMedicationReview.Action] = [.dose2, .skip(isClosed: false)]
+        let reviews = try actions.map { action in
+            try XCTUnwrap(WatchMedicationReview(action: action, snapshot: a, presentation: shown, isForeground: true))
+        }
+        XCTAssertTrue(repository.updateDose1Time(newTime: first.addingTimeInterval(600), sessionDate: a.phoneSessionKey).isCommitted)
+        repository.reload()
+        let b = builder.build(publisherId: a.publisherId, revision: 2)
+        XCTAssertEqual(b.dose1Time, first.addingTimeInterval(600))
+        let updated = WatchNightPresentation.make(snapshot: b, now: now, link: .init(isReachable: true),
+                                                  watchTimeZone: utc, queue: .init(), localLastBathroom: nil)
+        for review in reviews {
+            let payload: WatchCommandPayload = review.action == .dose2 ? .dose2(wakeMethod: .unknown) : .skipDose2(userConfirmed: true)
+            XCTAssertNil(review.command(payload, snapshot: b, presentation: updated, isForeground: true, now: now))
+            // Also exercise the race where B reaches the Watch after the user's tap.
+            let issued = try XCTUnwrap(review.command(payload, snapshot: a, presentation: shown, isForeground: true, now: now))
+            let response = await router.handle(issued, transport: .live)
+            XCTAssertEqual(response.ack.outcome, .stale(.dose1Changed))
+            XCTAssertNil(repository.dose2Time)
+            XCTAssertFalse(repository.dose2Skipped)
+        }
+        let fresh = try XCTUnwrap(WatchMedicationReview(action: .dose2, snapshot: b, presentation: updated, isForeground: true))
+        let issued = try XCTUnwrap(fresh.command(.dose2(wakeMethod: .unknown), snapshot: b, presentation: updated,
+                                                 isForeground: true, now: now))
+        let response = await router.handle(issued, transport: .live)
+        XCTAssertTrue(response.ack.outcome.isSuccessLike)
+        XCTAssertEqual(repository.dose2Time, now)
+    }
 }

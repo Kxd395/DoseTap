@@ -2,26 +2,18 @@ import Foundation
 import DoseCore
 
 enum WatchSheetRoute: Identifiable, Equatable {
-    case dose1Confirm
-    case dose2Confirm
-    case skipConfirm(isClosedPhase: Bool)
+    case review(WatchMedicationReview)
     case commandStatus
 
     var id: String {
         switch self {
-        case .dose1Confirm: return "dose1"
-        case .dose2Confirm: return "dose2"
-        case .skipConfirm(let closed): return closed ? "skip-closed" : "skip-open"
+        case .review(let review): return review.id.uuidString
         case .commandStatus: return "status"
         }
     }
 }
 
-enum LiveCommandState: Equatable {
-    case sending(commandId: UUID, kind: WatchCommandKind, issuedAt: Date)
-    case result(WatchCommandAck)
-    case unknown(commandId: UUID, kind: WatchCommandKind, issuedAt: Date)
-}
+typealias LiveCommandState = WatchLiveCommandState
 
 struct ActiveUndoBanner: Equatable, Identifiable {
     let commandId: UUID

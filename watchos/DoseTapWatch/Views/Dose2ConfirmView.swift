@@ -3,6 +3,7 @@ import DoseCore
 
 struct Dose2ConfirmView: View {
     let model: WatchNightModel
+    let review: WatchMedicationReview
     let onDismiss: () -> Void
 
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
@@ -21,6 +22,7 @@ struct Dose2ConfirmView: View {
                         },
                         onReviewAgain: {
                             model.clearLiveCommandState()
+                            onDismiss()
                         }
                     )
                 } else {
@@ -48,6 +50,7 @@ struct Dose2ConfirmView: View {
             } else {
                 isArmed = false
                 try? await Task.sleep(nanoseconds: WatchNightTheme.confirmArmingDelayNanoseconds)
+                guard !Task.isCancelled else { return }
                 isArmed = true
             }
         }
@@ -74,7 +77,7 @@ struct Dose2ConfirmView: View {
                 wakeChoiceButton(title: "Woke to an alarm", option: .alarm)
 
                 Button {
-                    model.submitDose2(wakeMethod: wakeMethod)
+                    model.submit(review, payload: .dose2(wakeMethod: wakeMethod))
                 } label: {
                     Text("Yes — Record Dose 2 Now")
                         .font(.body.bold())

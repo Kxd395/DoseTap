@@ -9,6 +9,7 @@ private let senderLog = Logger(subsystem: "com.dosetap.ios.watchkitapp", categor
 /// Medication commands are strictly live `sendMessage` only (never `transferUserInfo`).
 @MainActor
 final class WatchCommandSender {
+    var canRetryTransfer: ((WatchCommand) -> Bool)?
     private var transfersByCommandId: [UUID: WCSessionUserInfoTransfer] = [:]
 
     func sendLiveCommand(
@@ -59,9 +60,9 @@ final class WatchCommandSender {
                     timeoutTask.cancel()
                     guard gate.claim() else { return }
                     switch decoded {
-                    case .success(let pair):
+                    case .success(let pair) where pair.ack.matches(id: command.id, kind: command.kind):
                         onReply(.success(pair))
-                    case .failure:
+                    case .success, .failure:
                         onReply(.failure(.malformedReply))
                     }
                 }
@@ -82,7 +83,7 @@ final class WatchCommandSender {
         _ command: WatchCommand,
         onFastReply: @escaping @MainActor (WatchCommandAck, WatchSessionSnapshot?) -> Void
     ) {
-        guard !command.kind.isMedication, command.kind.isQueueable else {
+        guard command.isQueueable else {
             senderLog.error("Refused to queue medication command via transferUserInfo")
             return
         }
@@ -109,7 +110,7 @@ final class WatchCommandSender {
         _ command: WatchCommand,
         onReply: @escaping @MainActor (WatchCommandAck, WatchSessionSnapshot?) -> Void
     ) {
-        guard !command.kind.isMedication, command.kind.isQueueable else { return }
+        guard command.isQueueable else { return }
         sendLiveCommand(command, timeoutSeconds: 8) { result in
             if case .success(let pair) = result {
                 onReply(pair.0, pair.1)
@@ -136,7 +137,7 @@ final class WatchCommandSender {
             return
         }
         transfersByCommandId.removeValue(forKey: cmd.commandId)
-        if error != nil, !cmd.kind.isMedication, cmd.kind.isQueueable {
+        if error != nil, cmd.isQueueable, canRetryTransfer?(cmd) == true {
             if let envelope = try? WatchWireCodec.encodeCommandEnvelope(cmd) {
                 transfersByCommandId[cmd.commandId] = WCSession.default.transferUserInfo(envelope)
             }

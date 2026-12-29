@@ -3,6 +3,7 @@ import DoseCore
 
 struct Dose1ConfirmView: View {
     let model: WatchNightModel
+    let review: WatchMedicationReview
     let onDismiss: () -> Void
 
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
@@ -10,13 +11,14 @@ struct Dose1ConfirmView: View {
     @State private var noAlarm: Bool
     @State private var isArmed: Bool = false
 
-    init(model: WatchNightModel, onDismiss: @escaping () -> Void) {
+    init(model: WatchNightModel, review: WatchMedicationReview, onDismiss: @escaping () -> Void) {
         self.model = model
+        self.review = review
         self.onDismiss = onDismiss
-        let defaultInterval = model.snapshot?.preferredTargetIntervalMinutes ?? 165
+        let defaultInterval = review.preferredTarget
         let validDefault = WatchCompanionSchema.validDose1Targets.contains(defaultInterval) ? defaultInterval : 165
         _selectedInterval = State(initialValue: validDefault)
-        _noAlarm = State(initialValue: !(model.snapshot?.preferredReminderEnabled ?? true))
+        _noAlarm = State(initialValue: !review.preferredReminderEnabled)
     }
 
     var body: some View {
@@ -31,6 +33,7 @@ struct Dose1ConfirmView: View {
                         },
                         onReviewAgain: {
                             model.clearLiveCommandState()
+                            onDismiss()
                         }
                     )
                 } else {
@@ -58,6 +61,7 @@ struct Dose1ConfirmView: View {
             } else {
                 isArmed = false
                 try? await Task.sleep(nanoseconds: WatchNightTheme.confirmArmingDelayNanoseconds)
+                guard !Task.isCancelled else { return }
                 isArmed = true
             }
         }
@@ -158,7 +162,7 @@ struct Dose1ConfirmView: View {
 
                 Button {
                     let reminder: WatchDose1Reminder = noAlarm ? .noAlarm : .interval(minutes: selectedInterval)
-                    model.submitDose1(reminder: reminder)
+                    model.submit(review, payload: .dose1(reminder: reminder))
                 } label: {
                     Text(noAlarm ? "Confirm Dose 1 taken · No alarm" : "Confirm Dose 1 taken & set alarm")
                         .font(.body.bold())

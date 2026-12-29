@@ -72,18 +72,18 @@ struct NightRootView: View {
     @ViewBuilder
     private func sheetContent(for route: WatchSheetRoute) -> some View {
         switch route {
-        case .dose1Confirm:
-            Dose1ConfirmView(model: model) {
-                model.presentedSheet = nil
+        case .review(let review):
+            let dismissReview: () -> Void = {
+                if model.presentedSheet == .review(review) { model.presentedSheet = nil }
             }
-        case .dose2Confirm:
-            Dose2ConfirmView(model: model) {
-                model.presentedSheet = nil
-            }
-        case .skipConfirm(let isClosedPhase):
-            let closesAt = model.presentation(at: Date()).closesAt
-            SkipConfirmView(model: model, isClosedPhase: isClosedPhase, closesAt: closesAt) {
-                model.presentedSheet = nil
+            switch review.action {
+            case .dose1:
+                Dose1ConfirmView(model: model, review: review, onDismiss: dismissReview)
+            case .dose2:
+                Dose2ConfirmView(model: model, review: review, onDismiss: dismissReview)
+            case .skip(let isClosed):
+                SkipConfirmView(model: model, review: review, isClosedPhase: isClosed,
+                                closesAt: review.closesAt, onDismiss: dismissReview)
             }
         case .commandStatus:
             NavigationStack {

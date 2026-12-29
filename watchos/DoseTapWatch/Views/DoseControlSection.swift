@@ -39,8 +39,7 @@ struct DoseControlSection: View {
         switch presentation.doseControl {
         case .dose1Available:
             Button {
-                model.clearLiveCommandState()
-                model.presentedSheet = .dose1Confirm
+                model.openReview(.dose1)
             } label: {
                 Text("Dose 1…")
                     .font(.body.bold())
@@ -77,8 +76,7 @@ struct DoseControlSection: View {
         case .dose2Available(_, _, let isNearClose):
             let fillColor = isNearClose ? WatchNightTheme.phaseClosing : WatchNightTheme.doseFill
             Button {
-                model.clearLiveCommandState()
-                model.presentedSheet = .dose2Confirm
+                model.openReview(.dose2)
             } label: {
                 Text("Record Dose 2…")
                     .font(.body.bold())
@@ -210,8 +208,7 @@ struct DoseControlSection: View {
         if presentation.showSkipButtonInUI,
            case .enabled(let label, let isClosedPhase) = presentation.skipControl {
             Button {
-                model.clearLiveCommandState()
-                model.presentedSheet = .skipConfirm(isClosedPhase: isClosedPhase)
+                model.openReview(.skip(isClosed: isClosedPhase))
             } label: {
                 Text(label)
                     .font(.footnote.bold())

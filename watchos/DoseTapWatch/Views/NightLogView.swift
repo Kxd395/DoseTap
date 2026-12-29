@@ -21,6 +21,8 @@ struct NightLogView: View {
 
                     bathroomLogSection(presentation: presentation, deepNight: deepNight)
 
+                    failedLogs
+
                     quickLogSection(now: now, deepNight: deepNight)
 
                     otherEventsSummary(deepNight: deepNight)
@@ -43,14 +45,13 @@ struct NightLogView: View {
         let queuedBathrooms = model.queue.pendingActions(of: .bathroom).filter {
             !savedIds.contains($0.id.uuidString)
         }
-        let failedBathrooms = model.queue.failedSleepEventActions(of: .bathroom)
 
         VStack(alignment: .leading, spacing: 6) {
             Text("Bathroom · \(presentation.bathroomTile.tonightCount)")
                 .font(.footnote.bold())
                 .foregroundStyle(WatchNightTheme.secondaryText(deepNight: deepNight))
 
-            if savedBathrooms.isEmpty && queuedBathrooms.isEmpty && failedBathrooms.isEmpty {
+            if savedBathrooms.isEmpty && queuedBathrooms.isEmpty {
                 Text("No bathroom visits logged tonight")
                     .font(.footnote)
                     .foregroundStyle(WatchNightTheme.textTertiary)
@@ -79,17 +80,22 @@ struct NightLogView: View {
                         .foregroundStyle(WatchNightTheme.secondaryText(deepNight: deepNight))
                 }
             }
+        }
+    }
 
-            ForEach(failedBathrooms) { action in
+    private var failedLogs: some View {
+        ForEach(model.queue.failedSleepEventActions()) { action in
+            if case .sleepEvent(let kind) = action.command.payload {
+                let timeText = (action.command.occurredAt ?? action.createdAt).formatted(date: .abbreviated, time: .shortened)
                 VStack(alignment: .leading, spacing: 4) {
-                    let timeText = (action.command.occurredAt ?? action.createdAt).formatted(date: .omitted, time: .shortened)
-                    Text("\(timeText) · ! Not saved — add in iPhone History")
+                    Text("\(kind.displayName) · \(timeText) · Not saved — add in iPhone History")
                         .font(.footnote)
                         .foregroundStyle(WatchNightTheme.syncFail)
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Dismiss") {
                         model.dismissFailedEntry(action.id)
                     }
+                    .accessibilityLabel("Dismiss \(kind.displayName) at \(timeText)")
                     .font(.footnote.bold())
                     .buttonStyle(.bordered)
                     .tint(WatchNightTheme.outline)

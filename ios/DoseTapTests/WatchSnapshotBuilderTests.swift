@@ -168,4 +168,90 @@ final class WatchSnapshotBuilderTests: XCTestCase {
         XCTAssertNil(snap.dose2Time)
         XCTAssertEqual(snap.phoneEvaluatedPhase, .completed)
     }
+
+    func testPublisherIgnoresSelfWritesAndUnrelatedDefaultsButKeepsSettingsAndSessionChanges() async throws {
+        let name = "watch.publisher.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        var revisions: [Int64] = []
+        var paired = false
+        let publisher = WatchSnapshotPublisher(sessionRepository: repository, eventLogger: EventLogger(sessionRepo: repository),
+            defaults: defaults, nowProvider: { self.now }, timeZoneProvider: { self.utc },
+            canPublish: { paired }) { revisions.append($0.snapshotRevision) }
+        publisher.publishImmediately(reason: "unpaired")
+        XCTAssertEqual(publisher.currentRevision, 0)
+        paired = true
+        publisher.publishImmediately(reason: "paired")
+        defaults.set(1, forKey: "unrelated")
+        NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: defaults)
+        try await Task.sleep(nanoseconds: 800_000_000)
+        XCTAssertEqual(revisions, [1])
+        XCTAssertEqual(defaults.integer(forKey: "watch_snapshot_revision"), 1)
+
+        defaults.set(12, forKey: "snooze_duration_minutes")
+        NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: defaults)
+        NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: defaults)
+        try await Task.sleep(nanoseconds: 800_000_000)
+        XCTAssertEqual(revisions, [1, 2])
+        repository.sessionDidChange.send()
+        try await Task.sleep(nanoseconds: 600_000_000)
+        XCTAssertEqual(revisions, [1, 2, 3])
+        XCTAssertEqual(publisher.currentRevision, 3)
+    }
+
+    func testUnavailableBridgeRepliesExactlyOnceWithMatchingIdentityAndNoWrite() async throws {
+        for available in [false, true] {
+            let bridge = WatchConnectivityBridge(availability: { available })
+            let request = WatchCommand(kind: .confirmDose1, issuedAt: now, expectation: .init(), payload: .dose1(reminder: .noAlarm))
+            var replies: [[String: Any]] = []
+            await bridge.processDecodedCommandData(try WatchWireCodec.encodeCommandData(request), transport: .live) { replies.append($0) }
+            XCTAssertEqual(replies.count, 1)
+            let result = try WatchWireCodec.decodeAckEnvelope(XCTUnwrap(replies.first)).get()
+            XCTAssertEqual(result.ack.commandId, request.id)
+            XCTAssertEqual(result.ack.kind, request.kind)
+            XCTAssertEqual(result.ack.outcome, .retryLater(.phoneNotConfigured))
+            XCTAssertNil(result.snapshot)
+            replies.removeAll()
+            await bridge.processDecodedCommandData(Data(), transport: .live) { replies.append($0) }
+            XCTAssertEqual(replies.count, 1)
+            let malformed = try WatchWireCodec.decodeAckEnvelope(XCTUnwrap(replies.first)).get()
+            XCTAssertEqual(malformed.ack.outcome, .rejected(.malformed))
+        }
+    }
+
+    func testOversizedOptionalSnapshotCannotSwallowLiveAck() throws {
+        let snap = WatchSnapshotBuilder(sessionRepository: repository, nowProvider: { self.now })
+            .build(publisherId: UUID(), revision: 1)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: WatchWireCodec.encodeSnapshotData(snap)) as? [String: Any])
+        json["phoneSessionKey"] = String(repeating: "x", count: WatchCompanionSchema.maxSnapshotBytes)
+        let large = try WatchWireCodec.makeDecoder().decode(WatchSessionSnapshot.self, from: JSONSerialization.data(withJSONObject: json))
+        let ack = WatchCommandAck(commandId: UUID(), kind: .confirmDose1, outcome: .committed, message: "", decidedAt: now)
+        let reply = WatchConnectivityBridge.replyEnvelope(ack, snapshot: large)
+        let decoded = try WatchWireCodec.decodeAckEnvelope(reply).get()
+        XCTAssertEqual(decoded.ack, ack)
+        XCTAssertNil(decoded.snapshot)
+    }
+
+    func testLegacyMedicationCannotExecuteButCanReadMatchingReceipt() throws {
+        let name = "watch.publisher.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let publisher = WatchSnapshotPublisher(sessionRepository: repository, eventLogger: EventLogger(sessionRepo: repository),
+            defaults: defaults, nowProvider: { self.now }, timeZoneProvider: { self.utc }) { _ in }
+        let snapshot = try XCTUnwrap(publisher.buildNextSnapshot())
+        let current = WatchCommand(kind: .confirmDose1, issuedAt: now, expectation: .from(snapshot), payload: .dose1(reminder: .noAlarm))
+        XCTAssertNil(publisher.medicationPreflight(current, now: now))
+        let other = WatchCommand(kind: current.kind, issuedAt: now,
+            expectation: .init(publisherId: UUID(), sessionDate: snapshot.phoneSessionKey, snoozeCount: 0), payload: current.payload)
+        XCTAssertEqual(publisher.medicationPreflight(other, now: now)?.outcome, .stale(.sessionChanged))
+        let legacy = WatchCommand(kind: current.kind, issuedAt: now, expectation: .init(sessionDate: snapshot.phoneSessionKey),
+                                  payload: current.payload)
+        XCTAssertEqual(publisher.medicationPreflight(legacy, now: now)?.outcome, .rejected(.unsupportedSchema))
+        XCTAssertNil(repository.watchReceipt(for: legacy.id))
+        let ack = WatchCommandAck(commandId: legacy.id, kind: legacy.kind, outcome: .committed, message: "", decidedAt: now)
+        XCTAssertTrue(repository.beginWatchReceipt(legacy, transport: .live, receivedAt: now))
+        XCTAssertEqual(publisher.medicationPreflight(legacy, now: now)?.outcome, .stale(.interruptedReviewOnPhone))
+        XCTAssertTrue(repository.finalizeWatchReceipt(commandId: legacy.id, ack: ack, updatedAt: now))
+        XCTAssertEqual(publisher.medicationPreflight(legacy, now: now), ack.asReplay())
+    }
 }

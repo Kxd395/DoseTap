@@ -70,6 +70,16 @@ struct CommandResultView: View {
                 .fixedSize(horizontal: false, vertical: true)
             doneButton
 
+        case .stale(.interruptedReviewOnPhone):
+            Label("Status unknown", systemImage: "questionmark.circle")
+                .font(.headline)
+                .foregroundStyle(WatchNightTheme.syncWarn)
+            Text("Check DoseTap on iPhone before taking or logging anything else.")
+                .font(.footnote)
+                .foregroundStyle(WatchNightTheme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            doneButton
+
         case .stale:
             Label("Tonight changed on iPhone", systemImage: "arrow.triangle.2.circlepath")
                 .font(.headline)

@@ -3,6 +3,7 @@ import DoseCore
 
 struct SkipConfirmView: View {
     let model: WatchNightModel
+    let review: WatchMedicationReview
     let isClosedPhase: Bool
     let closesAt: Date?
     let onDismiss: () -> Void
@@ -22,6 +23,7 @@ struct SkipConfirmView: View {
                         },
                         onReviewAgain: {
                             model.clearLiveCommandState()
+                            onDismiss()
                         }
                     )
                 } else {
@@ -49,6 +51,7 @@ struct SkipConfirmView: View {
             } else {
                 isArmed = false
                 try? await Task.sleep(nanoseconds: WatchNightTheme.confirmArmingDelayNanoseconds)
+                guard !Task.isCancelled else { return }
                 isArmed = true
             }
         }
@@ -63,7 +66,7 @@ struct SkipConfirmView: View {
                     .fixedSize(horizontal: false, vertical: true)
 
                 Button(role: .destructive) {
-                    model.confirmSkipDose2()
+                    model.submit(review, payload: .skipDose2(userConfirmed: true))
                 } label: {
                     Text(isClosedPhase ? "Mark Not Taken" : "Skip Dose 2 — Not Taken")
                         .font(.body.bold())
