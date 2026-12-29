@@ -17,6 +17,16 @@ import SwiftUI
 
 @MainActor
 final class UISmokeTests: XCTestCase {
+    func testRecentBottleOpeningRequiresReviewAfterTenSeconds() {
+        let start = ContinuousClock.now
+        let recent = RecentBottleOpening(id: UUID(), savedAt: start)
+        XCTAssertTrue(recent.allowsQuickUndo(at: start))
+        XCTAssertTrue(recent.allowsQuickUndo(at: start.advanced(by: .milliseconds(9_999))))
+        XCTAssertFalse(recent.allowsQuickUndo(at: start.advanced(by: .seconds(10))))
+        XCTAssertFalse(recent.allowsQuickUndo(at: start.advanced(by: .seconds(60))))
+        XCTAssertFalse(recent.allowsQuickUndo(at: start.advanced(by: .seconds(-1))))
+    }
+
     func testCorrectedInWindowTimeOmitsHiddenReasonAndNotes() throws {
         let model = MorningCheckInViewModel(sessionId: "synthetic", sessionDate: "2026-09-10", loadRememberedSettings: false)
         let first = Date(timeIntervalSince1970: 1_800_000_000)

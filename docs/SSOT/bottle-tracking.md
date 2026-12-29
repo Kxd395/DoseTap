@@ -124,8 +124,11 @@ while retaining lossless reading and export of versions 1–3 and rejecting vers
   atomically. Undoing the only delivery returns unopened stock to *not recorded* rather than
   `0`. Same-day receipt/opening checks compare by calendar day. Any non-voided opening
   supports **Correct date** with retained correction history (`SupplyOpeningDateCorrection`),
-  a 10-second **Undo** banner after saving, and a duplicate-opening check when the current
-  bottle has more than 2 nights left. **Report a loss** (`SupplyLossEntry`) covers damaged
+  a 10-second quick **Undo** after saving, and a duplicate-opening check when the current
+  bottle has more than 2 nights left. The saved row stays in place while the opening
+  is current and the form stays open. After ten seconds, Undo opens the standard
+  supply confirmation so the form never scrolls itself under a pending tap.
+  **Report a loss** (`SupplyLossEntry`) covers damaged
   sealed bottles, bottle spills, and discarded mixed doses with chip reasons and voidable
   history.
 - An opening-based estimate uses the current confirmed bottle balance, which already

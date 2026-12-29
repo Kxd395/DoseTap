@@ -375,6 +375,16 @@ private struct BottleSupplySummary: View {
     }
 }
 
+/// The ten-second shortcut expires without removing a row under the user's finger.
+struct RecentBottleOpening {
+    let id: UUID
+    let savedAt: ContinuousClock.Instant
+
+    func allowsQuickUndo(at now: ContinuousClock.Instant) -> Bool {
+        now >= savedAt && savedAt.duration(to: now) < .seconds(10)
+    }
+}
+
 struct BottleSupplyManagementView: View {
     @StateObject private var model = BottleSupplyModel()
     @ObservedObject private var service = SupplyReminderService.shared
@@ -383,8 +393,7 @@ struct BottleSupplyManagementView: View {
     @State private var showingCheck = false
     @State private var showingLoss = false
     @State private var bottleToCorrect: SupplyBottleStart?
-    @State private var recentOpeningID: UUID?
-    @State private var undoBannerToken = UUID()
+    @State private var recentOpening: RecentBottleOpening?
     @State private var undoOpening: UUID?
     @State private var undoReceipt: UUID?
     @State private var undoLoss: UUID?
@@ -393,23 +402,29 @@ struct BottleSupplyManagementView: View {
     @State private var message: String?
     var body: some View {
         Form {
-            if let recentID = recentOpeningID {
+            if let recent = recentOpening, recent.id == model.supply?.activeBottleStart?.id {
                 Section {
                     HStack {
                         Text("Bottle opening saved")
                             .font(.subheadline.bold())
                         Spacer()
                         Button("Undo") {
+                            guard recent.allowsQuickUndo(at: .now) else {
+                                undoOpening = recent.id
+                                undoReceipt = nil
+                                undoLoss = nil
+                                confirmingUndo = true
+                                return
+                            }
                             let time = Date()
-                            recentOpeningID = nil
                             Task {
-                                let ok = await service.change { try $0.voidBottleStart(id: recentID, at: time, now: time) }
+                                let ok = await service.change { try $0.voidBottleStart(id: recent.id, at: time, now: time) }
                                 message = ok ? "Opening undone. Medication records were unchanged." : service.status
                                 model.refresh()
                             }
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .disabled(service.isBusy)
                         .accessibilityIdentifier("bottle-recent-undo")
                     }
                 }
@@ -513,7 +528,7 @@ struct BottleSupplyManagementView: View {
             }
             .sheet(isPresented: $start, onDismiss: { model.refresh() }) {
                 BottleTrackingEntrySheet(receiving: false, onSavedOpening: { savedID in
-                    showUndoBanner(for: savedID)
+                    recentOpening = RecentBottleOpening(id: savedID, savedAt: .now)
                 }).nightModePresentation()
             }
             .confirmationDialog("Undo the selected supply record?", isPresented: $confirmingUndo, titleVisibility: .visible) {
@@ -561,15 +576,6 @@ struct BottleSupplyManagementView: View {
         return parts.joined(separator: " · ")
     }
 
-    private func showUndoBanner(for id: UUID) {
-        recentOpeningID = id
-        let token = UUID()
-        undoBannerToken = token
-        Task {
-            try? await Task.sleep(nanoseconds: 10_000_000_000)
-            if undoBannerToken == token { recentOpeningID = nil }
-        }
-    }
 }
 
 private enum OpeningWhenChoice: String, CaseIterable, Identifiable {
