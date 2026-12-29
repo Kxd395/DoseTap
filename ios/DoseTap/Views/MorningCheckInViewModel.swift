@@ -67,19 +67,29 @@ class MorningCheckInViewModel: ObservableObject {
     @Published var nextDayDemand: NextDayDemand = .unsure
     @Published var dose2WakeMethod: Dose2WakeMethod = .unsure
     @Published var backToSleepDuration: BackToSleepDuration = .unsure
-    @Published var dose2TakenReason: Dose2TakenReason?
+    @Published var dose2TakenReason: Dose2TakenReason? {
+        didSet { if !suppressEditTracking { hasEditedDose2ReasonDraft = true } }
+    }
     @Published var reminderCancellationWarning: String?
-    @Published var dose2SkippedReason: Dose2SkippedReason?
+    @Published var dose2SkippedReason: Dose2SkippedReason? {
+        didSet { if !suppressEditTracking { hasEditedDose2ReasonDraft = true } }
+    }
     // A draft for a skip must never become an explanation for a recorded dose.
     @Published private var skippedDose2Notes = ""
     @Published private var takenDose2Notes = ""
     var dose2ReasonNotes: String {
         get { showsDose2SkippedReason ? skippedDose2Notes : takenDose2Notes }
         set {
+            if !suppressEditTracking { hasEditedDose2ReasonDraft = true }
             if showsDose2SkippedReason { skippedDose2Notes = newValue }
             else { takenDose2Notes = newValue }
         }
     }
+    var hasResolvedOriginalDose2Reasons = false
+    var hasEditedDose2ReasonDraft = false
+    weak var doseReviewRepository: SessionRepository?
+    private var preservedAmbiguousDose2ReasonNotes: String?
+    private var preservedAmbiguousDose2ReasonOutcome: String?
     @Published var hasWorkSafetyContext: Bool = false
     @Published var hasClinicalContext: Bool = false
     @Published var wakeRequirement: WakeRequirement = .unsure
@@ -222,7 +232,7 @@ class MorningCheckInViewModel: ObservableObject {
         min(5, max(1, (rawValue * 4).rounded() / 4))
     }
 
-    init(sessionId: String, sessionDate: String, loadRememberedSettings: Bool = true, plannedSetup: SleepingSetup? = nil) {
+    init(sessionId: String, sessionDate: String, loadRememberedSettings: Bool = true, plannedSetup: SleepingSetup? = nil, repository: SessionRepository? = nil) {
         self.sessionId = sessionId
         self.sessionDate = sessionDate
         self.existingCheckInId = nil
@@ -233,11 +243,11 @@ class MorningCheckInViewModel: ObservableObject {
         self.originalStressContext = [:]
         self.originalTimingContext = [:]
         sleepingContext.plan = plannedSetup
-        if loadRememberedSettings { loadSavedSettings() }
-        configureDoseReconciliationState()
+        if loadRememberedSettings { loadSavedSettings(using: repository) }
+        configureDoseReconciliationState(using: repository)
     }
 
-    init(sessionId: String, sessionDate: String, existing: StoredMorningCheckIn, plannedSetup: SleepingSetup? = nil) {
+    init(sessionId: String, sessionDate: String, existing: StoredMorningCheckIn, plannedSetup: SleepingSetup? = nil, repository: SessionRepository? = nil) {
         self.sessionId = sessionId
         self.sessionDate = sessionDate
         self.existingCheckInId = existing.id
@@ -277,8 +287,8 @@ class MorningCheckInViewModel: ObservableObject {
             sleepingContext = context
         } else { sleepingContext.plan = plannedSetup }
         hydrateStressState(from: originalStressContext)
-        configureDoseReconciliationState()
         hydrateTimingContextState(from: originalTimingContext)
+        configureDoseReconciliationState(using: repository)
         if let savedExplicit = originalTimingContext["explicitlyAnsweredFields"] as? [String] {
             self.explicitlyAnsweredFields = Set(savedExplicit)
             self.tracksExplicitAnswerProvenance = true
@@ -297,13 +307,13 @@ class MorningCheckInViewModel: ObservableObject {
         }
     }
 
-    private func loadSavedSettings() {
+    private func loadSavedSettings(using repository: SessionRepository? = nil) {
         rememberSettings = Self.rememberSettingsDefault()
         if rememberSettings, let data = UserDefaults.standard.data(forKey: Self.savedSettingsKey),
            let saved = try? JSONDecoder().decode(SavedCheckInSettings.self, from: data) {
             applySavedSettings(saved)
         } else if rememberSettings,
-                  let latest = SessionRepository.shared.fetchMostRecentMorningCheckIn(excluding: sessionDate) {
+                  let latest = (repository ?? .shared).fetchMostRecentMorningCheckIn(excluding: sessionDate) {
             applyCarryForward(from: latest)
         }
     }
@@ -600,12 +610,18 @@ class MorningCheckInViewModel: ObservableObject {
         var dict = originalTimingContext
         // History has no live medication form. Keep original annotations verbatim,
         // even when an older file contains a selection we do not recognize.
-        if !isHistory {
+        if !isHistory && !doseReviewUnavailable {
             dict["dose2TakenReason"] = selectedDose2TakenReasonRawValue
             dict["dose2SkippedReason"] = selectedDose2SkippedReasonRawValue
-            dict["dose2ReasonNotes"] = selectedDose2ReasonNotes
-            dict["dose2ReasonOutcome"] = selectedDose2ReasonNotes.map { _ in
-                showsDose2SkippedReason ? "skipped" : "taken"
+            if let notes = selectedDose2ReasonNotes {
+                dict["dose2ReasonNotes"] = notes
+                dict["dose2ReasonOutcome"] = showsDose2SkippedReason ? "skipped" : "taken"
+            } else if let ambiguousNotes = preservedAmbiguousDose2ReasonNotes {
+                dict["dose2ReasonNotes"] = ambiguousNotes
+                dict["dose2ReasonOutcome"] = preservedAmbiguousDose2ReasonOutcome ?? "ambiguous"
+            } else {
+                dict["dose2ReasonNotes"] = nil
+                dict["dose2ReasonOutcome"] = nil
             }
         }
         if tracksExplicitAnswerProvenance {
@@ -904,18 +920,6 @@ class MorningCheckInViewModel: ObservableObject {
         if let value = timing["backToSleepDuration"] as? String {
             backToSleepDuration = BackToSleepDuration(rawValue: value) ?? .unsure
         }
-        if let value = timing["dose2TakenReason"] as? String {
-            dose2TakenReason = Dose2TakenReason(rawValue: value)
-        }
-        if let value = timing["dose2SkippedReason"] as? String {
-            dose2SkippedReason = Dose2SkippedReason(rawValue: value)
-        }
-        if let value = timing["dose2ReasonNotes"] as? String {
-            let outcome = timing["dose2ReasonOutcome"] as? String
-            let legacySkip = dose2TakenReason == nil && (loggedDose2Skipped || dose2SkippedReason != nil)
-            if outcome == "skipped" || (outcome == nil && legacySkip) { skippedDose2Notes = value }
-            else { takenDose2Notes = value }
-        }
         if let value = timing["hasWorkSafetyContext"] as? Bool {
             hasWorkSafetyContext = value
         }
@@ -979,6 +983,77 @@ class MorningCheckInViewModel: ObservableObject {
             pharmacogenomicNotes = value
             hasClinicalContext = true
         }
+    }
+
+    func resolveOriginalDose2ReasonStateIfNeeded() {
+        guard existingCheckInId != nil, !hasResolvedOriginalDose2Reasons, !hasEditedDose2ReasonDraft else { return }
+        let wasSuppressed = suppressEditTracking
+        suppressEditTracking = true
+        defer { suppressEditTracking = wasSuppressed }
+
+        func trimmed(_ key: String) -> String? {
+            guard let raw = originalTimingContext[key] as? String else { return nil }
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return value.isEmpty ? nil : value
+        }
+        let rawOutcome = trimmed("dose2ReasonOutcome")
+        let rawTaken = trimmed("dose2TakenReason")
+        let rawSkipped = trimmed("dose2SkippedReason")
+        let rawNotes = (originalTimingContext["dose2ReasonNotes"] as? String).flatMap {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
+        }
+        let parsedTaken = rawTaken.flatMap(Dose2TakenReason.init(rawValue:))
+        let parsedSkipped = rawSkipped.flatMap(Dose2SkippedReason.init(rawValue:))
+
+        dose2TakenReason = nil
+        dose2SkippedReason = nil
+        takenDose2Notes = ""
+        skippedDose2Notes = ""
+        preservedAmbiguousDose2ReasonNotes = nil
+        preservedAmbiguousDose2ReasonOutcome = nil
+
+        // 1. Honor explicit outcome tags first.
+        if rawOutcome == "taken" {
+            dose2TakenReason = parsedTaken; takenDose2Notes = rawNotes ?? ""
+        } else if rawOutcome == "skipped" {
+            dose2SkippedReason = parsedSkipped; skippedDose2Notes = rawNotes ?? ""
+        } else if let rawOutcome {
+            dose2TakenReason = parsedTaken; dose2SkippedReason = parsedSkipped
+            preservedAmbiguousDose2ReasonNotes = rawNotes
+            preservedAmbiguousDose2ReasonOutcome = rawNotes != nil ? rawOutcome : nil
+        } else {
+            // 2. Untagged legacy records: distinguish explicit categories from legacy default "unsure".
+            let hasTaken = rawTaken != nil
+            let hasSpecificSkip = rawSkipped != nil && rawSkipped != Dose2SkippedReason.unsure.rawValue
+            if hasTaken && hasSpecificSkip {
+                dose2TakenReason = parsedTaken; dose2SkippedReason = parsedSkipped
+                preservedAmbiguousDose2ReasonNotes = rawNotes
+                preservedAmbiguousDose2ReasonOutcome = rawNotes != nil ? "ambiguous" : nil
+            } else if hasTaken {
+                dose2TakenReason = parsedTaken; takenDose2Notes = rawNotes ?? ""
+            } else if hasSpecificSkip {
+                dose2SkippedReason = parsedSkipped; skippedDose2Notes = rawNotes ?? ""
+            } else if doseReviewUnavailable {
+                return // Retry will resolve once the verified medication snapshot loads.
+            } else if !loggedDose1Skipped && loggedDose2Skipped {
+                dose2SkippedReason = parsedSkipped; skippedDose2Notes = rawNotes ?? ""
+            } else if let first = loggedDose1Time, let second = loggedDose2Time,
+                      !loggedDose1UnknownTime, !loggedDose2UnknownTime, !loggedDose1Skipped {
+                switch MedicationTiming.classify(dose1: first, dose2: second) {
+                case .early, .late:
+                    takenDose2Notes = rawNotes ?? ""
+                case .inWindow:
+                    break
+                case .invalid:
+                    preservedAmbiguousDose2ReasonNotes = rawNotes
+                    preservedAmbiguousDose2ReasonOutcome = rawNotes != nil ? "ambiguous" : nil
+                }
+            } else {
+                preservedAmbiguousDose2ReasonNotes = rawNotes
+                preservedAmbiguousDose2ReasonOutcome = rawNotes != nil ? "ambiguous" : nil
+            }
+        }
+        hasResolvedOriginalDose2Reasons = true
     }
 
     private func applySavedSettings(_ saved: SavedCheckInSettings) {

@@ -69,6 +69,10 @@ extension MorningCheckInViewModel {
 
     func configureDoseReconciliationState(using repository: SessionRepository? = nil) {
         let sessionRepo = repository ?? .shared
+        if let previousRepo = doseReviewRepository, previousRepo !== sessionRepo, !hasEditedDose2ReasonDraft {
+            hasResolvedOriginalDose2Reasons = false
+        }
+        doseReviewRepository = sessionRepo
         let review = try? sessionRepo.morningMedicationSnapshot(sessionID: sessionId, sessionDate: sessionDate)
         doseReviewUnavailable = review == nil
         doseOrderReview = review
@@ -99,6 +103,20 @@ extension MorningCheckInViewModel {
         dose1AmountEntry = DoseAmountEntry(amountMg: recordedDose1, confirmed: false)
         dose2AmountEntry = DoseAmountEntry(amountMg: recordedDose2, confirmed: false)
         dose2Reconciliation = .leaveAsIs
+        resolveOriginalDose2ReasonStateIfNeeded()
+    }
+
+    var isDose1AmountEditorActive: Bool {
+        !isHistory && !doseReviewUnavailable && !hasCommittedDoseReconciliation
+            && loggedDose1Time == nil && !loggedDose1Skipped
+            && (dose1Reconciliation == .taken || dose1Reconciliation == .takenUnknownTime)
+    }
+
+    var isDose2AmountEditorActive: Bool {
+        !isHistory && !doseReviewUnavailable && !hasCommittedDoseReconciliation
+            && !loggedDose1Skipped && dose1Reconciliation != .skipped
+            && loggedDose2Time == nil && !loggedDose2Skipped
+            && (dose2Reconciliation == .taken || dose2Reconciliation == .takenUnknownTime)
     }
 
     func retryDoseReview(using repository: SessionRepository? = nil) {
@@ -134,8 +152,8 @@ extension MorningCheckInViewModel {
         let firstSkipped = loggedDose1Time == nil && !loggedDose1Skipped && dose1Reconciliation == .skipped
         let second = !firstSkipped && !loggedDose1Skipped && loggedDose2Time == nil && !loggedDose2Skipped && dose2Reconciliation == .taken ? reconcileDose2Time : nil
         let secondUnknown = !firstSkipped && !loggedDose1Skipped && loggedDose2Time == nil && !loggedDose2Skipped && dose2Reconciliation == .takenUnknownTime
-        if ((first != nil || firstUnknown) && dose1AmountEntry.hasInvalidText)
-            || ((second != nil || secondUnknown) && dose2AmountEntry.hasInvalidText) {
+        if (isDose1AmountEditorActive && dose1AmountEntry.hasInvalidText)
+            || (isDose2AmountEditorActive && dose2AmountEntry.hasInvalidText) {
             return .failed(.init(operation: .reconcileDoseState, code: .precondition, stage: .preflight,
                                  detail: DoseAmountEntry.correction))
         }
