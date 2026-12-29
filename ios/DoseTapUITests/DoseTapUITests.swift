@@ -1771,9 +1771,12 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(review.waitForExistence(timeout: 4))
         XCTAssertFalse(app.buttons["dose2-confirm-record"].isEnabled)
         app.buttons["Now"].tap()
+        XCTAssertTrue(ten.waitForNonExistence(timeout: 4))
         XCTAssertTrue(app.buttons["dose2-confirm-record"].isEnabled)
         app.buttons["Earlier tonight"].tap()
+        XCTAssertTrue(ten.waitForExistence(timeout: 4))
         ten.tap()
+        XCTAssertTrue(review.waitForExistence(timeout: 4))
         review.tap()
         let hold = app.buttons["dose2-hold-record"]
         XCTAssertTrue(hold.waitForExistence(timeout: 6))
@@ -4261,21 +4264,26 @@ extension DoseTapUITests {
 
     private func morningWorkJourney(working: Bool = false) {
         func reveal(_ element: XCUIElement) {
-            for _ in 0..<28 {
-                let screen = app.frame
-                // AX5 can make the pinned Save bar taller than a fifth of the screen.
-                // A row behind the bar still has an XCUI hit point along its top edge.
-                let top = screen.minY + screen.height * 0.19
-                var bottom = screen.maxY - screen.height * 0.19
-                for id in ["weekly-save", "morning-check-in-submit"] {
-                    let footer = app.buttons[id]
-                    if footer.exists && !footer.frame.isEmpty { bottom = min(bottom, footer.frame.minY - 14) }
+            let screen = app.frame
+            // The pinned bar stays in place as the list scrolls. Read its bounds
+            // once per field so large-text journeys don't repeatedly query both forms.
+            let top = screen.minY + screen.height * 0.19
+            var bottom = screen.maxY - screen.height * 0.19
+            for id in ["weekly-save", "morning-check-in-submit"] {
+                let footer = app.buttons[id]
+                if footer.exists {
+                    let bounds = footer.frame
+                    if !bounds.isEmpty { bottom = min(bottom, bounds.minY - 14) }
                 }
+            }
+            for _ in 0..<28 {
                 let frame = element.exists ? element.frame : .zero
                 if !frame.isEmpty && frame.midY > top && frame.midY < bottom && element.isHittable { return }
                 let back = !frame.isEmpty && frame.midY <= top
-                let from = app.coordinate(withNormalizedOffset: .init(dx: 0.3, dy: back ? 0.35 : 0.66))
-                let to = app.coordinate(withNormalizedOffset: .init(dx: 0.3, dy: back ? 0.66 : 0.35))
+                // Stay in the card margin. A drag starting on Change hours can
+                // reopen the sheet on compact screens with maximum Dynamic Type.
+                let from = app.coordinate(withNormalizedOffset: .init(dx: 0.065, dy: back ? 0.35 : 0.66))
+                let to = app.coordinate(withNormalizedOffset: .init(dx: 0.065, dy: back ? 0.66 : 0.35))
                 from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.15)
             }
             XCTFail("Unreachable schedule field: \(element)")
@@ -4284,7 +4292,8 @@ extension DoseTapUITests {
             let toggle = app.switches[identifier]
             reveal(toggle)
             if toggle.value as? String != "1" { toggle.coordinate(withNormalizedOffset: .init(dx: 0.9, dy: 0.5)).tap() }
-            XCTAssertEqual(toggle.value as? String, "1")
+            let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == '1'"), object: toggle)
+            XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 4), .completed, identifier)
         }
         func press(_ identifier: String) {
             let button = app.buttons[identifier].firstMatch
