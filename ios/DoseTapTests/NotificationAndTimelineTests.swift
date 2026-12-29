@@ -6,6 +6,7 @@
 //  Extracted from DoseTapTests.swift for maintainability.
 //
 
+import SQLite3
 import XCTest
 @testable import DoseTap
 import DoseCore
@@ -221,6 +222,253 @@ final class AlarmSchedulingTests: XCTestCase {
             UserDefaults.standard.removePersistentDomain(forName: domain)
         }
         defaultsDomains.removeAll()
+    }
+
+    func testMedicationUndoPreservesExtraEvenDuringAlarmCancellation() async throws {
+        for duringCancellation in [false, true] {
+            let (app, client, now) = try makeUndoFixture()
+            let repo = app.sessionRepository, undo = app.undoState, coordinator = app.doseCoordinator
+            var original: MedicationUndo?
+            if duringCancellation {
+                client.onPendingRead = {
+                    original = repo.medicationUndo
+                    XCTAssertTrue(repo.setDose2Time(now, isEarly: false, isExtraDose: true).isCommitted)
+                }
+            }
+            guard case .needsConfirm(.dose2Record(let review)) = await coordinator.takeDose2() else {
+                return XCTFail("Expected a Dose 2 review")
+            }
+            let occurrence = now.addingTimeInterval(-1)
+            _ = await coordinator.confirmDose2(review, occurrence: occurrence)
+            if !duringCancellation {
+                original = repo.medicationUndo
+                XCTAssertTrue(undo.isVisible)
+                let extra = try XCTUnwrap(coordinator.prepareExtraDoseConfirmation())
+                _ = await coordinator.confirmExtraDose(extra)
+            }
+            let before = repo.fetchDoseEventsForActiveSession()
+            XCTAssertEqual(Set(before.map(\.eventType)), ["dose1", "dose2", "extra_dose"])
+            XCTAssertFalse(undo.isVisible)
+            XCTAssertNil(undo.currentAction)
+            let result = await undo.performUndoResult()
+            XCTAssertEqual(result, .noAction)
+            let stale = try XCTUnwrap(original)
+            XCTAssertFalse(repo.undoMedication(stale).isCommitted)
+            XCTAssertFalse(repo.clearDose2().isCommitted, "Direct removal must also protect dependent records")
+            let reopened = SessionRepository(storage: repo.storage, notificationScheduler: FakeNotificationScheduler(),
+                clock: { now }, timeZoneProvider: { .current })
+            XCTAssertEqual(reopened.fetchDoseEventsForActiveSession().sorted { $0.id < $1.id }, before.sorted { $0.id < $1.id })
+            XCTAssertEqual(reopened.dose2Time, occurrence)
+            XCTAssertTrue(repo.storage.validateActiveDoseStateInvariant().isEmpty)
+            XCTAssertTrue(client.requestsByIdentifier.isEmpty)
+            XCTAssertFalse(app.alarmService.alarmScheduled)
+        }
+    }
+
+    func testUndoDose2AndSkipRestoreOnlyRemainingReminders() async throws {
+        for skip in [false, true] {
+            let (app, client, now) = try makeUndoFixture()
+            let repo = app.sessionRepository, coordinator = app.doseCoordinator
+            if skip {
+                _ = await coordinator.skipDose()
+            } else {
+                guard case .needsConfirm(.dose2Record(let review)) = await coordinator.takeDose2() else {
+                    return XCTFail("Expected a Dose 2 review")
+                }
+                _ = await coordinator.confirmDose2(review)
+            }
+            XCTAssertTrue(client.requestsByIdentifier.isEmpty)
+            let target = try XCTUnwrap(repo.medicationUndo)
+            guard case .success = await app.undoState.performUndoResult() else { return XCTFail("Expected undo") }
+            XCTAssertNil(repo.dose2Time)
+            XCTAssertFalse(repo.dose2Skipped)
+            XCTAssertEqual(repo.fetchDoseEventsForActiveSession().map(\.eventType), ["dose1"])
+            XCTAssertFalse(repo.undoMedication(target).isCommitted)
+            XCTAssertTrue(repo.storage.validateActiveDoseStateInvariant().isEmpty)
+            XCTAssertEqual(app.alarmService.targetWakeTime, now.addingTimeInterval(30 * 60))
+            XCTAssertTrue(app.alarmService.alarmScheduled)
+            XCTAssertTrue(app.alarmService.reminderScheduled)
+        }
+    }
+
+    func testUndoRejectsSameTimeReplacementAndStaleButton() async throws {
+        let (app, client, now) = try makeUndoFixture()
+        let repo = app.sessionRepository, undo = app.undoState, coordinator = app.doseCoordinator
+        guard case .needsConfirm(.dose2Record(let review)) = await coordinator.takeDose2() else {
+            return XCTFail("Expected a Dose 2 review")
+        }
+        _ = await coordinator.confirmDose2(review)
+        let original = try XCTUnwrap(repo.medicationUndo)
+        let button = undo.registrationID
+        let date = try XCTUnwrap(repo.activeSessionDate)
+        XCTAssertTrue(repo.reconcileDose2(sessionDate: date, takenAt: now, amountMg: nil).isCommitted)
+        XCTAssertFalse(undo.isVisible)
+        XCTAssertFalse(repo.undoMedication(original).isCommitted)
+        XCTAssertEqual(repo.dose2Time, now)
+        XCTAssertFalse(repo.fetchDoseEventsForActiveSession().contains { $0.id == original.eventID })
+        XCTAssertTrue(client.requestsByIdentifier.isEmpty)
+        let snapshot = DeletedEventSnapshot(id: "event", eventType: "water", displayName: "Water", timestamp: now)
+        undo.register(.deleteEvent(snapshot: snapshot))
+        let result = await undo.performUndoResult(expected: button)
+        XCTAssertEqual(result, .noAction)
+        XCTAssertEqual(undo.currentAction, .deleteEvent(snapshot: snapshot))
+        undo.dismiss()
+        let dismissed = await undo.performUndoResult()
+        XCTAssertEqual(dismissed, .noAction)
+    }
+
+    func testUndoRechecksDurableRevisionEvenWithoutRepositoryNotification() throws {
+        for statement in [
+            "UPDATE dose_events SET metadata = '{\"reason\":\"changed\"}' WHERE event_type = 'dose2'",
+            "UPDATE dose_events SET id = 'replacement' WHERE event_type = 'dose2'",
+            "UPDATE dose_events SET is_hazard = 1 WHERE event_type = 'dose2'",
+            "UPDATE current_session SET session_id = 'different'",
+            "UPDATE current_session SET dose2_time = NULL",
+            "INSERT INTO dose_events (id, session_id, session_date, timestamp, event_type) SELECT 'late', NULL, session_date, dose2_time, 'Dose 3' FROM current_session",
+            "ALTER TABLE dose_events RENAME TO unavailable"
+        ] {
+            let (app, _, now) = try makeUndoFixture()
+            let repo = app.sessionRepository
+            XCTAssertTrue(repo.setDose2Time(now).isCommitted)
+            let target = try XCTUnwrap(repo.medicationUndo)
+            XCTAssertEqual(sqlite3_exec(repo.storage.db, statement, nil, nil, nil), SQLITE_OK)
+            XCTAssertFalse(repo.undoMedication(target).isCommitted, statement)
+            XCTAssertEqual(repo.dose2Time, now)
+            if !statement.contains("RENAME") {
+                XCTAssertTrue(repo.storage.fetchDoseEvents(sessionId: target.sessionId, sessionDate: target.sessionDate)
+                    .contains { $0.eventType == "dose2" })
+            }
+        }
+    }
+
+    func testDose1ReviewUndoRequiresTheOriginalEventEvenAtTheSameTime() throws {
+        for replace in [false, true] {
+            let (app, _, _) = try makeUndoFixture()
+            let repo = app.sessionRepository
+            let first = try XCTUnwrap(repo.medicationUndo)
+            let time = try XCTUnwrap(repo.dose1Time)
+            if replace {
+                XCTAssertTrue(repo.reconcileDose1(sessionDate: first.sessionDate, takenAt: time, amountMg: nil).isCommitted)
+            }
+            let result = app.doseCoordinator.undoRecentDose1(first)
+            let events = repo.storage.fetchDoseEvents(sessionId: first.sessionId, sessionDate: first.sessionDate)
+            if replace {
+                if case .success = result { XCTFail("A stale review cannot undo the replacement") }
+                XCTAssertEqual(events.map(\.eventType), ["dose1"])
+                XCTAssertNotEqual(events.first?.id, first.eventID)
+                XCTAssertEqual(repo.storage.loadCurrentSessionState().dose1Time, time)
+            } else {
+                guard case .success = result else { return XCTFail("Expected the original Dose 1 to be undone") }
+                XCTAssertTrue(events.isEmpty)
+                XCTAssertNil(repo.storage.loadCurrentSessionState().dose1Time)
+            }
+        }
+    }
+
+    func testDose1UndoRejectsDependentSkipAndSessionClosure() throws {
+        let (app, _, _) = try makeUndoFixture()
+        let repo = app.sessionRepository
+        let first = try XCTUnwrap(repo.medicationUndo)
+        XCTAssertTrue(repo.skipDose2().isCommitted)
+        let skip = try XCTUnwrap(repo.medicationUndo)
+        XCTAssertFalse(repo.undoMedication(first).isCommitted)
+        XCTAssertTrue(repo.dose2Skipped)
+        repo.completeCheckIn()
+        XCTAssertFalse(repo.undoMedication(skip).isCommitted)
+        XCTAssertTrue(repo.storage.loadCurrentSessionState().dose2Skipped)
+    }
+
+    func testUndoInvalidatedByRestoreEvenWhenEventIDsAreIdentical() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let storage = EventStorage(dbPath: dir.appendingPathComponent("undo.sqlite").path)
+        let (app, _, _) = try makeUndoFixture(storage: storage)
+        _ = await app.doseCoordinator.skipDose()
+        let target = try XCTUnwrap(app.sessionRepository.medicationUndo)
+        let backup = dir.appendingPathComponent("undo.dosetapbackup")
+        let passphrase = UUID().uuidString
+        _ = try storage.createEncryptedBackup(passphrase: passphrase, to: backup)
+        _ = try storage.restoreEncryptedBackup(from: backup, passphrase: passphrase)
+        app.sessionRepository.reload()
+        XCTAssertFalse(app.undoState.isVisible)
+        XCTAssertFalse(storage.undoMedication(target).isCommitted)
+        XCTAssertTrue(app.sessionRepository.dose2Skipped)
+        XCTAssertTrue(app.sessionRepository.fetchDoseEventsForActiveSession().contains { $0.id == target.eventID })
+    }
+
+    func testDelayedSkipDoesNotReplaceNewUndo() async throws {
+        let (app, client, now) = try makeUndoFixture()
+        let undo = app.undoState
+        let action = UndoableAction.deleteEvent(snapshot: .init(id: "water", eventType: "water", displayName: "Water", timestamp: now))
+        client.onPendingRead = { undo.register(action) }
+        _ = await app.doseCoordinator.skipDose()
+        XCTAssertEqual(undo.currentAction, action)
+        undo.onUndo = { received, target in received == action && target == nil }
+        let result = await undo.performUndoResult()
+        XCTAssertEqual(result, .success(action: action))
+        XCTAssertTrue(app.sessionRepository.dose2Skipped)
+    }
+
+    func testFailedSkipUndoDoesNotRearmRemindersOrReportSuccess() async throws {
+        let (app, client, _) = try makeUndoFixture()
+        _ = await app.doseCoordinator.skipDose()
+        let repo = app.sessionRepository, target = try XCTUnwrap(app.sessionRepository.medicationUndo)
+        repo.storage.medicationFaultInjector = { $0 == .commit ? .init(code: .io, detail: "Injected") : nil }
+        let result = await app.undoState.performUndoResult()
+        XCTAssertEqual(result, .noAction)
+        XCTAssertNotNil(app.undoState.failureBannerMessage)
+        XCTAssertTrue(repo.storage.loadCurrentSessionState().dose2Skipped)
+        XCTAssertTrue(repo.fetchDoseEventsForActiveSession().contains { $0.id == target.eventID })
+        XCTAssertTrue(client.requestsByIdentifier.isEmpty)
+    }
+
+    func testSnoozeUndoRestoresOriginalAlarmAndCount() async throws {
+        let (app, _, now) = try makeUndoFixture()
+        let target = now.addingTimeInterval(30 * 60)
+        let first = try XCTUnwrap(app.sessionRepository.dose1Time)
+        guard case .scheduled = await app.alarmService.scheduleDose2Alarm(at: target, dose1Time: first),
+              case .success = await app.doseCoordinator.snooze() else { return XCTFail("Expected a snoozed alarm") }
+        XCTAssertEqual(app.sessionRepository.snoozeCount, 1)
+        guard case .success = await app.undoState.performUndoResult() else { return XCTFail("Expected snooze undo") }
+        XCTAssertEqual(app.sessionRepository.snoozeCount, 0)
+        XCTAssertEqual(app.alarmService.targetWakeTime, target)
+        XCTAssertTrue(app.sessionRepository.storage.validateActiveDoseStateInvariant().isEmpty)
+    }
+
+    private struct UndoFixture {
+        let sessionRepository: SessionRepository
+        let undoState: UndoStateManager
+        let doseCoordinator: DoseActionCoordinator
+        let alarmService: AlarmService
+    }
+
+    private func makeUndoFixture(storage: EventStorage? = nil) throws -> (UndoFixture, FakeNotificationCenter, Date) {
+        let settings = UserSettingsManager.shared
+        let prior = (settings.undoWindowSeconds, settings.prepTimeMinutes, settings.wakeTimeMinutes, settings.soundEnabled)
+        addTeardownBlock { @MainActor in
+            (settings.undoWindowSeconds, settings.prepTimeMinutes, settings.wakeTimeMinutes, settings.soundEnabled) = prior
+        }
+        settings.undoWindowSeconds = 10
+        settings.prepTimeMinutes = 18 * 60
+        settings.wakeTimeMinutes = 7 * 60
+        settings.soundEnabled = false
+        let now = try XCTUnwrap(Calendar.current.nextDate(after: Date(), matching: DateComponents(hour: 23, minute: 0, second: 0),
+            matchingPolicy: .nextTime))
+        let env = TestEnvironment(now: now, timeZone: .current)
+        let repo = SessionRepository(storage: storage ?? .inMemory(), notificationScheduler: FakeNotificationScheduler(),
+            clock: { now }, timeZoneProvider: { .current })
+        let client = FakeNotificationCenter()
+        let core = DoseTapCore(), undo = UndoStateManager()
+        core.setSessionRepository(repo)
+        let alarm = makeService(client: client, environment: env)
+        let coordinator = DoseActionCoordinator(core: core, alarmService: alarm, dateProvider: FixedDateProvider(date: now),
+                                                undoState: undo, sessionRepo: repo)
+        AppContainer.setupUndoCallbacks(for: coordinator)
+        let app = UndoFixture(sessionRepository: repo, undoState: undo, doseCoordinator: coordinator, alarmService: alarm)
+        XCTAssertTrue(repo.setDose1Time(now.addingTimeInterval(-165 * 60),
+            metadata: #"{"dose2_reminder_enabled":true,"reminder_interval_minutes":195}"#).isCommitted)
+        return (app, client, now)
     }
 
     func test_alarmActionExplicitlyRequiresOpeningAppToLogDose2() throws {
