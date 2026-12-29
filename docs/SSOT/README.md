@@ -693,6 +693,14 @@ Siri and Shortcuts require local device authentication before reading dose statu
 
 Once final wake is saved for the current Dose 1, DoseTap verifies removal of the night's Dose 2 reminders. If verification fails it keeps the wake and warns the user. Reconciliation and Snooze cannot rearm that ended night. A wake before a later Dose 1 cannot cancel the new night's reminders. This action leaves medication outcomes and future reminder preferences unchanged.
 
+On relaunch, Tonight uses the loaded session's own first dose to identify eligible wake events. Earlier observations stay in History. Removing the last eligible wake from an open night clears both finalizing markers in the same database transaction as the deletion. If another eligible wake remains, the latest one still applies. A failed transaction leaves the observations and markers intact. Clearing sleep observations preserves the medication record and does not reopen a closed check-in.
+
+Tonight shows cancellation as confirmed only after checking the current wake, system alarms and scheduled notifications. An unverified cancellation from Tonight or Siri offers a cancellation-only retry. The session, first dose, wake and diary revision must still match. Restarting the app requires a fresh check.
+
+Settings retains a single Theme selector. Increase Contrast is an iPhone accessibility setting. Sound and haptics remain available independently of Dose Notifications. Granting notification access reconciles the active session with its saved reminder choices and time limits. Denial leaves the switch off and points to iPhone Settings.
+
+An unreadable dose history prevents a new supply estimate. The supply screen offers a read retry even without an active order reminder. Retrying history does not request notification permission. Previously scheduled estimate-based reminders remain unverified until the history can be read.
+
 The iPhone Store edition keeps the alarm schedule, the session-specific No alarm choice and the initial alarm event identifier with the protected diary preferences. A boolean restore guard remains available during startup to block scheduling before protected storage can be verified. An unreadable choice requires a retry. Ordinary notification authorization and AlarmKit authorization are checked separately.
 
 ## Manual daytime check-ins (DOSETAP-58)

@@ -476,7 +476,18 @@ final class DoseTapUITests: XCTestCase {
             }
             XCTAssertTrue(element.exists); XCTAssertTrue(element.isHittable)
         }
-        func tap(_ id: String, down: Bool = false) { let e = app.buttons[id]; reveal(e, down: down); e.tap() }
+        func tap(_ id: String, down: Bool = false) {
+            let button = app.buttons[id]
+            reveal(button, down: down)
+            guard id == "bottle-quantities" else { button.tap(); return }
+            // At large sizes a wrapped row extends under the home indicator.
+            // Hit the exposed label without XCTest scrolling to the row's midpoint.
+            let screen = app.frame
+            let visible = button.frame.intersection(screen.insetBy(dx: 0, dy: 48))
+            guard visible.height >= 12 else { XCTFail("Amounts row is obscured"); return }
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: visible.midX - screen.minX, dy: visible.midY - screen.minY)).tap()
+        }
         func save(_ title: String) {
             tap("quantity-save")
             XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 8))
@@ -503,6 +514,7 @@ final class DoseTapUITests: XCTestCase {
         let initial = app.staticTexts["bottle-summary-remaining-grams"]
         reveal(initial, down: true); XCTAssertEqual(initial.label, "Estimated in bottle: 90 g")
         tap("bottle-quantities")
+        XCTAssertTrue(app.navigationBars["Amounts & preparations"].waitForExistence(timeout: 8))
         tap("quantity-prepare")
         let two = app.buttons["quantity-count-2"]
         reveal(two)
