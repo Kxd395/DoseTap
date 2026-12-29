@@ -96,7 +96,7 @@ struct DiaryPreferences {
         guard let directory else { return legacy(key) }
         return try Self.fileLock.withLock {
             let file = directory.appendingPathComponent(key)
-            if FileManager.default.fileExists(atPath: file.path) {
+            do {
                 let data = try Data(contentsOf: file)
                 // A crash after the atomic write but before scrubbing defaults
                 // can leave the same information in both locations.
@@ -110,7 +110,7 @@ struct DiaryPreferences {
                     }
                 }
                 return data
-            }
+            } catch CocoaError.fileReadNoSuchFile { }
             guard let data = legacy(key) else { return nil }
             // Keep the previous value until a protected copy has been verified.
             _ = write(data, to: file)

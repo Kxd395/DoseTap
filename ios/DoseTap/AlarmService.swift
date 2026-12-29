@@ -467,7 +467,7 @@ public class AlarmService: NSObject, ObservableObject {
     private func scheduleWindowGroup(dose1Time: Date, createWakeMetadata: Bool = true,
                                      sessionID: String? = nil) async -> AlarmScheduleResult {
         guard !restorePending else { return .failed(cancelledFailure()) }
-        guard !noAlarmApplies(to: sessionID ?? activeSessionIDProvider()) else { return .notNeeded(reason: "No alarm selected") }
+        if let stop = reminderChoiceBarrier(for: sessionID ?? activeSessionIDProvider()) { return stop }
         // Stable identifiers require serialized ownership through cancellation cleanup.
         guard !reminderScheduleInFlight else { return .failed(cancelledFailure()) }
         reminderScheduleInFlight = true
@@ -565,7 +565,7 @@ public class AlarmService: NSObject, ObservableObject {
     private func scheduleWakeGroup(at time: Date, dose1Time: Date, sessionID: String? = nil) async -> AlarmScheduleResult {
         guard !restorePending else { return .failed(cancelledFailure()) }
         restoreCancellationVerified = false
-        guard !noAlarmApplies(to: sessionID ?? activeSessionIDProvider()) else { return .notNeeded(reason: "No alarm selected") }
+        if let stop = reminderChoiceBarrier(for: sessionID ?? activeSessionIDProvider()) { return stop }
         // AlarmKit uses one stable app-owned identifier. Do not allow two
         // reentrant scheduling transactions to race across suspension points:
         // stale cleanup from the older transaction could otherwise remove the
@@ -1141,29 +1141,68 @@ public class AlarmService: NSObject, ObservableObject {
     // MARK: - Cancel
 
     private static let noAlarmSessionKey = "alarmService_no_alarm_session_v1"
+    private var unsavedOptOut: String?
+
+    private func savedIdentifier(_ key: String) throws -> String? {
+        guard let data = try alarmPreferences.readData(forKey: key) else { return nil }
+        guard let value = String(data: data, encoding: .utf8), !value.isEmpty else {
+            throw EventStorage.AlarmHandoffError.unreadableChoice
+        }
+        return value
+    }
+
+    private func saveOptOut(_ sessionID: String) -> Bool {
+        let saved = alarmPreferences.set(sessionID, forKey: Self.noAlarmSessionKey)
+        unsavedOptOut = saved ? nil : sessionID
+        return saved
+    }
+
+    // A failed protected read is neither consent to schedule nor proof that an
+    // existing alarm should be cancelled. Leave it alone and surface a retry.
+    private func reminderChoiceBarrier(for sessionID: String?) -> AlarmScheduleResult? {
+        do {
+            let optedOut = try unsavedOptOut ?? savedIdentifier(Self.noAlarmSessionKey)
+            guard let optedOut, sessionID == nil || sessionID == optedOut else { return nil }
+            return .notNeeded(reason: "No alarm selected")
+        } catch {
+            let message = "Could not read this night's alarm choice. Unlock your iPhone and retry the alarm check."
+            lastSchedulingError = message
+            return .failed(AlarmSchedulingFailure(code: .missingReconstructionMetadata,
+                failedIdentifier: nil, detail: message, previousScheduleRestored: false))
+        }
+    }
 
     // An unknown identity cannot override a saved opt-out. A verified
     // different night must never inherit the previous night's choice.
     private func noAlarmApplies(to sessionID: String?) -> Bool {
-        guard let optedOut = defaults.string(forKey: Self.noAlarmSessionKey) else { return false }
-        return sessionID == nil || sessionID == optedOut
+        reminderChoiceBarrier(for: sessionID) != nil
     }
 
     func dose2RemindersDisabled(sessionId: String) -> Bool {
-        defaults.string(forKey: Self.noAlarmSessionKey) == sessionId
+        (unsavedOptOut ?? alarmPreferences.string(forKey: Self.noAlarmSessionKey)) == sessionId
     }
 
-    func allowDose2Reminders() {
+    @discardableResult
+    func allowDose2Reminders() -> Bool {
         reminderDecision = UUID()
-        defaults.removeObject(forKey: Self.noAlarmSessionKey)
+        alarmPreferences.removeObject(forKey: Self.noAlarmSessionKey)
+        do {
+            guard try savedIdentifier(Self.noAlarmSessionKey) == nil else { return false }
+            unsavedOptOut = nil
+            return true
+        } catch { return false }
     }
 
     /// Explicit reminder preference; this never changes a medication outcome.
     func disableDose2Reminders(sessionId: String, activeSessionId: () -> String?) async -> Dose2ReminderCompletion {
         guard sessionId == activeSessionId() else { return .notApplicable }
         reminderDecision = UUID()
-        defaults.set(sessionId, forKey: Self.noAlarmSessionKey)
+        let saved = saveOptOut(sessionId)
         let result = await cancelAndVerifyDose2Reminders(sessionId: sessionId, activeSessionId: activeSessionId)
+        if !saved, sessionId == activeSessionId(), unsavedOptOut == sessionId {
+            lastSchedulingError = "No alarm could not be saved. Verify the alarm status and retry before closing DoseTap."
+            return .unverified
+        }
         if result == .unverified, sessionId == activeSessionId(), dose2RemindersDisabled(sessionId: sessionId) {
             lastSchedulingError = "No alarm selected, but reminder cancellation could not be verified."
         }
@@ -1733,6 +1772,8 @@ public class AlarmService: NSObject, ObservableObject {
         let time_precision: String?
     }
 
+    // A boolean crash guard only. Startup must know to stop scheduling even
+    // before protected data becomes available. Store no session information here.
     private static let restoreKey = "alarmService_restoreNeedsVerification_v1"
     @Published private(set) var restorePending = false
     @Published private(set) var restoreReview: RestoreReview?
@@ -1794,8 +1835,8 @@ public class AlarmService: NSObject, ObservableObject {
     /// the exact dose, count and OS wake still agree.
     private func verifiedLocalWake(_ dose: StoredEventExportRecord, in repository: SessionRepository) async throws -> Bool {
         guard let priorSessionID, priorSessionID == repository.activeSessionId,
-              defaults.string(forKey: Self.adoptedHandoffKey) == dose.id,
-              !dose2RemindersDisabled(sessionId: priorSessionID), wakeDeliveryEnabled,
+              try savedIdentifier(Self.adoptedHandoffKey) == dose.id,
+              !noAlarmApplies(to: priorSessionID), wakeDeliveryEnabled,
               let prior = persistedSchedule, !prior.hasPendingUndo, prior.wakeVerified, prior.snoozeCount == repository.snoozeCount,
               matchesUndoBinding(prior, in: repository),
               abs(prior.dose1Time.timeIntervalSince(dose.timestampUTC)) < 0.001 else { return false }
@@ -1841,25 +1882,29 @@ public class AlarmService: NSObject, ObservableObject {
                           try repository.restoredAlarmDose()?.id == dose.id,
                           let target = persistedSchedule?.absoluteWakeDeadline, target > nowProvider() else { return superseded }
                     try repository.storage.retireAlarmHandoff(eventID: dose.id)
-                    allowDose2Reminders()
+                    guard allowDose2Reminders() else { throw EventStorage.AlarmHandoffError.unreadableChoice }
                     finishRestore()
                     return await reconcileSession(repository, reason: reason, forceReschedule: true)
                 }
                 guard scheduleGenerations == generation, id == repository.activeSessionId,
                       try repository.restoredAlarmDose()?.id == dose.id else { return superseded }
-                optOut = dose2RemindersDisabled(sessionId: id) || choice?.dose2_reminder_enabled == false
+                let priorOptOut = try unsavedOptOut ?? savedIdentifier(Self.noAlarmSessionKey)
+                optOut = priorOptOut == id || choice?.dose2_reminder_enabled == false
                 if eligible && !optOut {
                     review = RestoreReview(sessionID: id, eventID: dose.id, first: first, snoozes: repository.snoozeCount)
                 }
                 // A restored pending initial write must not bypass this decision on restart.
                 try repository.storage.retireAlarmHandoff(eventID: dose.id)
-                defaults.set(dose.id, forKey: Self.adoptedHandoffKey)
+                guard alarmPreferences.set(dose.id, forKey: Self.adoptedHandoffKey) else {
+                    throw EventStorage.AlarmHandoffError.unreadableChoice
+                }
             }
             restoreReview = nil
             cancelAllAlarms()
             clearDose2AlarmState()
-            if optOut, let id { defaults.set(id, forKey: Self.noAlarmSessionKey) }
-            else { allowDose2Reminders() }
+            if optOut, let id {
+                guard saveOptOut(id) else { throw EventStorage.AlarmHandoffError.unreadableChoice }
+            } else if !allowDose2Reminders() { throw EventStorage.AlarmHandoffError.unreadableChoice }
             let expected = scheduleGenerations
             let cleared = await verifyAlarmCancellation(additionalIDs: [])
             guard expected == scheduleGenerations, repository.activeSessionId == id, restorePending else { return superseded }
@@ -1898,15 +1943,22 @@ public class AlarmService: NSObject, ObservableObject {
             return
         }
         if let minutes {
-            allowDose2Reminders()
+            guard allowDose2Reminders() else {
+                lastSchedulingError = "Could not save the new alarm choice. Retry the alarm check."
+                return
+            }
             snoozeCount = review.snoozes
             let target = review.first.addingTimeInterval(Double(minutes * 60))
             persistedSchedule = makeScheduleMetadata(dose1Time: review.first, targetWakeTime: target,
                 prior: nil, now: nowProvider(), timeZone: timeZoneProvider())
             targetWakeTime = target
-            savePersistedSchedule()
-        } else {
-            defaults.set(review.sessionID, forKey: Self.noAlarmSessionKey)
+            guard savePersistedSchedule() else {
+                lastSchedulingError = "Could not save the new alarm time. Retry the alarm check."
+                return
+            }
+        } else if !saveOptOut(review.sessionID) {
+            lastSchedulingError = "Could not save the No alarm choice. Retry the alarm check."
+            return
         }
         finishRestore()
         let report = await reconcileSession(repository, reason: .manualRetry, forceReschedule: true)
@@ -1925,7 +1977,7 @@ public class AlarmService: NSObject, ObservableObject {
     /// are unchanged. A time edit starts a new plan even if its alarm is past.
     func stageEditedDose1Alarm(_ review: HistoryRecordSnapshot, in repo: SessionRepository) -> Date? {
         guard !restorePending, repo.activeSessionId == review.sessionId, repo.activeSessionDate == review.sessionDate,
-              !dose2RemindersDisabled(sessionId: review.sessionId), let first = repo.dose1TimeForReminders,
+              !noAlarmApplies(to: review.sessionId), let first = repo.dose1TimeForReminders,
               repo.dose2Time == nil, !repo.dose2Skipped, !repo.checkInCompleted,
               let dose = repo.checkedActiveDoseEvents.first(where: { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 })
         else { return nil }
@@ -1952,7 +2004,7 @@ public class AlarmService: NSObject, ObservableObject {
         guard matchesUndoBinding(schedule, in: repo) else { return nil }
         invalidateScheduling(for: .wake)
         invalidateScheduling(for: .reminders)
-        allowDose2Reminders()
+        guard allowDose2Reminders() else { return nil }
         persistedSchedule = schedule
         targetWakeTime = schedule.absoluteWakeDeadline
         snoozeCount = schedule.snoozeCount
@@ -1966,7 +2018,7 @@ public class AlarmService: NSObject, ObservableObject {
         guard let sessionID = repository.activeSessionId, let dose1 = repository.dose1Time,
               let handoff = try repository.storage.pendingAlarmHandoff(sessionID: sessionID) else { return nil }
         guard abs(dose1.timeIntervalSince(handoff.dose1)) < 0.001 else { throw EventStorage.AlarmHandoffError.unreadableChoice }
-        guard defaults.string(forKey: Self.adoptedHandoffKey) != handoff.eventID else { return handoff.eventID }
+        guard try savedIdentifier(Self.adoptedHandoffKey) != handoff.eventID else { return handoff.eventID }
         // A newly committed Dose 1 supersedes any review of the previous session.
         if restorePending { finishRestore() }
         invalidateScheduling(for: .wake)
@@ -1976,16 +2028,22 @@ public class AlarmService: NSObject, ObservableObject {
             alarmAcknowledged = false
             alarmScheduled = false
             reminderScheduled = false
-            allowDose2Reminders()
+            guard allowDose2Reminders() else { throw EventStorage.AlarmHandoffError.unreadableChoice }
             let target = dose1.addingTimeInterval(TimeInterval(minutes * 60))
             persistedSchedule = makeScheduleMetadata(dose1Time: dose1, targetWakeTime: target,
                 prior: nil, now: nowProvider(), timeZone: timeZoneProvider())
             targetWakeTime = target
-            savePersistedSchedule()
+            guard savePersistedSchedule() else { throw EventStorage.AlarmHandoffError.unreadableChoice }
         } else {
-            defaults.set(sessionID, forKey: Self.noAlarmSessionKey)
+            guard saveOptOut(sessionID) else {
+                cancelAllAlarms()
+                clearDose2AlarmState()
+                throw EventStorage.AlarmHandoffError.unreadableChoice
+            }
         }
-        defaults.set(handoff.eventID, forKey: Self.adoptedHandoffKey)
+        guard alarmPreferences.set(handoff.eventID, forKey: Self.adoptedHandoffKey) else {
+            throw EventStorage.AlarmHandoffError.unreadableChoice
+        }
         return handoff.eventID
     }
 
@@ -2128,11 +2186,16 @@ public class AlarmService: NSObject, ObservableObject {
                                            forceReschedule: Bool, activeSessionID: () -> String?) async -> AlarmReconciliationReport {
         guard !restorePending else { return restoreReport(reason, .failed(cancelledFailure())) }
         let sessionID = activeSessionID()
-        if noAlarmApplies(to: sessionID) {
+        if let barrier = reminderChoiceBarrier(for: sessionID) {
+            if barrier.failure != nil { return restoreReport(reason, barrier) }
             guard let session = sessionID else { return restoreReport(reason, .failed(cancelledFailure())) }
+            let saved = unsavedOptOut == nil || saveOptOut(session)
             let cancellation = await cancelAndVerifyDose2Reminders(sessionId: session, activeSessionId: activeSessionID)
             let result: AlarmScheduleResult
-            if cancellation == .cancelled {
+            if !saved {
+                result = .failed(AlarmSchedulingFailure(code: .verificationFailed, failedIdentifier: nil,
+                    detail: "Could not save the No alarm choice. Verify the alarm status and retry.", previousScheduleRestored: false))
+            } else if cancellation == .cancelled {
                 result = .notNeeded(reason: "No alarm selected")
             } else {
                 result = .failed(AlarmSchedulingFailure(code: .verificationFailed, failedIdentifier: nil,

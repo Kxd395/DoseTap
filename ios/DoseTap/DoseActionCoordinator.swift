@@ -339,7 +339,9 @@ final class DoseActionCoordinator: ObservableObject {
             return .blocked(reason: "The dose or session changed. Review tonight before changing its alarm.")
         }
         if !reminderEnabled { return await disableDose1Reminders(sessionId: sessionId, dose1: dose1) }
-        alarmService.allowDose2Reminders()
+        guard alarmService.allowDose2Reminders() else {
+            return .attentionRequired(message: "Dose 1 is recorded. Could not save your alarm choice. Retry the alarm check.")
+        }
         let wake = await alarmService.scheduleDose2Alarm(at: dose1.addingTimeInterval(Double(targetMinutes) * 60), dose1Time: dose1)
         if let interruption = await checkAlarmRetry(sessionId: sessionId, dose1: dose1) { return interruption }
         let reminders = await alarmService.scheduleDose2Reminders(dose1Time: dose1)
