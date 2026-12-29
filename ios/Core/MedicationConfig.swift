@@ -7,6 +7,16 @@ import Foundation
 /// Includes all FDA-approved narcolepsy medications.
 public struct MedicationConfig {
     public static let duplicateGuardMinutes: Int = 5
+
+    /// Treat these two catalog name pairs as potential duplicates for review.
+    /// Keep each reported name on the stored entry and distinguish formulations.
+    public static func duplicateReviewIDs(for id: String) -> [String] {
+        switch id {
+        case "modafinil", "provigil": return ["modafinil", "provigil"]
+        case "armodafinil", "nuvigil": return ["armodafinil", "nuvigil"]
+        default: return [id]
+        }
+    }
     
     // MARK: - All Narcolepsy Medications
     

@@ -429,12 +429,13 @@ public extension SessionRepository {
     func checkDuplicateGuard(medicationId: String, takenAt: Date, sessionDate: String) -> DuplicateGuardResult {
         let guardMinutes = DoseCore.MedicationConfig.duplicateGuardMinutes
 
-        if let existing = storage.findRecentMedicationEntry(
-            medicationId: medicationId,
-            sessionDate: sessionDate,
-            withinMinutes: guardMinutes,
-            ofTime: takenAt
-        ) {
+        let nearby = MedicationConfig.duplicateReviewIDs(for: medicationId).compactMap { id in
+            storage.findRecentMedicationEntry(medicationId: id, sessionDate: sessionDate,
+                                              withinMinutes: guardMinutes, ofTime: takenAt)
+        }
+        if let existing = nearby.min(by: {
+            abs($0.takenAtUTC.timeIntervalSince(takenAt)) < abs($1.takenAtUTC.timeIntervalSince(takenAt))
+        }) {
             let deltaSeconds = abs(takenAt.timeIntervalSince(existing.takenAtUTC))
             let minutesDelta = Int(deltaSeconds / 60)
 

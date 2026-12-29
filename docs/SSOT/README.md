@@ -13,6 +13,10 @@ This document is the authoritative specification for current DoseTap behavior. I
 
 ## iPhone review scope and recovery
 
+Read earlier setup flags before the first diary open. A previous setup with a newly created diary shows recovery options. A successful rollback of an interrupted restore preserves the original diary and must never trigger the missing-diary notice. Explicitly incomplete setup remains incomplete. Pre-backup cleanup, cold launch and full reset remove orphaned temporary SQLite snapshots and their WAL, SHM and journal files only for DoseTap's exact UUID-based staging names. Links, unrelated files and the live diary are outside this sweep.
+
+The setup wizard applies permission choices before publishing completion. Ordinary notification permissions and iOS 26 system alarm authorization are separate. Sleep schedule validation uses local wall-clock minutes, including intervals that cross midnight. The Apple Health sleep summary is descriptive and does not recommend reminder changes.
+
 Use the [iPhone archive procedure](../../tools/iphone_release.md) for phone-only distribution. It omits the Watch transport, Nearby iPad publishing and discovery, DoseTap server clients, CloudKit, Health-derived Weekly Planner and scheduled ZIP processing. Manual reports and encrypted backup remain available. Normal network-enabled Release builds continue to require validated pins.
 
 The Store edition requests exclusion of the live diary and associated SQLite files from system device backup on each open and replacement. Saved health preferences and temporary recovery files also request exclusion. Settings > Manage History explains how to save an encrypted diary file off the phone. Restoring on a replacement phone needs the file and passphrase. Dismissing the share sheet does not establish that a durable backup exists. iOS controls actual backup behavior. The developer edition keeps the existing diary backup policy.
@@ -627,6 +631,8 @@ changing appearance must not transfer a navigation item between tab controllers.
 ---
 
 ## Independent medication entry (DOSETAP-74)
+
+When checking for duplicate logs within five minutes, review [Provigil and modafinil](https://www.dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=0391f182-1958-9fef-a944-53b229ce99e7) together. Review [Nuvigil and armodafinil](https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=a69631d0-1263-769e-b232-4ab9160e0fa3) together as a separate pair. The pending list, saved entries and final transaction use the same pairs. Keep the reported name, amount and time on every entry. Distinct formulations stay separate.
 
 Preset foundation: `MedicationPresetRevision` is a validated, immutable DoseCore
 contract for patient-entered oral-solid label details. It keeps release profile
