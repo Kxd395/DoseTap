@@ -74,7 +74,21 @@ extension SessionRepository {
         guard let id = activeSessionId, let date = activeSessionDate, (snapshot.sessionId ?? snapshot.sessionDate) == id,
               snapshot.sessionDate == date, dose1Time == first, snapshot.snoozeCount == snoozeCount,
               dose2Time == nil, !dose2Skipped else { throw ExportReadError.unreadable }
-        let rows = try eventExportRecords(sessionDate: date).filter { $0.sourceTable == "dose_events" }
+        let allRows = try eventExportRecords(sessionDate: date).filter { $0.sourceTable == "dose_events" }
+        let rows = allRows.filter { ($0.sessionId ?? date) == id }
+        if rows.count != allRows.count {
+            // Ignore only a separate, positively identified earlier session. An
+            // unlabeled legacy event could belong to the active session.
+            let sources = try exportSourceSnapshot(sessionDate: date)
+            let previous = sources.records.filter { $0.sourceTable == "sleep_sessions" }
+            for row in allRows where (row.sessionId ?? date) != id {
+                guard let key = row.sessionId, !key.isEmpty, key != date,
+                      let closed = previous.first(where: { $0.columns["session_id"]?.text == key }),
+                      let start = closed.columns["start_utc"]?.text.flatMap(AppFormatters.parseISO8601Flexible),
+                      let end = closed.columns["end_utc"]?.text.flatMap(AppFormatters.parseISO8601Flexible),
+                      start <= end, end <= first, row.timestampUTC <= end else { throw ExportReadError.unreadable }
+            }
+        }
         let doses = rows.filter { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 }
         guard doses.count == 1, let dose = doses.first, dose.timestampUTC == first,
               (dose.sessionId ?? date) == id,

@@ -306,6 +306,93 @@ final class SystemDoseAlarmTests: XCTestCase {
         }
     }
 
+    func testRestoreOnlyUsesTheActiveLedgerAmongSeparateSameDaySessions() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2099-08-04T03:00:00Z"))
+        for scenario in ["closed", "open", "ambiguous", "overlap", "duplicate"] {
+            let storage = EventStorage.inMemory()
+            let repo = restoredNight(storage: storage, now: now)
+            let date = try XCTUnwrap(repo.activeSessionDate)
+            let active = try XCTUnwrap(repo.activeSessionId)
+            let dose = try XCTUnwrap(repo.dose1Time)
+            let foreign = scenario == "duplicate" ? active : "other-night"
+            let owner = scenario == "ambiguous" ? "NULL" : "'\(foreign)'"
+            let start = storage.isoFormatter.string(from: dose.addingTimeInterval(-4 * 3600))
+            let finish = storage.isoFormatter.string(from: dose.addingTimeInterval(scenario == "overlap" ? 60 : -1800))
+            let end = scenario == "open" ? "NULL" : "'\(finish)'"
+            if scenario != "duplicate" {
+                XCTAssertEqual(sqlite3_exec(storage.db, """
+                    INSERT INTO sleep_sessions (session_id,session_date,start_utc,end_utc)
+                    VALUES ('other-night','\(date)','\(start)',\(end))
+                    """, nil, nil, nil), SQLITE_OK)
+            }
+            XCTAssertEqual(sqlite3_exec(storage.db, """
+                INSERT INTO dose_events (id,event_type,timestamp,session_date,session_id)
+                VALUES ('prior-dose','dose1','\(start)','\(date)',\(owner))
+                """, nil, nil, nil), SQLITE_OK)
+            if scenario == "closed" {
+                XCTAssertEqual(try repo.restoredAlarmDose()?.timestampUTC, dose)
+                let notifications = Notifications()
+                notifications.authorized = true
+                let alarm = restoreAlarms(nil, notifications, now: now)()
+                alarm.prepareAfterRestore(repo)
+                _ = await alarm.reconcileSession(repo, reason: .manualRetry)
+                let review = try XCTUnwrap(alarm.restoreReview)
+                XCTAssertTrue(notifications.retainedPending.isEmpty)
+                await alarm.resolveRestoredAlarm(review, minutes: nil, in: repo)
+                XCTAssertFalse(alarm.restorePending)
+                XCTAssertTrue(alarm.dose2RemindersDisabled(sessionId: active))
+            } else {
+                XCTAssertThrowsError(try repo.restoredAlarmDose(), scenario)
+            }
+        }
+    }
+
+    func testDose1UndoVerifiesAlarmCancellationOnBothReviewAndBanner() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2099-08-04T03:00:00Z"))
+        for direct in [true, false] {
+            for scenario in ["clean", "throws", "ignored", "delivered", "unavailable"] {
+                let repo = restoredNight(now: now, elapsed: 60)
+                let native = Native(), notifications = Notifications(), undo = UndoStateManager()
+                let alarm = restoreAlarms(native, notifications, now: now)()
+                let coordinator = DoseActionCoordinator(core: DoseTapCore(), alarmService: alarm,
+                    dateProvider: EditClock(instant: now), undoState: undo, sessionRepo: repo)
+                AppContainer.setupUndoCallbacks(for: coordinator)
+                let target = try XCTUnwrap(repo.medicationUndo)
+                let dose = try XCTUnwrap(repo.dose1Time)
+                let receipt = MedicationMutationReceipt(operation: .dose1, sessionId: target.sessionId,
+                    sessionDate: target.sessionDate, timestamp: dose, eventID: target.eventID)
+                undo.register(.takeDose1(at: dose), receipt: receipt, in: repo, expected: undo.registrationID)
+                native.target = now.addingTimeInterval(8_400)
+                native.failsCancel = scenario == "throws"
+                native.ignoresCancel = scenario == "ignored"
+                if scenario == "delivered" {
+                    notifications.retainedDelivered = [try XCTUnwrap(AlarmService.wakeNotificationIdentifiers.first)]
+                }
+                notifications.deliveredReadbackAvailable = scenario != "unavailable"
+                if direct {
+                    switch await coordinator.undoRecentDose1(target) {
+                    case .success: XCTAssertEqual(scenario, "clean")
+                    case .attentionRequired(let message):
+                        XCTAssertNotEqual(scenario, "clean")
+                        XCTAssertTrue(message.contains("Dose 1 undone"))
+                        XCTAssertFalse(message.contains("reminders cancelled"))
+                    default: XCTFail("Expected a committed Undo")
+                    }
+                } else {
+                    let result = await undo.performUndoResult()
+                    guard case .success = result else { return XCTFail("Undo must not be offered twice") }
+                    XCTAssertEqual(undo.failureBannerMessage != nil, scenario != "clean", scenario)
+                }
+                XCTAssertNil(repo.dose1Time)
+                XCTAssertNil(repo.medicationUndo)
+                XCTAssertNil(repo.storage.loadCurrentSessionState().dose1Time)
+                XCTAssertNil(alarm.targetWakeTime)
+                XCTAssertEqual(native.target != nil, ["throws", "ignored"].contains(scenario))
+                XCTAssertFalse(undo.isVisible)
+            }
+        }
+    }
+
     func testRestoreWithoutLocalProofRequiresExplicitChoiceEvenWithPendingHandoff() async throws {
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2099-08-04T03:00:00Z"))
         let notifications = Notifications()

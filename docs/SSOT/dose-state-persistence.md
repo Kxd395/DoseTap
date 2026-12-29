@@ -78,6 +78,11 @@ For the active session:
 - Recheck the original record and diary under the same write transaction. Undo, direct clearing and reviewed changes from taken to skipped or unrecorded retire the linked answer with a reasoned revision. Keep earlier revisions, backup alarm, day type and other independent answers. A taken-to-taken correction keeps the wake choice with the corrected record and preserves the original attribution in history.
 - A separate change of wake answer retires its link. Refuse automatic removal on ambiguous identity, unowned answers or a stale revision. Review independent wake answers in History before clearing the dose. Never discard an earlier medication correction by deleting its only audit trail through quick Undo.
 
+### Reminder verification after Undo and restore (DOSETAP-133)
+
+- Both Dose 1 Undo controls commit against the reviewed event before cancelling owned reminders. Verify the system alarm, pending requests and delivered notifications. Keep the committed removal and disclose any unverified cancellation without offering the same Undo again.
+- A second session on the treatment date must not supply a restored alarm or prevent review of the active session when its separate identity and prior closure are established. Fail closed on unresolved ownership, overlapping sessions, unreadable evidence or a duplicate in the active ledger.
+
 ## Failure Classification
 
 The persistence boundary distinguishes database unavailable/open failure, full disk, corruption, constraints, busy/locked storage, I/O failure, statement failure, transaction failure, stale-state precondition, and unknown failure. Transaction stages are `open`, `preflight`, `begin`, `delete`, `insert`, `update`, `commit`, and `rollback`.

@@ -151,7 +151,7 @@ final class DoseActionCoordinator: ObservableObject {
 
     /// Directly undoes a just-recorded Dose 1 while the review sheet is still open,
     /// even if the background snackbar countdown elapsed while reading the alarm status (N4).
-    func undoRecentDose1(_ target: MedicationUndo) -> ActionResult {
+    func undoRecentDose1(_ target: MedicationUndo) async -> ActionResult {
         guard target.kind == .dose1, let repo = sessionRepo else {
             return .blocked(reason: "The session changed. Use History to edit tonight's doses.")
         }
@@ -162,6 +162,9 @@ final class DoseActionCoordinator: ObservableObject {
         alarmService.cancelAllAlarms()
         alarmService.clearDose2AlarmState()
         playHaptic(.action)
+        guard await alarmService.verifyDose1UndoCancellation() else {
+            return .attentionRequired(message: "Dose 1 undone. A reminder may still sound. Check the alarm in Tonight.")
+        }
         return .success(message: "Dose 1 undone and reminders cancelled.")
     }
 

@@ -993,6 +993,12 @@ public class AlarmService: NSObject, ObservableObject {
         return await verifyAlarmCancellation(additionalIDs: SupplyReminderService.allRequestIDs)
     }
 
+    /// Cancellation is issued in the same actor turn as the Dose 1 removal.
+    /// This readback may suspend, but must never cancel a replacement session.
+    func verifyDose1UndoCancellation() async -> Bool {
+        await verifyAlarmCancellation(additionalIDs: [])
+    }
+
     private func verifyAlarmCancellation(additionalIDs: [String]) async -> Bool {
         let systemFailed: Bool
         do {

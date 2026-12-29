@@ -26,6 +26,7 @@ struct Dose1ReviewSheet: View {
     @State private var alarmSetupNeedsRetry = false
     @State private var changingAlarm = false
     @State private var appliedInterval = UserSettingsManager.shared.targetIntervalMinutes
+    @State private var undoWarning: String?
     @State private var undoTarget: MedicationUndo?
 
     private func duration(_ minutes: Int) -> String { "\(minutes / 60)h \(minutes % 60)m" }
@@ -100,7 +101,12 @@ struct Dose1ReviewSheet: View {
                         }
                     }
                 }
-                if committed, let attemptedTime {
+                if let undoWarning {
+                    Section("Check reminders") {
+                        Label(undoWarning, systemImage: "bell.badge")
+                            .accessibilityIdentifier("dose1-undo-warning")
+                    }
+                } else if committed, let attemptedTime {
                     Section("Recorded") {
                         Text("Dose 1 taken at \(clock(attemptedTime))")
                             .accessibilityIdentifier("dose1-saved-result")
@@ -163,7 +169,7 @@ struct Dose1ReviewSheet: View {
                     .padding().background(.bar)
                 }
             }
-            .navigationTitle(committed ? "Dose 1 recorded" : "Review Dose 1")
+            .navigationTitle(undoWarning != nil ? "Dose 1 undone" : (committed ? "Dose 1 recorded" : "Review Dose 1"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -230,13 +236,26 @@ struct Dose1ReviewSheet: View {
         guard !busy, scenePhase == .active, let undoTarget else { return }
         busy = true
         guard !coordinator.reviewPredatesRestore(review) else { busy = false; dismiss(); return }
-        let result = coordinator.undoRecentDose1(undoTarget)
-        busy = false
+        Task {
+            guard !coordinator.reviewPredatesRestore(review) else { busy = false; dismiss(); return }
+            let result = await coordinator.undoRecentDose1(undoTarget)
+            busy = false
+            guard !coordinator.reviewPredatesRestore(review) else { dismiss(); return }
+            handleUndoResult(result)
+        }
+    }
+
+    private func handleUndoResult(_ result: DoseActionCoordinator.ActionResult) {
         switch result {
         case .success:
             onCommitted(result)
             dismiss()
-        case .attentionRequired(let detail), .retryRequired(let detail), .blocked(let detail):
+        case .attentionRequired(let detail):
+            changingAlarm = false
+            message = nil
+            undoWarning = detail
+            onCommitted(result)
+        case .retryRequired(let detail), .blocked(let detail):
             message = detail
         case .needsConfirm:
             message = "The session changed. Use History to edit tonight's doses."

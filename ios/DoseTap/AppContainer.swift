@@ -146,14 +146,25 @@ final class AppContainer: ObservableObject {
                 }
             }
             guard generation == sessionRepository.dataResetGeneration else { return false }
+            if case .takeDose1 = action {
+                let result = await doseCoordinator.undoRecentDose1(target)
+                guard generation == sessionRepository.dataResetGeneration else { return false }
+                switch result {
+                case .success: return true
+                case .attentionRequired(let message):
+                    undoState.reportFailure(message)
+                    return true
+                default:
+                    undoState.reportFailure("Undo was not saved. Review tonight's doses and reminders in History.")
+                    return false
+                }
+            }
             guard sessionRepository.undoMedication(target).isCommitted else {
                 undoState.reportFailure("Undo was not saved — review tonight's doses and reminders in History.")
                 return false
             }
             switch action {
-            case .takeDose1:
-                alarmService.cancelAllAlarms()
-                alarmService.clearDose2AlarmState()
+            case .takeDose1: break // Already handled by the verified review path above.
             case .takeDose2, .skipDose:
                 let reconcile = await doseCoordinator.reconcileActiveSessionRemindersAfterUndo(sessionId: target.sessionId)
                 guard generation == sessionRepository.dataResetGeneration else { return false }

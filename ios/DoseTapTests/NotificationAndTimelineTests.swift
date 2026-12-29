@@ -376,7 +376,7 @@ final class AlarmSchedulingTests: XCTestCase {
         }
     }
 
-    func testDose1ReviewUndoRequiresTheOriginalEventEvenAtTheSameTime() throws {
+    func testDose1ReviewUndoRequiresTheOriginalEventEvenAtTheSameTime() async throws {
         for replace in [false, true] {
             let (app, _, _) = try makeUndoFixture()
             let repo = app.sessionRepository
@@ -385,7 +385,7 @@ final class AlarmSchedulingTests: XCTestCase {
             if replace {
                 XCTAssertTrue(repo.reconcileDose1(sessionDate: first.sessionDate, takenAt: time, amountMg: nil).isCommitted)
             }
-            let result = app.doseCoordinator.undoRecentDose1(first)
+            let result = await app.doseCoordinator.undoRecentDose1(first)
             let events = repo.storage.fetchDoseEvents(sessionId: first.sessionId, sessionDate: first.sessionDate)
             if replace {
                 if case .success = result { XCTFail("A stale review cannot undo the replacement") }
