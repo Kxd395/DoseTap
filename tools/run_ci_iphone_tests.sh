@@ -35,6 +35,9 @@ case "$mode" in
       DoseTapUITests/DoseTapUITests/testMissedMorningWorkShiftHoursLargeText
       DoseTapUITests/DoseTapUITests/testWeeklyScheduleSaveReopen
       DoseTapUITests/DoseTapUITests/testWeeklyScheduleLargeText
+      DoseTapUITests/DoseTapUITests/testFirstRunReminderLargeText
+      DoseTapUITests/DoseTapUITests/testFirstRunReminderLandscape
+      DoseTapUITests/DoseTapUITests/testFirstRunSupplyAndAlarm
       DoseTapUITests/DoseTapUITests/testSupplyTrackedQuantityLargeText
       DoseTapUITests/DoseTapUITests/testSupplyTrackedPartialOpeningXXXL
       DoseTapUITests/DoseTapUITests/testHistoryManualQuestionnairesCancelSaveEditAndRestart

@@ -40,9 +40,12 @@ final class DoseTapUITests: XCTestCase {
                 name.contains("LargeText") ? "UICTContentSizeCategoryAccessibilityXXXL" :
                     name.contains("XXXL") ? "UICTContentSizeCategoryXXXL" : "UICTContentSizeCategoryL"]
         }
-        if name.contains("testFirstRunSupplyAndAlarm") {
+        if name.contains("testFirstRunSupplyAndAlarm") || name.contains("testFirstRunReminder") {
             app.launchArguments += ["-setup_completed_v2", "NO", "-healthkit_enabled", "NO", "-whoop_enabled", "NO"]
             app.launchEnvironment["DOSETAP_DAYTIME_TEST_ID"] = UUID().uuidString
+            if name.contains("LargeText") {
+                app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+            }
         }
         if name.contains("testMedicationQuickLog") {
             app.launchArguments += ["--uitesting-auto-night-reset", "-setup_completed_v2", "YES", "-healthkit_enabled", "NO", "-whoop_enabled", "NO"]
@@ -922,6 +925,62 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue((bathroom.value as? String)?.hasPrefix("Wait ") == true)
         XCTAssertFalse(app.staticTexts["quick-log-save-error"].exists)
         captureDashboard("Timeline Live quick log has its own visible wait")
+    }
+
+    func testFirstRunReminderLargeText() {
+        exerciseFirstRunReminder()
+    }
+
+    func testFirstRunReminderLandscape() {
+        XCUIDevice.shared.orientation = .landscapeRight
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let window = app.windows.firstMatch
+        let rotated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let bounds = window.frame
+            return bounds.height > 0 && bounds.width > bounds.height
+        }, object: window)
+        wait(for: [rotated], timeout: 10)
+        exerciseFirstRunReminder()
+    }
+
+    private func exerciseFirstRunReminder() {
+        let next = app.buttons["Continue"]
+        // After rotation XCTest can report a button as hittable even when
+        // its center lies below the short landscape viewport.
+        func isVisible(_ element: XCUIElement) -> Bool {
+            guard element.exists, element.isHittable else { return false }
+            let frame = element.frame
+            return app.windows.firstMatch.frame.contains(CGPoint(x: frame.midX, y: frame.midY))
+        }
+        func reveal(_ element: XCUIElement) {
+            for _ in 0..<16 {
+                if isVisible(element) { return }
+                app.scrollViews.firstMatch.swipeUp()
+            }
+            XCTAssertTrue(isVisible(element), "Setup controls must be reachable by scrolling")
+        }
+        for title in ["Sleep Schedule", "Medication & Supply", "Dose Timing"] {
+            XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 8))
+            reveal(next)
+            next.tap()
+        }
+        XCTAssertTrue(app.staticTexts["Notifications"].waitForExistence(timeout: 8))
+        let warning = "Grant notifications or acknowledge the no-reminder risk to continue"
+        let scroll = app.scrollViews.firstMatch
+        XCTAssertTrue(scroll.staticTexts[warning].waitForExistence(timeout: 5),
+                      "The warning must scroll instead of being clipped inside a fixed footer")
+        let risk = app.switches["I understand reminders may not fire without notifications"]
+        reveal(risk)
+        XCTAssertFalse(next.isEnabled)
+        risk.tap()
+        XCTAssertTrue(app.staticTexts[warning].waitForNonExistence(timeout: 5))
+        reveal(next)
+        XCTAssertTrue(next.isEnabled)
+        next.tap()
+        let privacy = app.staticTexts["Privacy & Data"]
+        XCTAssertTrue(privacy.waitForExistence(timeout: 8))
+        XCTAssertTrue(isVisible(privacy), "A new step must start at its heading")
+        reveal(app.buttons["Complete Setup"])
     }
 
     func testFirstRunSupplyAndAlarm() throws {

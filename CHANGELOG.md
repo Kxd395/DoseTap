@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 0.5.5 (125) iPhone release details
 
+- Setup opens each step at the top. At larger text sizes and in landscape, reminder warnings and navigation buttons scroll with the rest of the page.
 - An explicit final wake can open Morning Check-In when Dose 1 was recorded with an unknown time. A wake before a confirmed later Dose 1 still leaves that session active.
 - Made both DailyMed links easier to tap and explained what happens when the browser opens. Added checks for the exact public label and the owner's copyright credit in the iPhone package.
 
