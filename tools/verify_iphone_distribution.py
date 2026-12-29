@@ -58,8 +58,10 @@ def verify_distribution(archive, package):
                 "Unexpected payload or companion content")
         exported = phone.verify_application(app, settings, signed=True)
         require(uuid(app / "DoseTap") == build_id, "Export does not match the archived build")
-        signature = subprocess.run(["codesign", "-dvvv", "--extract-certificates",
-                                    str(Path(private) / "signer"), app], capture_output=True, check=True)
+        # codesign treats a space-separated optional prefix as another bundle.
+        prefix = Path(private) / "signer"
+        signature = subprocess.run(["codesign", "-dvvv", f"--extract-certificates={prefix}", app],
+                                   capture_output=True, check=True)
         require(re.search(rb"^Authority=(?:Apple|iPhone) Distribution:", signature.stderr, re.M),
                 "Expected Apple distribution signature")
         signed = plistlib.loads(output("codesign", "--display", "--entitlements", "-", "--xml", app))
