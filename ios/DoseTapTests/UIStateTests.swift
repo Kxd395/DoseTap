@@ -356,10 +356,18 @@ final class HomeStateResolverTests: XCTestCase {
     }
 
     func test_dosePhasesResolveToSinglePrimaryWorkflow() {
+        XCTAssertEqual(resolve(doseStatus: .dose1TimeUnknown).primary, .dose1TimeUnknown)
         XCTAssertEqual(resolve(doseStatus: .beforeWindow).primary, .dose2Waiting)
         XCTAssertEqual(resolve(doseStatus: .active).primary, .dose2Ready)
         XCTAssertEqual(resolve(doseStatus: .nearClose).primary, .dose2Ready)
         XCTAssertEqual(resolve(doseStatus: .closed).primary, .dose2NeedsResolution)
+
+        let unknownState = resolve(doseStatus: .dose1TimeUnknown, activeSessionDate: currentSessionDate)
+        XCTAssertTrue(unknownState.showsDoseStatusCard)
+        XCTAssertTrue(unknownState.showsDosePrimaryAction)
+        XCTAssertFalse(unknownState.showsWakeAction)
+        XCTAssertTrue(unknownState.showsSessionSummary)
+        XCTAssertTrue(unknownState.showsLiveDoseIntervals)
 
         let activeState = resolve(doseStatus: .active, activeSessionDate: currentSessionDate)
         XCTAssertTrue(activeState.showsDoseStatusCard)
@@ -1110,7 +1118,7 @@ final class DashboardDoseIntegrityMetricTests: XCTestCase {
 // MARK: - UI/UX review fixes (DOSETAP-90, DOSETAP-91, DOSETAP-93)
 
 final class DoseControlCopyTests: XCTestCase {
-    private let allStatuses: [DoseStatus] = [.noDose1, .beforeWindow, .active, .nearClose, .closed, .completed, .finalizing]
+    private let allStatuses: [DoseStatus] = [.noDose1, .dose1TimeUnknown, .beforeWindow, .active, .nearClose, .closed, .completed, .finalizing]
 
     func test_spokenLabelContainsVisibleTitleForEveryStatus() {
         for status in allStatuses {
@@ -1150,6 +1158,7 @@ final class DoseControlCopyTests: XCTestCase {
         XCTAssertTrue(CompactDoseButton.respondsToDose2ReviewRequest(.beforeWindow))
         XCTAssertTrue(CompactDoseButton.respondsToDose2ReviewRequest(.closed))
         XCTAssertFalse(CompactDoseButton.respondsToDose2ReviewRequest(.noDose1), "The alarm must never start Dose 1")
+        XCTAssertFalse(CompactDoseButton.respondsToDose2ReviewRequest(.dose1TimeUnknown), "Unknown Dose 1 time must never start a prospective Dose 2 review")
         XCTAssertFalse(CompactDoseButton.respondsToDose2ReviewRequest(.completed))
         XCTAssertFalse(CompactDoseButton.respondsToDose2ReviewRequest(.finalizing))
     }

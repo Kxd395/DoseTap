@@ -1079,6 +1079,12 @@ final class Wave1P0RegressionTests: XCTestCase {
 
         XCTAssertTrue(repo.isDose1TimeUnknown, "Unknown-time Dose 1 must set isDose1TimeUnknown=true.")
         XCTAssertTrue(core.isDose1TimeUnknown, "DoseTapCore must propagate isDose1TimeUnknown.")
+        XCTAssertNil(repo.measurableDose1Time)
+        XCTAssertNil(core.measurableDose1Time)
+        XCTAssertEqual(repo.currentContext.phase, .dose1TimeUnknown)
+        XCTAssertEqual(core.currentStatus, .dose1TimeUnknown)
+        XCTAssertNil(core.windowContext.elapsedSinceDose1)
+        XCTAssertNil(core.windowContext.remainingToMax)
 
         let coordinator = DoseActionCoordinator(
             core: core,
@@ -1086,12 +1092,128 @@ final class Wave1P0RegressionTests: XCTestCase {
             dateProvider: FixedDateProvider(date: now),
             sessionRepo: repo
         )
+        XCTAssertNil(coordinator.prepareDose1Review(), "Duplicate Dose 1 review must be blocked when Dose 1 time is unknown.")
+        if case .blocked = await coordinator.takeDose1() { } else { XCTFail("takeDose1() must block duplicate Dose 1.") }
         let result = await coordinator.takeDose2()
         if case .blocked(let reason) = result {
             XCTAssertTrue(reason.localizedCaseInsensitiveContains("confirmed time"), "Unexpected block reason: \(reason)")
         } else {
             XCTFail("Prospective takeDose2() must block when Dose 1 time is unknown, got: \(result)")
         }
+        if case .blocked = await coordinator.snooze() { } else { XCTFail("snooze() must block when Dose 1 time is unknown.") }
+        if case .blocked = await coordinator.skipDose(confirmed: true) { } else { XCTFail("Prospective skipDose() must block when Dose 1 time is unknown.") }
+    }
+
+    func test_p0_01_unknownDose1AndDose2_endToEndAcrossLiveUITimelineDashboardSummariesCoordinatorSiriAndExport() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dosetap-p0-01-full-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let utc = TimeZone(identifier: "UTC")!
+        let settings = UserSettingsManager.shared
+        let previous = (settings.wakeTimeMinutes, settings.prepTimeMinutes, settings.missedCheckInCutoffHours)
+        defer { (settings.wakeTimeMinutes, settings.prepTimeMinutes, settings.missedCheckInCutoffHours) = previous }
+        settings.wakeTimeMinutes = 7 * 60
+        settings.prepTimeMinutes = 18 * 60
+        settings.missedCheckInCutoffHours = 4
+        let anchor = Date(timeIntervalSince1970: 1_766_959_200) // 2025-12-28T22:00:00Z
+        var clockNow = anchor
+        let storage = EventStorage(dbPath: dir.appendingPathComponent("test.sqlite").path)
+        storage.timeZoneProvider = { utc }
+        let repo = SessionRepository(storage: storage, notificationScheduler: FakeNotificationScheduler(), clock: { clockNow }, timeZoneProvider: { utc })
+        let core = DoseTapCore(now: { clockNow })
+        core.setSessionRepository(repo)
+
+        let sessionDate = repo.currentSessionKey
+        let sessionId = UUID().uuidString
+        storage.insertDoseEvent(eventType: "dose1", timestamp: anchor, sessionDate: sessionDate, sessionId: sessionId, metadata: #"{"time_precision":"unknown"}"#)
+        storage.updateCurrentSession(sessionDate: sessionDate, sessionId: sessionId, dose1Time: anchor, dose2Time: nil, snoozeCount: 0, dose2Skipped: false)
+        repo.reload()
+
+        for offsetMin in [30.0, 149.0, 150.0, 180.0, 230.0, 240.0, 300.0] {
+            clockNow = anchor.addingTimeInterval(offsetMin * 60)
+            XCTAssertEqual(core.currentStatus, .dose1TimeUnknown, "Status drifted at \(offsetMin)m")
+            XCTAssertTrue(CompactStatusCard.accessibilityLabel(for: core.currentStatus, isSkipped: false, hasDose2: false).localizedCaseInsensitiveContains("unconfirmed"))
+            XCTAssertFalse(CompactStatusCard.accessibilityHint(for: core.currentStatus).localizedCaseInsensitiveContains("Double tap to take Dose 2"))
+            for mark in [60, 30, 15, 10, 5, 1] {
+                XCTAssertNil(CompactStatusCard.countdownAnnouncement(status: core.currentStatus, isDose1TimeUnknown: true, timeRemaining: TimeInterval(mark * 60), lastAnnouncedMinute: -1))
+            }
+
+            let liveCopy = LiveNextActionCard.copy(status: core.currentStatus, isFinalizing: false, isPreDoseLogging: false, wakeLoggedAt: nil, eventCount: 0, awaitingRolloverMessage: nil, measurableDose1Time: core.measurableDose1Time)
+            XCTAssertFalse(liveCopy.headline.localizedCaseInsensitiveContains("Take Dose 2"))
+            let liveItems = TonightTimelineProgressCard.buildItems(dose1Time: core.dose1Time, isDose1TimeUnknown: core.isDose1TimeUnknown, dose2Time: core.dose2Time, isDose2TimeUnknown: core.isDose2TimeUnknown, events: [], now: clockNow)
+            XCTAssertFalse(liveItems.contains { $0.id == "window_open" || $0.id == "window_close" })
+            XCTAssertEqual(liveItems.first(where: { $0.id == "dose1" })?.time, nil)
+
+            XCTAssertEqual(DashboardExecutiveSummaryCard.tonightStatusText(for: core.currentStatus), "Tonight: Dose 1 time unconfirmed")
+            XCTAssertEqual(DashboardHeroKPIGrid.tonightBanner(for: core.currentStatus).status, "Tonight: Dose 1 time unconfirmed")
+
+            let siriMsg = DoseStatusIntentFormatter.dialog(
+                for: DoseStatusIntentSnapshot(dose1Time: repo.measurableDose1Time, dose2Time: repo.measurableDose2Time, dose2Skipped: false, snoozeCount: 0, wakeFinalTime: nil, checkInCompleted: false, dose1NonExact: true, dose2NonExact: false, dose1TimeUnknown: true, dose2TimeUnknown: false),
+                now: clockNow
+            )
+            XCTAssertTrue(siriMsg.localizedCaseInsensitiveContains("unconfirmed"))
+            XCTAssertFalse(siriMsg.localizedCaseInsensitiveContains("window is open"))
+            XCTAssertFalse(siriMsg.localizedCaseInsensitiveContains("window has closed"))
+        }
+
+        // Retrospective Dose 2 validation & bedtime review gating with unknown Dose 1.
+        clockNow = anchor.addingTimeInterval(260 * 60)
+        let coordinator = DoseActionCoordinator(core: core, alarmService: AlarmService.shared, dateProvider: FixedDateProvider(date: clockNow), sessionRepo: repo)
+        XCTAssertNil(coordinator.prepareBedtimeDose2Review(), "BedtimeDose2Review must not open against an unknown-time Dose 1 anchor")
+        let earlierThanAnchor = anchor.addingTimeInterval(-30 * 60)
+        XCTAssertEqual(repo.activeSessionId, sessionId)
+        XCTAssertTrue(repo.isDose1TimeUnknown)
+        XCTAssertFalse(repo.setDose2Time(earlierThanAnchor).isCommitted, "No prospective write from an unknown time")
+        let pending = await coordinator.recordDose2Occurrence(at: earlierThanAnchor, warningConfirmed: false)
+        guard case .needsConfirm(.outsideWindowOccurrence) = pending else {
+            return XCTFail("Expected a retrospective confirmation, received \(pending)")
+        }
+        let confirmed = await coordinator.recordDose2Occurrence(at: earlierThanAnchor, warningConfirmed: true)
+        switch confirmed {
+        case .success, .attentionRequired: break
+        default: return XCTFail("Expected the confirmed retrospective occurrence, received \(confirmed)")
+        }
+        repo.reload()
+        let savedEvents = repo.fetchDoseEventsForActiveSession()
+        let savedDose2 = try XCTUnwrap(savedEvents.first { $0.eventType == "dose2" })
+        XCTAssertFalse(savedDose2.metadata?.contains("is_early") == true)
+        XCTAssertFalse(savedDose2.metadata?.contains("is_late") == true)
+
+        XCTAssertEqual(CompactSessionSummary.dose1DisplayValue(dose1Time: anchor, isUnknown: true), "Time unknown")
+        XCTAssertEqual(CompactSessionSummary.dose2DisplayValue(dose2Time: earlierThanAnchor, isUnknown: true, isSkipped: false), "Time unknown")
+        let intervalRows = DoseIntervalsCard.intervalRows(for: savedEvents)
+        XCTAssertEqual(intervalRows.count, 1)
+        XCTAssertNil(intervalRows[0].minutes)
+        XCTAssertEqual(intervalRows[0].displayValue, "Time unknown")
+
+        // Editing remains preserved; Studio export omits synthetic dose1/dose2 timestamps while retaining raw rows.
+        let review = try repo.historySnapshot(sessionDate: sessionDate)
+        let editPlan = NightDoseEditPlan(dose1: .takenUnknownTime(amountMg: nil), dose2: .takenUnknownTime(amountMg: nil), reason: "Both times unknown")
+        switch await coordinator.saveNightDoseEditPlan(editPlan, review: review, surface: "tonight_editor", source: "test") {
+        case .success, .attentionRequired: break
+        default: XCTFail("Editing night doses must remain available")
+        }
+        repo.reload()
+        XCTAssertTrue(repo.isDose1TimeUnknown)
+        XCTAssertTrue(repo.isDose2TimeUnknown)
+        XCTAssertNil(repo.measurableDose1Time)
+        XCTAssertNil(repo.measurableDose2Time)
+        XCTAssertEqual(core.currentStatus, .completed)
+
+        let exportDir = dir.appendingPathComponent("export")
+        try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+        try StudioBundleExporter().writeLocalStudioExportBundle(using: repo, to: exportDir)
+        let bundle = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: exportDir.appendingPathComponent("insights_bundle.json"))) as? [String: Any])
+        let nights = try XCTUnwrap(bundle["dateGroups"] as? [[String: Any]])
+        let exported = try XCTUnwrap(nights.first { $0["sessionDate"] as? String == sessionDate })
+        XCTAssertNil(exported["dose1TimeUTC"], "Studio export must not emit synthetic Dose 1 anchor as dose1TimeUTC")
+        XCTAssertNil(exported["dose2TimeUTC"], "Studio export must not emit synthetic Dose 2 anchor as dose2TimeUTC")
+        XCTAssertGreaterThanOrEqual((exported["rawEvents"] as? [Any])?.count ?? 0, 2)
+        let context = try XCTUnwrap(exported["context"] as? [String: Any])
+        let flags = try XCTUnwrap(context["dose2Outcome"] as? [String: Any])
+        XCTAssertEqual(flags["takenEarly"] as? Bool, false)
+        XCTAssertEqual(flags["takenLate"] as? Bool, false)
     }
 
     func test_sessionReload_preservesAcknowledgedLongIntervalDose2WithoutDeleting() throws {

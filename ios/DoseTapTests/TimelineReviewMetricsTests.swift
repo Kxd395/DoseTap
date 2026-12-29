@@ -104,4 +104,36 @@ final class TimelineReviewMetricsTests: XCTestCase {
                 Color.white.frame(width: 1, height: 1)
             }, scale: 1))
     }
+
+    func testUnknownDoseTimesSuppressReviewClassificationIntervalsAndTimelineWindowMarkers() {
+        let anchorD1 = start
+        let anchorD2 = start.addingTimeInterval(180 * 60)
+
+        let unknownD1Only = DoseTap.SessionSummary(sessionDate: "2026-09-08", dose1Time: anchorD1, dose2Time: nil, dose1UnknownTime: true)
+        for offset in [30.0, 150.0, 180.0, 240.0, 300.0] {
+            let m = TimelineReviewMetrics(session: unknownD1Only, events: [], now: anchorD1.addingTimeInterval(offset * 60))
+            XCTAssertNil(m.timing)
+            XCTAssertEqual(m.statusText, "Dose 1 time unknown")
+        }
+
+        let unknownD1KnownD2 = DoseTap.SessionSummary(sessionDate: "2026-09-08", dose1Time: anchorD1, dose2Time: anchorD2, dose1UnknownTime: true, dose2UnknownTime: false)
+        let m1 = TimelineReviewMetrics(session: unknownD1KnownD2, events: [], now: anchorD2.addingTimeInterval(600))
+        XCTAssertNil(m1.timing)
+        XCTAssertEqual(m1.statusText, "Time unknown")
+        XCTAssertEqual(m1.intervalText, "Time unknown")
+
+        let knownD1UnknownD2 = DoseTap.SessionSummary(sessionDate: "2026-09-08", dose1Time: anchorD1, dose2Time: anchorD2, dose1UnknownTime: false, dose2UnknownTime: true)
+        let m2 = TimelineReviewMetrics(session: knownD1UnknownD2, events: [], now: anchorD2.addingTimeInterval(600))
+        XCTAssertNil(m2.timing)
+        XCTAssertEqual(m2.statusText, "Time unknown")
+        XCTAssertEqual(m2.intervalText, "Time unknown")
+
+        let mergedUnknownD1 = MergedNightTimelineCard.buildItems(session: unknownD1Only, events: [])
+        XCTAssertFalse(mergedUnknownD1.contains { $0.id == "window_open" || $0.id == "window_close" })
+        XCTAssertEqual(mergedUnknownD1.first(where: { $0.id == "dose1" })?.time, nil)
+
+        let mergedUnknownD2 = MergedNightTimelineCard.buildItems(session: knownD1UnknownD2, events: [])
+        XCTAssertEqual(mergedUnknownD2.first(where: { $0.id == "dose1" })?.time, anchorD1)
+        XCTAssertEqual(mergedUnknownD2.first(where: { $0.id == "dose2" })?.time, nil)
+    }
 }

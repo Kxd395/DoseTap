@@ -125,6 +125,9 @@ final class WatchSnapshotBuilderTests: XCTestCase {
         XCTAssertTrue(snap.dose1Recorded)
         XCTAssertTrue(snap.dose1TimeUnknown)
         XCTAssertNil(snap.dose1Time)
+        XCTAssertEqual(snap.phoneEvaluatedPhase, .dose1TimeUnknown)
+        XCTAssertNil(snap.scheduledAlarmTime)
+        XCTAssertNil(snap.targetIntervalMinutes)
 
         // Final wake before morning check-in sets blocked reason to .morningCheckIn
         XCTAssertTrue(repository.setWakeFinalTime(now))
@@ -132,5 +135,37 @@ final class WatchSnapshotBuilderTests: XCTestCase {
         XCTAssertTrue(snapFinalizing.isSessionBlockedByPriorReview)
         XCTAssertEqual(snapFinalizing.blockedReason, .morningCheckIn)
         XCTAssertEqual(snapFinalizing.phoneEvaluatedPhase, .finalizing)
+    }
+
+    func testSnapshotOmitsSyntheticDose2TimeWhenUnknown_andWatchCommandsFailClosed() async throws {
+        let dose1 = now.addingTimeInterval(-180 * 60)
+        XCTAssertTrue(repository.setDose1Time(dose1, metadata: #"{"time_precision":"unknown"}"#).isCommitted)
+
+        let core = DoseTapCore(now: { self.now })
+        core.setSessionRepository(repository)
+        let coordinator = DoseActionCoordinator(core: core, alarmService: AlarmService.shared, dateProvider: FixedDateProvider(date: now), sessionRepo: repository)
+
+        let dupDose1 = WatchCommand(commandId: UUID(), kind: .confirmDose1, issuedAt: now, expectation: WatchCommandExpectation(sessionId: repository.activeSessionId, sessionDate: repository.activeSessionDate), payload: .dose1(reminder: .interval(minutes: 165)))
+        if case .stale(.dose1AlreadyRecorded, _) = await coordinator.confirmDose1FromWatch(dupDose1) { } else { XCTFail("Watch must reject duplicate Dose 1") }
+
+        let snoozeCmd = WatchCommand(commandId: UUID(), kind: .snooze, issuedAt: now, expectation: WatchCommandExpectation(sessionId: repository.activeSessionId, snoozeCount: 0), payload: .snooze)
+        if case .needsPhone(.dose1TimeUnknown, _) = await coordinator.snoozeFromWatch(snoozeCmd) { } else { XCTFail("Watch snooze must hand off on unknown Dose 1") }
+
+        let skipCmd = WatchCommand(commandId: UUID(), kind: .skipDose2, issuedAt: now, expectation: WatchCommandExpectation(sessionId: repository.activeSessionId), payload: .skipDose2(userConfirmed: true))
+        if case .needsPhone(.dose1TimeUnknown, _) = await coordinator.skipDose2FromWatch(skipCmd) { } else { XCTFail("Watch skip must hand off on unknown Dose 1") }
+
+        let review = try repository.historySnapshot(sessionDate: try XCTUnwrap(repository.activeSessionDate))
+        let plan = NightDoseEditPlan(dose1: .taken(at: dose1, approximate: false, amountMg: nil), dose2: .takenUnknownTime(amountMg: nil), reason: "Forgot exact Dose 2 time")
+        _ = await coordinator.saveNightDoseEditPlan(plan, review: review, surface: "tonight_editor", source: "test")
+        repository.reload()
+
+        let snap = WatchSnapshotBuilder(sessionRepository: repository, nowProvider: { self.now }, timeZoneProvider: { self.utc }).build(publisherId: UUID(), revision: 3)
+        XCTAssertTrue(snap.dose1Recorded)
+        XCTAssertFalse(snap.dose1TimeUnknown)
+        XCTAssertEqual(snap.dose1Time, dose1)
+        XCTAssertTrue(snap.dose2Recorded)
+        XCTAssertTrue(snap.dose2TimeUnknown)
+        XCTAssertNil(snap.dose2Time)
+        XCTAssertEqual(snap.phoneEvaluatedPhase, .completed)
     }
 }

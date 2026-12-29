@@ -246,4 +246,49 @@ final class DashboardDosePatternAdapterTests: XCTestCase {
         }
     }
 
+    func testUnknownTimeDoseRowsExcludeSyntheticAnchorsFromPatternReplayFoodAndSleepMatching() async throws {
+        let storage = EventStorage.inMemory()
+        XCTAssertEqual(sqlite3_exec(storage.db, "INSERT INTO sleep_sessions(session_id,session_date,start_utc) VALUES ('u','2026-09-29','2026-09-29T22:00:00Z')", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(storage.db, "INSERT INTO dose_events(id,event_type,timestamp,session_date,session_id,metadata) VALUES ('u1','dose1','2026-09-29T22:00:00Z','2026-09-29','u','{\"time_precision\":\"unknown\",\"reminder_interval_minutes\":165}')", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(storage.db, "INSERT INTO dose_events(id,event_type,timestamp,session_date,session_id,metadata) VALUES ('u2','dose2','2026-09-30T00:45:00Z','2026-09-29','u','{\"time_precision\":\"unknown\"}')", nil, nil, nil), SQLITE_OK)
+
+        let onset = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-29T22:15:00Z"))
+        let wake = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-30T06:00:00Z"))
+        let health = HealthKitService.SleepNightSummary(date: onset, bedTime: onset, sleepOnset: onset, firstWake: nil, finalWake: wake, ttfwMinutes: nil, totalSleepMinutes: 420, wakeCount: 1, source: "Synthetic")
+        let queries = DashboardProviderQueries(
+            healthEnabled: { true }, whoopEnabled: { false }, whoopConnected: { false },
+            prepareHealth: { .ready }, healthHistory: { _ in [health] },
+            whoopHistory: { _, _ in .init(summaries: [], sleepRecordCount: 0, recoveryRecordCount: 0, recoveryStatus: .completed) }
+        )
+        let model = DashboardAnalyticsModel(now: { self.now }, sessionRepo: SessionRepository(storage: storage, clock: { self.now }), providerAccess: DashboardProviderAccess(), providerQueries: queries)
+        await model.performRefresh(days: 30, includeProviders: true)
+
+        let sessionRow = try XCTUnwrap(model.nights.first { $0.sessionID == "u" })
+        XCTAssertTrue(sessionRow.dose1HasUnknownTime)
+        XCTAssertTrue(sessionRow.dose2HasUnknownTime)
+        XCTAssertNil(sessionRow.measurableDose1Time)
+        XCTAssertNil(sessionRow.measurableDose2Time)
+        XCTAssertNil(sessionRow.exactIntervalMinutes)
+        XCTAssertNil(sessionRow.postDoseSleep)
+        XCTAssertEqual(sessionRow.dosePattern.pattern, .twoReported)
+        XCTAssertEqual(sessionRow.dosePattern.interval.state, .unavailable)
+        XCTAssertNil(sessionRow.dosePattern.interval.value)
+        XCTAssertNil(sessionRow.healthSummary, "Unknown Dose 1 anchor must never trigger automatic sleep matching")
+
+        let replay = model.replaySnapshot(for: sessionRow)
+        XCTAssertFalse(replay.markers.contains { $0.kind == .dose1 || $0.kind == .dose2 || $0.kind == .reminder })
+
+        var unknownOnlyRow = DashboardNightAggregate(
+            sessionDate: "2026-09-29", dose1Time: sessionRow.dose1Time, dose2Time: nil, dose2Skipped: false,
+            snoozeCount: 0, extraDoseCount: 0, events: [], morningCheckIn: nil, preSleepLog: nil,
+            healthSummary: nil, whoopSummary: nil, duplicateClusterCount: 0, napSummary: .init(count: 0, totalMinutes: 0)
+        )
+        unknownOnlyRow.sessionID = "u"
+        unknownOnlyRow.stableID = "u"
+        unknownOnlyRow.doseEvents = sessionRow.doseEvents.filter { $0.eventType == "dose1" }
+        unknownOnlyRow.sessionClosed = false
+        unknownOnlyRow.sessionActive = true
+        XCTAssertFalse(unknownOnlyRow.isPendingDose2(at: onset))
+    }
+
 }

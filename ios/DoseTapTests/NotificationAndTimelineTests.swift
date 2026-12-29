@@ -224,6 +224,22 @@ final class AlarmSchedulingTests: XCTestCase {
         defaultsDomains.removeAll()
     }
 
+    func testExtraDoseReviewCannotSurviveAnEditAtTheSameStoredTimestamp() async throws {
+        let (app, _, now) = try makeUndoFixture()
+        let repo = app.sessionRepository, coordinator = app.doseCoordinator
+        XCTAssertTrue(repo.setDose2Time(now.addingTimeInterval(-2)).isCommitted)
+        let review = try XCTUnwrap(coordinator.prepareExtraDoseConfirmation())
+        XCTAssertEqual(sqlite3_exec(repo.storage.db,
+            "UPDATE dose_events SET metadata=json_set(COALESCE(metadata,'{}'),'$.time_precision','unknown') WHERE event_type='dose2'",
+            nil, nil, nil), SQLITE_OK)
+        guard case .blocked = await coordinator.confirmExtraDose(review) else {
+            return XCTFail("A precision edit must retire earlier consent")
+        }
+        XCTAssertTrue(repo.isDose2TimeUnknown)
+        XCTAssertEqual(repo.dose2Time, review.dose2Time)
+        XCTAssertFalse(repo.fetchDoseEventsForActiveSession().contains { $0.eventType == "extra_dose" })
+    }
+
     func testMedicationUndoPreservesExtraEvenDuringAlarmCancellation() async throws {
         for duringCancellation in [false, true] {
             let (app, client, now) = try makeUndoFixture()
