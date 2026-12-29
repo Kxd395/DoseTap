@@ -40,6 +40,7 @@ final class WHOOPService: NSObject, ObservableObject {
     
     // MARK: - Configuration
     
+    #if DEBUG
     /// WHOOP API OAuth Configuration
     /// Register at: https://developer-dashboard.whoop.com
     private struct Config {
@@ -54,7 +55,8 @@ final class WHOOPService: NSObject, ObservableObject {
     private var clientID: String { SecureConfig.shared.whoopClientID }
     private var clientSecret: String { SecureConfig.shared.whoopClientSecret }
     private var redirectURI: String { SecureConfig.shared.whoopRedirectURI }
-    
+    #endif
+
     // MARK: - Keychain Keys
     
     private enum KeychainKey: String {
@@ -491,6 +493,7 @@ final class WHOOPService: NSObject, ObservableObject {
         #endif
     }
 
+    #if DEBUG
     private func makeAuthenticatedRequest(endpoint: String, token: String) throws -> URLRequest {
         guard let url = URL(string: "\(Config.apiHostname)\(endpoint)") else {
             throw WHOOPError.invalidURL
@@ -500,6 +503,7 @@ final class WHOOPService: NSObject, ObservableObject {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         return request
     }
+    #endif
 
     static func makeAPIDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()

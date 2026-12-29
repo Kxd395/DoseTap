@@ -56,6 +56,15 @@ struct DataManagementView: View {
                 }
                 .disabled(checkingRestore)
 
+                #if DOSETAP_IPHONE_ONLY
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Recovering your diary").font(.headline)
+                    Text(AppPrivacySummaryCopy.recoveryNotice)
+                        .accessibilityIdentifier("history.deviceBackupExplanation")
+                    Text("A report or spreadsheet cannot restore your diary. Apple Health access and alarm permissions must be set up again.")
+                }
+                .accessibilityIdentifier("history.backupChoices")
+                #else
                 DisclosureGroup("iPhone backup options") {
                     Text("You can use iPhone backup and a separate encrypted file. iOS controls device backups. DoseTap cannot tell whether your diary is included or when a backup ran.")
                         .accessibilityIdentifier("history.deviceBackupExplanation")
@@ -65,6 +74,7 @@ struct DataManagementView: View {
                     }
                 }
                 .accessibilityIdentifier("history.backupChoices")
+                #endif
 
                 if let msg = backupStatusMessage {
                     Text(msg)

@@ -103,16 +103,26 @@ enum AppPrivacySummaryCopy {
     }
 
     #if DOSETAP_IPHONE_ONLY
-    private static let transferHighlight = "Nearby iPad transfers stay device-to-device"
+    static let recoveryNotice = "DoseTap asks iOS to exclude the diary from device backups. To recover it on another iPhone, save an encrypted backup off this phone and keep the passphrase separately. Without both, losing or deleting the app can mean losing your records."
+    private static let transferHighlight = "Keep an encrypted backup for a replacement iPhone"
     #else
+    static let recoveryNotice = "Deleting the app removes its local app sandbox. iOS system device backups and files saved outside the app are managed separately by iOS and your device settings."
     private static let transferHighlight = "Paired Apple Watch and Nearby iPad transfers stay device-to-device"
     #endif
 
     #if DOSETAP_IPHONE_ONLY
-    private static let watchDisclosures: [String] = []
+    private static let pairedSections: [Section] = []
     #else
     private static let watchDisclosures = [
         "Apple Watch companion (DoseTapWatch): when installed on a paired Apple Watch, iPhone sends local snapshots of current night status, dose times and unknown-time flags, alarm state, snooze counts, recent sleep events, and acknowledgments over Apple WatchConnectivity. The Watch caches the latest snapshot and pending sleep-event queue locally with device protection. Medication commands require a live reachable iPhone and are never queued offline. To stop paired Watch transfers, remove DoseTap from your Apple Watch in the Apple Watch app; Apple manages Watch unpairing backups separately.",
+    ]
+    private static let pairedSections = [
+        Section(
+            title: "Paired Device Transfers",
+            items: watchDisclosures + [
+                "Nearby iPad Dashboard: optional, foreground-only transfer over your local network after you accept the connection and confirm a matching six-digit code on both devices. The iPad receives a read-only report and cannot change phone records or alarms. Optional 30-day Apple Health sleep evidence is off by default for each connection.",
+            ]
+        ),
     ]
     #endif
 
@@ -151,12 +161,7 @@ enum AppPrivacySummaryCopy {
                     "You can turn off Apple Health use in DoseTap Settings or change permissions in iOS Settings > Privacy & Security > Health.",
                 ]
             ),
-            Section(
-                title: "Paired Device Transfers",
-                items: watchDisclosures + [
-                    "Nearby iPad Dashboard: optional, foreground-only transfer over your local network after you accept the connection and confirm a matching six-digit code on both devices. The iPad receives a read-only report and cannot change phone records or alarms. Optional 30-day Apple Health sleep evidence is off by default for each connection.",
-                ]
-            ),
+        ] + pairedSections + [
             Section(
                 title: "Optional On-Device Diagnostics",
                 items: [
@@ -169,8 +174,9 @@ enum AppPrivacySummaryCopy {
                 title: "Storage, Exports & Deletion",
                 items: scheduledExports + [
                     "Manual exports (Excel, Studio bundle, physician reports, encrypted local backups, and diagnostic ZIPs) are created only when you initiate them and shared only to destinations you choose.",
+                    "Saving a capture adds it to Photos with permission. Your Photos settings control syncing. Copy keeps the image on the local clipboard for up to five minutes. Recipients and other apps can retain copies.",
                     "Clear All Data in Settings deletes local diary history and resets app preferences, while retaining diagnostic files, local usage diagnostic files, exported files, and Apple Health records.",
-                    "Deleting the app removes its local app sandbox. iOS system device backups and files saved outside the app are managed separately by iOS and your device settings.",
+                    recoveryNotice,
                     "DoseTap does not sell health data or include third-party advertising or analytics SDKs.",
                 ]
             ),

@@ -7,6 +7,65 @@ import DoseCore
 final class PrivacyAndReleaseHygieneTests: XCTestCase {
     private let fixedNow = Date(timeIntervalSince1970: 1_798_500_000)
 
+    func testPrivatePreferenceMigrationRequiresVerifiedExcludedCopyAndClearsOnReset() throws {
+        let suite = "diary-preference-test-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let key = "user_medications_json"
+        let store = DiaryPreferences(defaults: defaults, directory: directory)
+        XCTAssertEqual(UserSettingsManager.medicationIDs(in: store), [])
+        defaults.set("invalid", forKey: key)
+        XCTAssertEqual(UserSettingsManager.medicationIDs(in: .store(defaults)), [])
+        defaults.set(#"["example"]"#, forKey: key)
+        let previous = Data("fictional".utf8)
+        defaults.set(previous, forKey: "saved_pain_patterns_v1")
+        defaults.set(true, forKey: "keep_nonclinical_preference")
+        XCTAssertEqual(UserSettingsManager.medicationIDs(in: store), ["example"])
+        XCTAssertEqual(store.data(forKey: "saved_pain_patterns_v1"), previous)
+        XCTAssertNil(defaults.object(forKey: key))
+        XCTAssertNil(defaults.object(forKey: "saved_pain_patterns_v1"))
+        let file = directory.appendingPathComponent(key)
+        for name in ["example", "second"] {
+            XCTAssertTrue(try store.set(JSONEncoder().encode([name]), forKey: key))
+            XCTAssertEqual(UserSettingsManager.medicationIDs(in: store), [name])
+            for item in [directory, file] {
+                let flags = try item.resourceValues(forKeys: [.isExcludedFromBackupKey])
+                XCTAssertEqual(flags.isExcludedFromBackup, true)
+            }
+        }
+        XCTAssertFalse(store.set(previous, forKey: "../other"))
+        try store.clearPrivateFiles()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+        XCTAssertEqual(UserSettingsManager.medicationIDs(in: store), [])
+        XCTAssertTrue(defaults.bool(forKey: "keep_nonclinical_preference"))
+        try store.clearPrivateFiles()
+    }
+
+    func testFailedPrivateMigrationPreservesOriginalPreferenceAndDeveloperRepresentation() throws {
+        let suite = "diary-preference-test-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        try Data().write(to: file)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: file)
+        }
+        let legacy = DiaryPreferences(defaults: defaults, directory: nil)
+        let key = "user_medications_json"
+        let json = #"["sample"]"#
+        XCTAssertTrue(legacy.set(Data(json.utf8), forKey: key))
+        XCTAssertEqual(defaults.string(forKey: key), json)
+        let unavailable = DiaryPreferences(defaults: defaults, directory: file)
+        XCTAssertEqual(UserSettingsManager.medicationIDs(in: unavailable), ["sample"])
+        XCTAssertEqual(defaults.string(forKey: key), json)
+        XCTAssertFalse(unavailable.set(Data("[]".utf8), forKey: key))
+        XCTAssertEqual(defaults.string(forKey: key), json)
+    }
+
     private func makeModel() -> DashboardAnalyticsModel {
         let queries = DashboardProviderQueries(
             healthEnabled: { false },
@@ -103,8 +162,10 @@ final class PrivacyAndReleaseHygieneTests: XCTestCase {
         XCTAssertEqual(HealthDataSnapshotLoader.whoopUnavailableStatus(whoopAvailable: false), "Unavailable in this release")
         XCTAssertEqual(HealthDataSnapshotLoader.whoopUnavailableStatus(whoopAvailable: true), "Disabled in Settings")
 
+        #if !DOSETAP_IPHONE_ONLY
         XCTAssertFalse(DashboardTransferView.transferDisclosureText(whoopAvailable: false).contains("WHOOP"))
         XCTAssertTrue(DashboardTransferView.transferDisclosureText(whoopAvailable: true).contains("WHOOP"))
+        #endif
     }
 
     func testUsageDiagnosticsExcludeExistingFileAndEachReplacementFromBackup() throws {
@@ -143,12 +204,6 @@ final class PrivacyAndReleaseHygieneTests: XCTestCase {
             "breathing disturbances",
             "never writes to Apple Health",
             "HealthKit background delivery",
-            "DoseTapWatch",
-            "WatchConnectivity",
-            "Apple Watch app",
-            "Nearby iPad Dashboard",
-            "six-digit code",
-            "30-day Apple Health sleep evidence",
             "off by default",
             "analytics_events.json",
             "Documents/diagnostics/sessions/",
@@ -161,6 +216,24 @@ final class PrivacyAndReleaseHygieneTests: XCTestCase {
                 "Release in-app privacy summary is missing: \(expected)"
             )
         }
+
+        #if DOSETAP_IPHONE_ONLY
+        XCTAssertFalse(releaseText.contains("Nearby iPad"))
+        XCTAssertFalse(releaseText.contains("DoseTapWatch"))
+        XCTAssertTrue(releaseText.contains("exclude the diary"))
+        XCTAssertTrue(releaseText.contains("passphrase"))
+        #else
+        for expected in [
+            "DoseTapWatch",
+            "WatchConnectivity",
+            "Apple Watch app",
+            "Nearby iPad Dashboard",
+            "six-digit code",
+            "30-day Apple Health sleep evidence",
+        ] {
+            XCTAssertTrue(releaseText.localizedCaseInsensitiveContains(expected), expected)
+        }
+        #endif
 
         let debugSections = AppPrivacySummaryCopy.sections(whoopAvailable: true)
         let debugText = debugSections.flatMap { [$0.title] + $0.items }.joined(separator: "\n")
@@ -190,8 +263,14 @@ final class PrivacyAndReleaseHygieneTests: XCTestCase {
         let releaseNotice = PrivacyStepView.storageNotice(cloudSyncAvailable: false, whoopAvailable: false)
         XCTAssertFalse(releaseNotice.localizedCaseInsensitiveContains("WHOOP"))
         XCTAssertTrue(releaseNotice.contains("Apple Health"))
+        #if DOSETAP_IPHONE_ONLY
+        XCTAssertFalse(releaseNotice.contains("Apple Watch"))
+        XCTAssertFalse(releaseNotice.contains("Nearby iPad"))
+        XCTAssertTrue(releaseNotice.contains("encrypted backup"))
+        #else
         XCTAssertTrue(releaseNotice.contains("Apple Watch"))
         XCTAssertTrue(releaseNotice.contains("Nearby iPad"))
+        #endif
         XCTAssertTrue(releaseNotice.contains("exports"))
         XCTAssertFalse(releaseNotice.localizedCaseInsensitiveContains("stays on your device"))
         XCTAssertEqual(AppPrivacySummaryCopy.publicPolicyURL?.absoluteString, "https://dosetap.app/privacy/")
@@ -200,11 +279,16 @@ final class PrivacyAndReleaseHygieneTests: XCTestCase {
         XCTAssertTrue(debugNotice.contains("WHOOP"))
 
         let settingsFooter = SettingsPrivacyCopy.privacyAndDiagnosticsFooter()
+        #if DOSETAP_IPHONE_ONLY
+        XCTAssertFalse(settingsFooter.contains("Apple Watch"))
+        XCTAssertFalse(settingsFooter.contains("Nearby iPad"))
+        #else
+        XCTAssertTrue(settingsFooter.contains("Apple Watch"))
+        XCTAssertTrue(settingsFooter.contains("Nearby iPad"))
+        #endif
         for expected in [
             "analytics_events.json",
             "Diagnostic Logging",
-            "Apple Watch",
-            "Nearby iPad",
             "Clear All Data",
         ] {
             XCTAssertTrue(
