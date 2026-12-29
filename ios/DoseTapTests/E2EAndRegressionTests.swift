@@ -1512,6 +1512,24 @@ extension EncryptedRestoreRecoveryTests {
         }
     }
 
+    func testLegacyCorrectionNotesArePreservedWithoutChangingMedicationEvidence() throws {
+        try fixture { dir, archive in
+            let source = seed(dir.appendingPathComponent("legacy"), new)
+            XCTAssertEqual(sqlite3_exec(source.db, """
+                INSERT INTO dose_events(id,session_id,event_type,timestamp,session_date,metadata)
+                SELECT 'original-note',session_id,'history_correction',timestamp,session_date,'old note'
+                FROM dose_events WHERE event_type='dose1'
+                """, nil, nil, nil), SQLITE_OK)
+            _ = try source.createEncryptedBackup(passphrase: key, to: archive)
+            let live = seed(dir.appendingPathComponent("live"), old)
+            _ = try live.restoreEncryptedBackup(from: archive, passphrase: key)
+            let evidence = try live.checkedMedicationEvidence(for: new)
+            XCTAssertTrue(evidence.violations.isEmpty)
+            XCTAssertEqual(evidence.activeEvents.first { $0.id == "original-note" }?.metadata, "old note")
+            XCTAssertEqual(evidence.activeEvents.filter { $0.eventType == "dose1" }.count, 1)
+        }
+    }
+
     func testVerifiedMarkerAloneNeverPermitsCreation() throws {
         try fixture { dir, archive in
             let live = dir.appendingPathComponent("live")
