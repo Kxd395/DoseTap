@@ -9,8 +9,6 @@ struct CompactDoseButton: View {
     @ObservedObject var undoState: UndoStateManager
     @ObservedObject var sessionRepo: SessionRepository
     @EnvironmentObject var themeManager: ThemeManager
-    @Binding var showEarlyDoseAlert: Bool
-    @Binding var earlyDoseMinutes: Int
     @Binding var showExtraDoseWarning: Bool  // For second dose 2 attempt
     /// Optional binding to open Morning Check-In sheet when user taps primary
     /// button in `.finalizing` state.
@@ -225,10 +223,7 @@ struct CompactDoseButton: View {
             dose2Confirmation = request
         case .workWake(let warning):
             workWakeWarning = warning
-        case .earlyDose(let minutes):
-            earlyDoseMinutes = minutes
-            showEarlyDoseAlert = true
-        case .outsideWindowOccurrence, .afterSkip:
+        case .earlyDose, .outsideWindowOccurrence, .afterSkip:
             openBedtimeReview()
         case .extraDose:
             showExtraDoseWarning = true

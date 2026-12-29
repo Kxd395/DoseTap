@@ -159,9 +159,6 @@ struct LegacyTonightView: View {
     @Environment(\.isInSplitView) private var isInSplitView
     @ObservedObject private var sessionRepo = SessionRepository.shared
     @ObservedObject private var sleepPlanStore = SleepPlanStore.shared
-    @State private var showEarlyDoseAlert = false
-    @State private var showOverrideConfirmation = false
-    @State private var earlyDoseMinutesRemaining: Int = 0
     @State private var showMorningCheckIn = false
     @State private var showPreSleepLog = false
     @State private var showMedications = false
@@ -296,8 +293,6 @@ struct LegacyTonightView: View {
                         eventLogger: eventLogger,
                         undoState: undoState,
                         sessionRepo: sessionRepo,
-                        showEarlyDoseAlert: $showEarlyDoseAlert,
-                        earlyDoseMinutes: $earlyDoseMinutesRemaining,
                         showExtraDoseWarning: $showExtraDoseWarning,
                         showMorningCheckIn: $showMorningCheckIn,
                         coordinator: coordinator
@@ -354,8 +349,6 @@ struct LegacyTonightView: View {
                                 eventLogger: eventLogger,
                                 undoState: undoState,
                                 sessionRepo: sessionRepo,
-                                showEarlyDoseAlert: $showEarlyDoseAlert,
-                                earlyDoseMinutes: $earlyDoseMinutesRemaining,
                                 showExtraDoseWarning: $showExtraDoseWarning,
                                 showMorningCheckIn: $showMorningCheckIn,
                                 coordinator: coordinator
@@ -523,34 +516,6 @@ struct LegacyTonightView: View {
                 )
                 .nightModePresentation()
             }
-        // Early dose alerts
-        .alert("⚠️ Early Dose Warning", isPresented: $showEarlyDoseAlert) {
-            Button("Cancel", role: .cancel) { }
-            Button("I Understand the Risk", role: .destructive) {
-                showOverrideConfirmation = true
-            }
-        } message: {
-            Text("The planned 150-minute window hasn't opened yet.\n\n\(TimeIntervalMath.formatMinutes(earlyDoseMinutesRemaining)) remaining until the window opens.\n\nFollow your prescriber's instructions before taking an early dose.")
-        }
-        .sheet(isPresented: $showOverrideConfirmation) {
-            EarlyDoseOverrideSheet(
-                minutesRemaining: earlyDoseMinutesRemaining,
-                dose1Time: core.dose1Time,
-                onConfirm: { reason, notes, wakeMethod in
-                    showOverrideConfirmation = false
-                    Task {
-                        let result = await coordinator.takeDose2(
-                            override: .earlyConfirmed,
-                            reason: reason,
-                            reasonNotes: notes, wakeMethod: wakeMethod
-                        )
-                        handleOverrideActionResult(result)
-                    }
-                },
-                onCancel: { showOverrideConfirmation = false }
-            )
-            .nightModePresentation()
-        }
         // Session-bound extra dose sheet (N5)
         .onChange(of: showExtraDoseWarning) { requested in
             if requested {
@@ -661,16 +626,13 @@ struct LegacyTonightView: View {
         }
         if case .workWake(let warning) = presentation.confirmation {
             pendingWorkWakeWarning = warning
-        } else if case .earlyDose(let minutes) = presentation.confirmation {
-            earlyDoseMinutesRemaining = minutes
-            showEarlyDoseAlert = true
         }
         if case .blocked(let reason) = result {
-            appLogger.warning("Dose override blocked: \(reason, privacy: .public)")
+            appLogger.warning("Dose override blocked: \(reason, privacy: .private)")
         } else if case .retryRequired(let message) = result {
-            appLogger.error("Dose override retry required: \(message, privacy: .public)")
+            appLogger.error("Dose override retry required: \(message, privacy: .private)")
         } else if case .attentionRequired(let message) = result {
-            appLogger.warning("Dose override attention required: \(message, privacy: .public)")
+            appLogger.warning("Dose override attention required: \(message, privacy: .private)")
         }
     }
 

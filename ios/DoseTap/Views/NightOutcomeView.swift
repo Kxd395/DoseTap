@@ -26,14 +26,16 @@ private extension ReviewedWindowAssessment.Reason {
 /// Local selection only. The enclosing dose confirmation owns the eventual write.
 struct Dose2WakeSelection: View {
     @Binding var selection: Dose2WakeKind
+    @Environment(\.dynamicTypeSize) private var textSize
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("How did you wake for Dose 2?").font(.headline)
-            HStack(spacing: 12) {
+            let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
+            layout {
                 option(.natural, "Woke naturally")
                 option(.alarm, "Woke to an alarm")
             }
-            Text("Optional. Leave both unchecked if unsure; you can add or correct this in the morning.")
+            Text("Optional. You can answer in the morning.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
