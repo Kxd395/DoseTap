@@ -30,7 +30,7 @@ public struct MorningCheckInView: View {
     private enum SectionLink: String, CaseIterable {
         case doses = "Dose review"
         case sleep = "Sleep quality"
-        case night = "Night context"
+        case night = "Day/night context"
         case functioning = "Morning functioning"
         case symptoms = "Symptoms"
         case notes = "Notes"
@@ -258,7 +258,7 @@ public struct MorningCheckInView: View {
                 .foregroundStyle(.orange.gradient)
             Text(viewModel.isHistory ? "Review a Past Morning" : "Good Morning!")
                 .font(.title2.bold())
-            Text(viewModel.isHistory ? "Answer for treatment night \(viewModel.sessionDate)" : "Quick check-in about last night's sleep")
+            Text(viewModel.isHistory ? "Answer for treatment night \(viewModel.sessionDate)" : "Quick check-in about your sleep")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
         }

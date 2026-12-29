@@ -5,7 +5,7 @@ struct DashboardReportedNightContext: Codable, Equatable {
     let firstOff: Bool
     let recordID: String
     let reportedAt: Date
-    var label: String { type.displayText + (firstOff ? " · First night off after work block" : "") }
+    var label: String { type.displayText + (firstOff ? " · First day or night off after work block" : "") }
     static func project(night: DashboardNightAggregate, asOf: Date) -> Self? {
         guard !night.identityNeedsReview, let session = night.sessionID, !session.isEmpty,
               let morning = night.morningCheckIn, !morning.id.isEmpty,

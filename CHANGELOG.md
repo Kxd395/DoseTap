@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 0.5.4 (123) Morning work schedule
+
+- Set recurring workdays and optional shift hours in Settings under Weekly Schedule. Choose whether Morning Check-In shows the first shift and first day or night off separately.
+- Change a planned shift, clear the work details or use the saved plan for one check-in. The weekly schedule stays the same.
+- Use Work Day/Night and Off Day/Night for people with daytime, nighttime and changing shifts. A saved plan never records attendance, symptoms or safety answers.
+
 ### 0.5.4 (122) iPhone TestFlight candidate
 
 - Keep Tonight useful between the morning cutoff and 6 PM. Finish a missed check-in against its original night, review recorded times, prepare for the upcoming night, and use bottle tracking, daytime records and weekly insights without starting another dose record.

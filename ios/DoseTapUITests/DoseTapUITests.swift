@@ -348,7 +348,7 @@ final class DoseTapUITests: XCTestCase {
         app.buttons["dashboard-night-types-done"].tap()
         XCTAssertTrue(points("Into Work Block").firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(points("Out Of Work Block").firstMatch.exists)
-        XCTAssertEqual(points("Work Night").count, 0)
+        XCTAssertEqual(points("Work Day/Night").count, 0)
         openFilter()
         app.buttons["dashboard-night-type-transition_into_work_block"].tap()
         app.buttons["dashboard-night-types-done"].tap()
@@ -1986,7 +1986,7 @@ final class DoseTapUITests: XCTestCase {
         let morningWake = app.buttons["morning-dose2-wake-review"]
         let editor = app.navigationBars["Wake & Next Day"]
         let footer = app.buttons["morning-check-in-submit"]
-        app.jumpToMorningSection("Night context")
+        app.jumpToMorningSection("Day/night context")
         XCTAssertTrue(footer.waitForExistence(timeout: 5))
         // XCTest can report the row as hittable behind the pinned review button.
         // Keep the entire row clear of both bars and correct any overscroll.
@@ -3587,7 +3587,7 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(finish.waitForExistence(timeout: 15))
         finish.tap()
         // Alternate distant destinations. Closing the menu alone cannot pass this test.
-        for title in ["Notes", "Dose review", "Symptoms", "Sleep quality", "Morning functioning", "Night context"] {
+        for title in ["Notes", "Dose review", "Symptoms", "Sleep quality", "Morning functioning", "Day/night context"] {
             app.jumpToMorningSection(title)
         }
     }
@@ -4222,6 +4222,91 @@ final class DoseTapDiaryHistoryUITests: XCTestCase {
 extension DoseTapUITests {
     func testMissedMorningRestoresTonightWithoutNewDose() { missedMorningJourney() }
     func testMissedMorningRestoresTonightLargeText() { missedMorningJourney() }
+
+    func testMissedMorningWorkPlan() { morningWorkJourney() }
+    func testMissedMorningWorkPlanLargeText() { morningWorkJourney() }
+    func testMissedMorningWorkShiftHours() { morningWorkJourney(working: true) }
+
+    private func morningWorkJourney(working: Bool = false) {
+        func reveal(_ element: XCUIElement) {
+            for _ in 0..<28 {
+                let screen = app.frame
+                let contains = screen.insetBy(dx: 0, dy: screen.height * 0.19)
+                if element.exists && element.isHittable && contains.contains(CGPoint(x: element.frame.midX, y: element.frame.midY)) { return }
+                let back = element.exists && !element.frame.isEmpty && element.frame.midY < screen.midY
+                let from = app.coordinate(withNormalizedOffset: .init(dx: 0.3, dy: back ? 0.35 : 0.66))
+                let to = app.coordinate(withNormalizedOffset: .init(dx: 0.3, dy: back ? 0.66 : 0.35))
+                from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.15)
+            }
+            XCTFail("Unreachable schedule field: \(element)")
+        }
+        func enable(_ identifier: String) {
+            let toggle = app.switches[identifier]
+            reveal(toggle)
+            if toggle.value as? String != "1" { toggle.coordinate(withNormalizedOffset: .init(dx: 0.9, dy: 0.5)).tap() }
+            XCTAssertEqual(toggle.value as? String, "1")
+        }
+        func press(_ identifier: String) {
+            let button = app.buttons[identifier].firstMatch
+            reveal(button)
+            button.tap()
+        }
+        let finish = app.buttons["tonight-finish-morning"]
+        XCTAssertTrue(finish.waitForExistence(timeout: 12))
+        app.buttons["Settings"].firstMatch.tap()
+        let link = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Weekly Schedule")).firstMatch
+        reveal(link)
+        link.tap()
+        enable("weekly-work-known")
+        enable("weekly-morning-plan")
+        XCTAssertEqual(app.switches["weekly-transitions"].value as? String, "1")
+        if working {
+            let calendar = Calendar.current
+            let weekday = calendar.component(.weekday, from: Date())
+            enable("weekly-phase-\(weekday)")
+            XCTAssertTrue(app.switches["weekly-phase-\(weekday)"].label.contains("Into Work Block"))
+            app.buttons["weekly-day-menu"].tap()
+            app.buttons[calendar.weekdaySymbols[weekday - 1]].tap()
+            enable("weekly-hours-\(weekday)")
+        }
+        captureDashboard("Morning work schedule opt-in")
+        app.buttons["weekly-save"].tap()
+        XCTAssertTrue(app.alerts["Schedule saved"].waitForExistence(timeout: 5))
+        app.alerts.buttons["OK"].tap()
+        app.terminate()
+        launchApp()
+        XCTAssertTrue(finish.waitForExistence(timeout: 12))
+        finish.tap()
+        app.jumpToMorningSection("Day/night context")
+        let type = app.staticTexts["morning-work-type"]
+        let expected = working ? "Into Work Block" : "Off Day/Night"
+        XCTAssertEqual(type.label, expected)
+        if working { XCTAssertTrue(app.staticTexts["morning-work-hours"].exists) }
+        XCTAssertFalse(app.buttons["questionnaire-option-NightType-work_night"].exists)
+        captureDashboard("Saved work plan at check-in")
+        press("morning-edit-work-plan")
+        if working {
+            press("morning-edit-work-hours")
+            XCTAssertTrue(app.navigationBars["Planned shift"].waitForExistence(timeout: 5))
+            app.buttons["Apply"].tap()
+            XCTAssertTrue(app.navigationBars["Planned shift"].waitForNonExistence(timeout: 5))
+            press("morning-restore-work-plan")
+        }
+        let work = app.buttons["questionnaire-option-NightType-work_night"]
+        reveal(work)
+        XCTAssertEqual(work.label, "Work Day/Night")
+        work.tap()
+        XCTAssertTrue(work.isSelected)
+        captureDashboard("One-time work day or night")
+        press("morning-restore-work-plan")
+        XCTAssertEqual(type.label, expected)
+        press("morning-skip-work-plan")
+        XCTAssertEqual(type.label, "No work details")
+        press("morning-restore-work-plan")
+        app.buttons["morning-check-in-submit"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["tonight-verified-closed-night"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["dose-primary-action"].exists)
+    }
 
     private func missedMorningJourney() {
         let finish = app.buttons["tonight-finish-morning"]
