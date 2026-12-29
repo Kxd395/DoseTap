@@ -1,6 +1,22 @@
 import SwiftUI
 import DoseCore
 
+/// Both layouts read the same policy as the phone action and paired Watch.
+struct SessionSnoozeUsage {
+    let count: Int
+    let maximum: Int
+
+    var value: String {
+        if maximum == 0 { return count == 0 ? "Off" : "\(count) · Off" }
+        return "\(count)/\(maximum)"
+    }
+
+    var accessibilityLabel: String {
+        if maximum == 0 { return count == 0 ? "Snoozes off" : "Snoozes off, \(count) used" }
+        return "Snoozes, \(count) of \(maximum) used"
+    }
+}
+
 // MARK: - Compact Session Summary (horizontal)
 struct CompactSessionSummary: View {
     @ObservedObject var core: DoseTapCore
@@ -10,10 +26,16 @@ struct CompactSessionSummary: View {
     @State private var showEventsPopover = false
     @State private var doseEvents: [StoredDoseEvent] = []
 
-    init(core: DoseTapCore, eventLogger: EventLogger, sessionRepo: SessionRepository = .shared) {
+    let maxSnoozes: Int
+    private var snoozeUsage: SessionSnoozeUsage {
+        SessionSnoozeUsage(count: core.snoozeCount, maximum: maxSnoozes)
+    }
+
+    init(core: DoseTapCore, eventLogger: EventLogger, sessionRepo: SessionRepository? = nil, maxSnoozes: Int? = nil) {
+        self.maxSnoozes = maxSnoozes ?? AlarmService.shared.maxSnoozesAllowed
         self.core = core
         self.eventLogger = eventLogger
-        self._sessionRepo = ObservedObject(wrappedValue: sessionRepo)
+        self._sessionRepo = ObservedObject(wrappedValue: sessionRepo ?? .shared)
     }
     
     var body: some View {
@@ -63,11 +85,13 @@ struct CompactSessionSummary: View {
             
             CompactSummaryItem(
                 icon: "bell.fill",
-                value: "\(core.snoozeCount)/3",
+                value: snoozeUsage.value,
                 detail: nil,
                 label: "Snooze",
                 color: core.snoozeCount > 0 ? .orange : .gray
             )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(snoozeUsage.accessibilityLabel)
         }
         .padding(.vertical, 12)
         .padding(.horizontal)
@@ -363,10 +387,16 @@ struct SessionSummaryCard: View {
     @ObservedObject var sessionRepo: SessionRepository
     @State private var doseEvents: [StoredDoseEvent] = []
 
-    init(core: DoseTapCore, eventCount: Int, sessionRepo: SessionRepository = .shared) {
+    let maxSnoozes: Int
+    private var snoozeUsage: SessionSnoozeUsage {
+        SessionSnoozeUsage(count: core.snoozeCount, maximum: maxSnoozes)
+    }
+
+    init(core: DoseTapCore, eventCount: Int, sessionRepo: SessionRepository? = nil, maxSnoozes: Int? = nil) {
+        self.maxSnoozes = maxSnoozes ?? AlarmService.shared.maxSnoozesAllowed
         self.core = core
         self.eventCount = eventCount
-        self._sessionRepo = ObservedObject(wrappedValue: sessionRepo)
+        self._sessionRepo = ObservedObject(wrappedValue: sessionRepo ?? .shared)
     }
     
     var body: some View {
@@ -402,10 +432,12 @@ struct SessionSummaryCard: View {
                 SummaryItem(
                     icon: "bell.fill",
                     label: "Snoozes",
-                    value: "\(core.snoozeCount)/3",
+                    value: snoozeUsage.value,
                     detail: nil,
                     color: core.snoozeCount > 0 ? .orange : .gray
                 )
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(snoozeUsage.accessibilityLabel)
             }
         }
         .padding()

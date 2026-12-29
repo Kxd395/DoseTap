@@ -29,7 +29,12 @@ final class WatchSnapshotBuilderTests: XCTestCase {
                                            nowProvider: { self.now }, timeZoneProvider: { self.utc })
         for limit in [0, 1, 6] {
             settings.maxSnoozes = limit
-            XCTAssertEqual(builder.build(publisherId: UUID(), revision: 1).maxSnoozes, limit)
+            let watchLimit = builder.build(publisherId: UUID(), revision: 1).maxSnoozes
+            XCTAssertEqual(watchLimit, limit)
+            let summary = SessionSnoozeUsage(count: min(limit, 1), maximum: AlarmService.shared.maxSnoozesAllowed)
+            XCTAssertEqual(summary.maximum, watchLimit)
+            XCTAssertEqual(summary.value, limit == 0 ? "Off" : "1/\(limit)")
+            XCTAssertEqual(summary.accessibilityLabel, limit == 0 ? "Snoozes off" : "Snoozes, 1 of \(limit) used")
         }
     }
 

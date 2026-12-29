@@ -203,13 +203,13 @@ struct LegacyTonightView: View {
         eventLogger: EventLogger,
         undoState: UndoStateManager,
         coordinator: DoseActionCoordinator,
-        sessionRepo: SessionRepository = .shared
+        sessionRepo: SessionRepository? = nil
     ) {
         self.core = core
         self.eventLogger = eventLogger
         self.undoState = undoState
         self.coordinator = coordinator
-        self._sessionRepo = ObservedObject(wrappedValue: sessionRepo)
+        self._sessionRepo = ObservedObject(wrappedValue: sessionRepo ?? .shared)
     }
 
     private var nightlyBarrier: TonightNightlyBarrier {
@@ -590,7 +590,8 @@ struct LegacyTonightView: View {
                         }
 
                         if homeState.showsSessionSummary {
-                            CompactSessionSummary(core: core, eventLogger: eventLogger, sessionRepo: sessionRepo)
+                            CompactSessionSummary(core: core, eventLogger: eventLogger, sessionRepo: sessionRepo,
+                                                  maxSnoozes: coordinator.alarmService.maxSnoozesAllowed)
                         }
 
                         if homeState.showsWeeklyInsights {
@@ -621,7 +622,8 @@ struct LegacyTonightView: View {
                 if homeState.showsSessionSummary {
                     Spacer().frame(height: 12)
 
-                    CompactSessionSummary(core: core, eventLogger: eventLogger, sessionRepo: sessionRepo)
+                    CompactSessionSummary(core: core, eventLogger: eventLogger, sessionRepo: sessionRepo,
+                                          maxSnoozes: coordinator.alarmService.maxSnoozesAllowed)
                         .padding(.horizontal)
                 }
 
