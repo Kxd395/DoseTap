@@ -18,10 +18,7 @@ struct CompactDoseButton: View {
     @State private var workWakeWarning: WorkWakeWarning?
     @State private var dose1Review: DoseActionCoordinator.Dose1Review?
     @State private var dose2Confirmation: DoseActionCoordinator.Dose2Confirmation?
-    @State private var showExpiredDose2Resolution = false
-    @State private var expiredResolutionReferenceTime = Date()
-    @State private var reasonCaptureMode: Dose2OutcomeReasonMode?
-    @State private var pendingSkipSurface: RegistrationSurface = .tonightButton
+    @State private var bedtimeReview: DoseActionCoordinator.BedtimeDose2Review?
     @State private var actionFeedback: DoseActionFeedback?
     @State private var clearFeedbackTask: Task<Void, Never>?
     
@@ -102,59 +99,9 @@ struct CompactDoseButton: View {
                 }
                 .nightModePresentation()
             }
-            .sheet(isPresented: $showExpiredDose2Resolution) {
-                Group {
-                    if let repository = coordinator.sessionRepo, let dose1Time = core.dose1Time {
-                        ExpiredDose2ResolutionSheet(
-                            dose1Time: dose1Time,
-                            referenceTime: expiredResolutionReferenceTime,
-                            isAlreadyMarkedMissed: core.isSkipped,
-                            repository: repository,
-                            recordOccurrence: { occurrenceTime, reason, notes, workWarning, wakeMethod in
-                                await coordinator.recordDose2Occurrence(
-                                    at: occurrenceTime,
-                                    warningConfirmed: true,
-                                    acknowledgedWorkWarning: workWarning,
-                                    reason: reason,
-                                    reasonNotes: notes,
-                                    surface: .tonightButton, wakeMethod: wakeMethod
-                                )
-                            },
-                            markMissed: { reason, notes in
-                                await coordinator.skipDose(
-                                    reason: reason,
-                                    reasonNotes: notes,
-                                    surface: .tonightButton
-                                )
-                            },
-                            onCommitted: handleActionResult
-                        )
-                    }
-                }
-                .nightModePresentation()
-            }
-            .sheet(item: $reasonCaptureMode) { mode in
-                Group {
-                    Dose2OutcomeReasonSheet(
-                        mode: mode,
-                        onConfirm: { reason, notes in
-                            let skipSurface = pendingSkipSurface
-                            pendingSkipSurface = .tonightButton
-                            switch mode {
-                            case .skipDose:
-                                completeSkip(reason: reason, notes: notes, surface: skipSurface)
-                            case .earlyDose:
-                                break
-                            }
-                            reasonCaptureMode = nil
-                        },
-                        onCancel: {
-                            pendingSkipSurface = .tonightButton
-                            reasonCaptureMode = nil
-                        }
-                    )
-                }
-                .nightModePresentation()
+            .sheet(item: $bedtimeReview) { review in
+                BedtimeDose2Sheet(review: review, coordinator: coordinator, onCommitted: handleActionResult)
+                    .nightModePresentation()
             }
 
             if let actionFeedback {
@@ -177,14 +124,14 @@ struct CompactDoseButton: View {
                     .disabled(!snoozeEnabled)
                     
                     Button {
-                        pendingSkipSurface = .tonightButton
-                        reasonCaptureMode = .skipDose
+                        openBedtimeReview(skipOnly: true)
                     } label: {
                         Label("Skip", systemImage: "forward.fill")
                             .font(.caption)
                     }
                     .buttonStyle(.bordered)
                     .disabled(!skipEnabled)
+                    .accessibilityIdentifier("dose2-skip")
                 }
             }
         }
@@ -202,8 +149,7 @@ struct CompactDoseButton: View {
         .onReceive(URLRouter.shared.$skipReviewRequest.compactMap { $0?.id }) { _ in
             guard let surface = URLRouter.shared.takeSkipReviewRequest(),
                   skipEnabled else { return }
-            pendingSkipSurface = surface
-            reasonCaptureMode = .skipDose
+            openBedtimeReview(skipOnly: true, surface: surface)
         }
     }
 
@@ -224,8 +170,7 @@ struct CompactDoseButton: View {
 
         if core.currentStatus == .closed
             || (core.currentStatus == .completed && core.isSkipped && core.dose2Time == nil) {
-            expiredResolutionReferenceTime = coordinator.dateProvider.now()
-            showExpiredDose2Resolution = true
+            openBedtimeReview()
             Haptics.light.play()
             return
         }
@@ -254,11 +199,12 @@ struct CompactDoseButton: View {
         }
     }
     
-    private func completeSkip(reason: String?, notes: String?, surface: RegistrationSurface = .tonightButton) {
-        Task {
-            let result = await coordinator.skipDose(reason: reason, reasonNotes: notes, surface: surface, confirmed: true)
-            handleActionResult(result)
+    private func openBedtimeReview(skipOnly: Bool = false, surface: RegistrationSurface = .tonightButton) {
+        guard let review = coordinator.prepareBedtimeDose2Review(skipOnly: skipOnly, surface: surface) else {
+            handleActionResult(.blocked(reason: "Check the current Dose 1 time and Dose 2 status in Edit tonight’s doses."))
+            return
         }
+        bedtimeReview = review
     }
 
     private func handleActionResult(_ result: DoseActionCoordinator.ActionResult) {
@@ -283,13 +229,11 @@ struct CompactDoseButton: View {
             earlyDoseMinutes = minutes
             showEarlyDoseAlert = true
         case .outsideWindowOccurrence, .afterSkip:
-            expiredResolutionReferenceTime = coordinator.dateProvider.now()
-            showExpiredDose2Resolution = true
+            openBedtimeReview()
         case .extraDose:
             showExtraDoseWarning = true
         case .skipDose(let surface):
-            pendingSkipSurface = surface
-            reasonCaptureMode = .skipDose
+            openBedtimeReview(skipOnly: true, surface: surface)
         }
     }
 
