@@ -10,6 +10,45 @@ import DoseCore
 import Foundation
 import SwiftUI
 
+/// Keep incomplete input out of persisted answers and separate from actual intake.
+struct PrescribedAmountsDraft: Equatable {
+    var first: String
+    var second: String
+
+    init(_ answers: PreSleepLogAnswers) {
+        first = answers.plannedDose1Mg.map(String.init) ?? ""
+        second = answers.plannedDose2Mg.map(String.init) ?? ""
+    }
+
+    private func amount(_ text: String) -> Int? {
+        guard text.utf8.allSatisfy({ (48...57).contains($0) }),
+              let mg = Int(text), (1...20_000).contains(mg) else { return nil }
+        return mg
+    }
+
+    var isValid: Bool {
+        [first, second].allSatisfy { $0.isEmpty || amount($0) != nil }
+    }
+
+    var needsVerification: Bool {
+        [first, second].contains { (amount($0) ?? 0) > 4_500 }
+    }
+
+    func applying(to answers: PreSleepLogAnswers) -> PreSleepLogAnswers? {
+        // Even a ratio-only legacy record survives an unrelated edit unchanged.
+        guard self != Self(answers) else { return answers }
+        guard isValid else { return nil }
+        var result = answers
+        result.plannedDose1Mg = amount(first)
+        result.plannedDose2Mg = amount(second)
+        result.plannedTotalNightlyMg = nil
+        result.plannedDoseSplitRatio = nil
+        return result
+    }
+
+    static let invalidMessage = "Check the prescribed amounts on the second page. Enter positive whole milligrams or leave the fields blank."
+}
+
 // MARK: - Pre-Sleep Log View (Main Container)
 struct PreSleepLogView: View {
     @Environment(\.dismiss) private var dismiss
@@ -17,6 +56,7 @@ struct PreSleepLogView: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @State private var currentCard = 0
     @State private var answers: PreSleepLogAnswers
+    @State private var prescription: PrescribedAmountsDraft
     @State private var showMoreDetails = false
     @State private var roomSetupMessage: String?
     @State private var roomSetupReveal = 0
@@ -44,8 +84,6 @@ struct PreSleepLogView: View {
     
     private let totalCards = 3
     private static let rememberLastSettingsKey = "preSleepLog.rememberLastSettings"
-    static let maxDoseAmountMg = 20_000
-    static let nightlyDoseWarningThresholdMg = 9_000
 
     private var pageAnimation: Animation? {
         settings.reducedMotion || systemReduceMotion ? nil : .easeInOut(duration: 0.3)
@@ -66,13 +104,14 @@ struct PreSleepLogView: View {
         let initialAnswers = UsualSleepingSetupStore.preparing(existingLog?.answers ?? PreSleepLogAnswers(),
             isNew: existingLog == nil && historyNight == nil)
         _answers = State(initialValue: initialAnswers)
+        _prescription = State(initialValue: PrescribedAmountsDraft(initialAnswers))
         _initialAnswersSnapshot = State(initialValue: Self.snapshot(of: initialAnswers))
         _showMoreDetails = State(initialValue: Self.shouldExpandOptionalDetails(for: initialAnswers))
         _rememberLastSettings = State(initialValue: Self.rememberLastSettingsDefault())
     }
     
     private var hasUnsavedChanges: Bool {
-        Self.snapshot(of: answers) != initialAnswersSnapshot
+        Self.snapshot(of: answers) != initialAnswersSnapshot || prescription != PrescribedAmountsDraft(answers)
     }
 
     private static func snapshot(of answers: PreSleepLogAnswers) -> Data? {
@@ -125,6 +164,7 @@ struct PreSleepLogView: View {
                     // Card 2: Body + Substances
                     Card2BodySubstances(
                         answers: $answers,
+                        prescription: $prescription,
                         medicationSessionKey: medicationSessionKey,
                         historyReferenceTime: historyReferenceTime
                     )
@@ -339,7 +379,13 @@ struct PreSleepLogView: View {
         do {
             try answers.lastFood?.validate(at: historyReferenceTime ?? Date())
             if historyNight == nil { UserDefaults.standard.set(rememberLastSettings, forKey: Self.rememberLastSettingsKey) }
-            try onComplete(answers)
+            guard let submission = prescription.applying(to: answers) else {
+                currentCard = 1
+                saveErrorMessage = PrescribedAmountsDraft.invalidMessage
+                showSaveError = true
+                return
+            }
+            try onComplete(submission)
             if historyNight == nil && rememberLastSettings { UsualRoomSetupStore.remember(answers) }
             dismiss()
         } catch {
