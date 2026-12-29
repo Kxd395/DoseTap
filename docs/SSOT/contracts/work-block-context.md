@@ -2,6 +2,14 @@
 
 Version 1, DOSETAP-45. Dashboard work context is independent of wake scheduling, medication, alarms and session lifecycle. No existing schedule is migrated into attendance or historical roster coverage.
 
+## Morning Check-In defaults (DOSETAP-135)
+
+The existing revision-checked work/wake document stores the optional fields `useForMorningCheckIn`, `showWorkBlockTransitions`, `workWarningsEnabled`, `workdayDemands` and `shiftHours`. Legacy documents remain readable with no check-in prefill. Weekdays use Sunday = 1. Each time is a local minute of day. An earlier end clock means the following calendar date. Matching start and end clocks are invalid. Skipped or repeated wall-clock times cannot silently provide exact shift instants. A 12-hour or 13-hour scheduled clock span can suggest the matching demand. Other spans leave demand unspecified unless a choice was saved. An off date defaults to Off Day/Night.
+
+The optional `checkInWorkPlan` in timing context freezes the wake date, zone, planned phase, exception flag, optional hours and optional demand. `oneTimeShiftHours` records an hours change for this check-in only. An explicit category uses the existing night-type keys. Confirming the proposed work type preserves the planned hours. A one-time work shift on a scheduled day off can also store hours. In either case the frozen weekly snapshot remains available for restoring the suggestion. A schedule alone is grouped under Unsure / unknown in reported-type filters. A previous incomplete session opened from the banner starts without a current schedule. An explicit demand can override the planned demand independently. A stored plan supplies no manual questionnaire responses, reviewed shifts, attendance evidence, clinical outcomes or work-safety scores. Explicit shift inputs remain separate. No roster is read or written by this feature.
+
+## Reviewed Dashboard work context
+
 - Roster revisions have explicit inclusive effective dates, timezone, weekday set, recorded time and optional planned duration. Unknown start/end times stay absent. Overlapping effective revisions resolve by recorded time for the selected analysis snapshot.
 - Planned context uses roster/exception records available at the reviewed sleep association's planning timestamp; confirmed context uses explicit attendance only. Scheduled never means Worked. Corrections append revisions and preserve earlier snapshots.
 - A reviewed main-sleep association explicitly supplies adjacent waking dates in one timezone. Consecutive local dates support the daytime-shift rule; ambiguous/overnight associations remain Unknown. Naps cannot classify or advance a main-sleep index.

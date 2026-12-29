@@ -224,6 +224,21 @@ At accessibility text sizes the questionnaire uses a scrollable section list.
 To exercise all six standard menu destinations without a follow-up scroll,
 run `DoseTapUITests/DoseTapUITests/testMorningSectionMenuJumps`.
 
+### Weekly work context (DOSETAP-135)
+
+Use a fictional diary. Run `swift test --filter WorkWakeScheduleTests` and
+the iPhone `MorningWorkPlanTests` and `ReportedNightContextTests`. Exercise
+the last shift before a day off, the first shift after it, an overnight shift,
+a dated exception, and a time-zone change between drafting and review.
+An old unfinished session must start with no work answer. A saved check-in
+must still show its original plan when the recurring week changes.
+
+The iPhone safety suite covers Settings, flexible shift hours, the saved plan
+after relaunch, and changing a single check-in. At accessibility sizes verify
+that the calendar opens the scrollable weekday list and the Save button never
+obscures the field being used. A planned shift alone must leave reported day
+type, confirmed attendance, safety answers, doses and alarms unchanged.
+
 The iPhone safety job covers the in-app alarm in Night Mode at standard and maximum text sizes, including blocked Snooze, Stop and large-text review cancellation. Run `DoseTapUITests/AlarmReadabilityUITests` locally for all three themes. The tests check the warning and controls within the alarm scroll area and verify Dose 2 stays pending after restarting without reseeding. Scheduled alarm delivery still needs a physical-device check.
 
 The same iPhone safety job verifies manual daytime authoring against an isolated

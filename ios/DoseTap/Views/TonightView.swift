@@ -695,6 +695,9 @@ struct LegacyTonightView: View {
                 MorningCheckInView(
                     sessionId: sessionId,
                     sessionDate: sessionDate,
+                    // This banner can surface a much older record. Use the same blank
+                    // draft as History, independent of the currently saved week.
+                    loadRememberedSettings: false,
                     onComplete: {
                         appLogger.info("Incomplete session check-in complete for: \(sessionDate, privacy: .private)")
                         incompleteSessionDate = nil

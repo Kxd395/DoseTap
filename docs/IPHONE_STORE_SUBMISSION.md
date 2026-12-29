@@ -1,8 +1,10 @@
 # iPhone App Store submission record
 
-Candidate 0.5.4 (122) for `com.dosetap.ios`. These are proposed answers for the [offline iPhone build](../tools/iphone_release.md). Recheck them against the exact exported product, seller practices and territory choices each time. Record the answers Apple accepted separately.
+Candidate 0.5.5 (123) for `com.dosetap.ios`. These are proposed answers for the [offline iPhone build](../tools/iphone_release.md). Recheck them against the exact exported product, seller practices and territory choices each time. Record the answers Apple accepted separately.
 
 ## What the reviewer can test
+
+Use fictional records. In Settings > Weekly Schedule, turn on Set working days and Use in Morning Check-In. Choose workdays, optionally set hours, and save. A new morning shows the shift that starts on its wake date. Choose Change for this check-in to edit hours or mark the date off without changing the week. No work schedule is required. This choice never records a dose or starts an alarm.
 
 DoseTap is a personal iPhone diary for recording prescribed nighttime medication, sleep, awakenings and follow-up observations. No login, connected device or Apple Health data is required to use the diary. Test with fictional records on an isolated device.
 

@@ -30,7 +30,7 @@ public struct MorningCheckInView: View {
     private enum SectionLink: String, CaseIterable {
         case doses = "Dose review"
         case sleep = "Sleep quality"
-        case night = "Night context"
+        case night = "Day/night context"
         case functioning = "Morning functioning"
         case symptoms = "Symptoms"
         case notes = "Notes"
@@ -54,8 +54,10 @@ public struct MorningCheckInView: View {
         self.onComplete = {}
     }
 
-    public init(sessionId: String, sessionDate: String, onComplete: @escaping () -> Void = {}) {
+    public init(sessionId: String, sessionDate: String, loadRememberedSettings: Bool = true,
+                onComplete: @escaping () -> Void = {}) {
         _viewModel = StateObject(wrappedValue: MorningCheckInViewModel(sessionId: sessionId, sessionDate: sessionDate,
+            loadRememberedSettings: loadRememberedSettings,
             plannedSetup: SessionRepository.shared.plannedSleepingSetup(sessionID: sessionId, sessionDate: sessionDate)))
         self.onComplete = onComplete
     }
@@ -258,7 +260,7 @@ public struct MorningCheckInView: View {
                 .foregroundStyle(.orange.gradient)
             Text(viewModel.isHistory ? "Review a Past Morning" : "Good Morning!")
                 .font(.title2.bold())
-            Text(viewModel.isHistory ? "Answer for treatment night \(viewModel.sessionDate)" : "Quick check-in about last night's sleep")
+            Text(viewModel.isHistory ? "Answer for treatment night \(viewModel.sessionDate)" : "Quick check-in about your sleep")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
         }

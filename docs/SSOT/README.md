@@ -2,10 +2,12 @@
 
 Status: Current behavior authority
 Last verified: 2026-12-29
-SSOT revision: 0.5.4
-App version defined in this revision's Xcode project: 0.5.4 (122)
+SSOT revision: 0.5.5
+App version defined in this revision's Xcode project: 0.5.5 (123)
 
-The iPhone TestFlight candidate follows 0.5.3 (121). The development app keeps the paired Watch path and its existing diary backup settings. The separately packaged Store app uses the same bundle ID. Installing one over the other changes the active build and recovery policy.
+The iPhone TestFlight candidate follows 0.5.4 (122). The development app keeps the paired Watch path and its existing diary backup settings. The separately packaged Store app uses the same bundle ID. Installing one over the other changes the active build and recovery policy.
+
+[Weekly work context](navigation.md) (DOSETAP-135) is optional. In Settings > Weekly Schedule, select shift start days, optional hours and the check-in preference. Morning Check-In uses the saved wake date and can highlight transitions into and out of work blocks. An edit there applies to one entry. [Planned hours](contracts/work-block-context.md) stay separate from attendance, reported work and dose evidence.
 
 Integration and acceptance evidence: [Quick-log availability](../review/2026-09-24-quick-log-availability.md), [Excel contrast delivery](../review/2026-09-22-excel-contrast-delivery.md), [export delivery record](../review/2026-09-17-export-failure-diagnosis.md) and the DOSETAP-72 and DOSETAP-13 Plane workpads. The project version alone does not establish acceptance.
 
