@@ -50,8 +50,13 @@ struct DashboardExecutiveSummaryCard: View {
     }
 
     private var tonightStatus: String {
-        switch core.currentStatus {
+        Self.tonightStatusText(for: core.currentStatus)
+    }
+
+    static func tonightStatusText(for status: DoseStatus) -> String {
+        switch status {
         case .noDose1: return "Tonight: Dose 1 not recorded"
+        case .dose1TimeUnknown: return "Tonight: Dose 1 time unconfirmed"
         case .beforeWindow: return "Tonight: Waiting for Dose 2 window"
         case .active, .nearClose: return "Tonight: Dose 2 window open"
         case .closed: return "Tonight: Dose 2 window closed"

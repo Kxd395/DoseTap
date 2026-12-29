@@ -63,11 +63,12 @@ extension DashboardAnalyticsModel {
     /// A transient primary-episode association, never a stored or reviewed relationship.
     private static func supportsAutomaticSleepMatch(session: DashboardNightAggregate, provider: DashboardNightAggregate) -> Bool {
         guard session.sessionID != nil, !session.identityNeedsReview,
-              let first = session.dose1Time, first.timeIntervalSince1970.isFinite else { return false }
+              let first = session.measurableDose1Time, first.timeIntervalSince1970.isFinite else { return false }
         let doses = session.doseEvents.filter { [CanonicalDoseEventType.dose1, .dose2, .extraDose].contains(CanonicalDoseEventType(canonicalizing: $0.eventType)) }
         let firsts = doses.filter { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 }
         let seconds = doses.filter { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2 }
-        guard firsts.count == 1, seconds.count <= 1, doses.count == firsts.count + seconds.count,
+        guard firsts.count == 1, firsts.allSatisfy({ !$0.hasUnknownOccurrenceTime }),
+              seconds.count <= 1, doses.count == firsts.count + seconds.count,
               !(session.dose2Skipped && !seconds.isEmpty) else { return false }
         let start: Date?, end: Date?
         if let health = provider.healthSummary {
@@ -80,7 +81,7 @@ extension DashboardAnalyticsModel {
         guard let start, let end, start.timeIntervalSince1970.isFinite, end.timeIntervalSince1970.isFinite,
               end > start, end.timeIntervalSince(start) <= 16 * 3600,
               first >= start.addingTimeInterval(-180 * 60), first <= start.addingTimeInterval(30 * 60), first < end else { return false }
-        return seconds.allSatisfy { $0.timestamp.timeIntervalSince1970.isFinite && $0.timestamp > first && $0.timestamp < end }
+        return seconds.allSatisfy { !$0.hasUnknownOccurrenceTime && $0.timestamp.timeIntervalSince1970.isFinite && $0.timestamp > first && $0.timestamp < end }
     }
 
 }

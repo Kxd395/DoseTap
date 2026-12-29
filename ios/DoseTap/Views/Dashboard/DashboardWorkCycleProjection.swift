@@ -89,15 +89,15 @@ extension DashboardAnalyticsModel {
                                    source: DashboardSleepSource, freshness: DashboardSleepMetricProjection.Freshness, actual: WorkShiftTimingEvidence? = nil) -> WorkCycleMetricEvidence {
         let pattern = night.dosePattern
         if metric == .doseInterval {
-            let first = pattern.pairIDs.first.flatMap { id in night.doseEvents.first { $0.id == id }?.timestamp }
-            let last = pattern.pairIDs.count == 2 ? night.doseEvents.first { $0.id == pattern.pairIDs[1] }?.timestamp : nil
+            let first = pattern.pairIDs.first.flatMap { id in night.doseEvents.first { $0.id == id && !$0.hasUnknownOccurrenceTime }?.timestamp }
+            let last = pattern.pairIDs.count == 2 ? night.doseEvents.first { $0.id == pattern.pairIDs[1] && !$0.hasUnknownOccurrenceTime }?.timestamp : nil
             return .init(metricID: "dose1_to_dose2", source: "patient-reported-administrations", definitionVersion: DashboardDosePattern.version,
                 metric: pattern.interval, start: first, end: last)
         }
         if !metric.isProviderSleep {
             if metric == .dose2ToRequiredWake {
                 let target = replayWakeTarget(for: night)
-                let second = pattern.pairIDs.count == 2 ? night.doseEvents.first { $0.id == pattern.pairIDs[1] }?.timestamp : nil
+                let second = pattern.pairIDs.count == 2 ? night.doseEvents.first { $0.id == pattern.pairIDs[1] && !$0.hasUnknownOccurrenceTime }?.timestamp : nil
                 let end = target.requiredWake
                 let value = second.flatMap { start in end.flatMap { $0 >= start ? $0.timeIntervalSince(start) / 60 : nil } }
                 let state: DashboardMetricState = pattern.interval.state == .notApplicable ? .notApplicable
@@ -116,7 +116,7 @@ extension DashboardAnalyticsModel {
         var boundaryIssue: String?
         var metricValue = projection.metric
         if metric == .sleepAfterDose2 {
-            start = night.dose2Time
+            start = night.measurableDose2Time
             end = source == .appleHealth ? night.outcome?.finalWakeAt ?? night.healthSummary?.finalWake : nil
         } else {
             if source == .appleHealth {

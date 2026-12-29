@@ -275,9 +275,12 @@ struct DashboardRecentNightsCard: View {
             return TimeIntervalMath.formatMinutes(interval)
         }
         if night.dose1Time != nil && night.dose2Time != nil {
-            return "Both doses recorded · Interval needs review"
+            return (night.dose1HasUnknownTime || night.dose2HasUnknownTime)
+                ? "Both doses recorded · Time unknown"
+                : "Both doses recorded · Interval needs review"
         }
         if night.dose1Time != nil {
+            if night.dose1HasUnknownTime { return "Dose 1 time unknown" }
             return night.isPendingDose2(at: Date()) ? "Dose 2 pending" : "Dose 2 not recorded"
         }
         return "No dose data"

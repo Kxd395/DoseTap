@@ -383,7 +383,7 @@ struct DosePatternDashboardView: View {
         return formatter.string(from: date) + " • " + model.reportingTimeZone.identifier
     }
     private func discriminator(_ night: DashboardNightAggregate) -> String {
-        let anchor: Date? = night.dose1Time ?? (model.sleepSource == .appleHealth ? night.healthSummary?.sleepOnset : nil)
+        let anchor: Date? = night.measurableDose1Time ?? (model.sleepSource == .appleHealth ? night.healthSummary?.sleepOnset : nil)
         return anchor.map(timestamp) ?? "Occurrence anchor unavailable; \(night.id)"
     }
     private func exactTable(_ observations: [DashboardNightAggregate], title: String, expanded: Bool = false) -> some View {

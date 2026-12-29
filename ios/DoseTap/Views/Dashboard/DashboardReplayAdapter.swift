@@ -49,6 +49,7 @@ extension DashboardAnalyticsModel {
             markers.append(.init(id: id, sessionID: sourceSessionID ?? identity, kind: kind, occurredAt: date, recordedAt: recorded, source: source, amountDescription: amount, evidenceQuality: quality))
         }
         for event in night.doseEvents {
+            guard !event.hasUnknownOccurrenceTime else { continue }
             let kind: DashboardReplayMarker.Kind
             switch CanonicalDoseEventType(canonicalizing: event.eventType) {
             case .dose1: kind = .dose1

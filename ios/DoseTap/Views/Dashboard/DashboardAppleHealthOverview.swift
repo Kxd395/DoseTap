@@ -203,22 +203,21 @@ struct DashboardHeroKPIGrid: View {
     }
 
     private var tonightIcon: String {
-        switch core.currentStatus {
-        case .noDose1: return "moon"
-        case .beforeWindow: return "hourglass"
-        case .active, .nearClose: return "alarm.fill"
-        case .closed: return "clock.badge.exclamationmark"
-        case .completed, .finalizing: return "checkmark.seal.fill"
-        }
+        Self.tonightBanner(for: core.currentStatus).icon
     }
 
     private var tonightStatus: String {
-        switch core.currentStatus {
-        case .noDose1: return "Tonight: Dose 1 not recorded"
-        case .beforeWindow: return "Tonight: Waiting for Dose 2 window"
-        case .active, .nearClose: return "Tonight: Dose 2 window open"
-        case .closed: return "Tonight: Dose 2 window closed"
-        case .completed, .finalizing: return "Tonight: Session complete"
+        Self.tonightBanner(for: core.currentStatus).status
+    }
+
+    static func tonightBanner(for status: DoseStatus) -> (icon: String, status: String) {
+        switch status {
+        case .noDose1: return ("moon", "Tonight: Dose 1 not recorded")
+        case .dose1TimeUnknown: return ("clock.badge.exclamationmark", "Tonight: Dose 1 time unconfirmed")
+        case .beforeWindow: return ("hourglass", "Tonight: Waiting for Dose 2 window")
+        case .active, .nearClose: return ("alarm.fill", "Tonight: Dose 2 window open")
+        case .closed: return ("clock.badge.exclamationmark", "Tonight: Dose 2 window closed")
+        case .completed, .finalizing: return ("checkmark.seal.fill", "Tonight: Session complete")
         }
     }
 

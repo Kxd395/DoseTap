@@ -35,7 +35,7 @@ extension DashboardAnalyticsModel {
         for night in visibleInspectionNights {
             metricContext = night.contextStratum
             let pattern = night.dosePattern
-            let at = night.dose1Time ?? night.dose2Time
+            let at = night.measurableDose1Time ?? night.measurableDose2Time
             for (basis, contexts) in [(WorkContextBasis.planned, plannedContexts), (.confirmed, confirmedContexts)] {
                 let context = contexts[night.id]
                 let association = contextDocument?.association(for: night.id, asOf: reportingAsOf)
@@ -65,7 +65,7 @@ extension DashboardAnalyticsModel {
                 } else {
                     precisionNote = ""
                 }
-                add("administration:" + event.id, at: event.hasUnknownOccurrenceTime ? at : event.timestamp, metric: "Reported dose event detail", value: nil,
+                add("administration:" + event.id, at: event.hasUnknownOccurrenceTime ? nil : event.timestamp, metric: "Reported dose event detail", value: nil,
                     state: .notApplicable, unit: "record", source: "Patient administration event ledger", version: "dose-event.v1",
                     detail: "\(precisionNote)Type: \(event.eventType); session: \(event.sessionId ?? "unresolved"); treatment date: \(event.sessionDate). Actual amounts remain unknown unless explicitly recorded in the source metadata.\n" + (event.metadata ?? "No administration metadata recorded."),
                     ids: [event.id], review: night.identityNeedsReview || event.hasNonExactOccurrenceTime, detailOnly: true)

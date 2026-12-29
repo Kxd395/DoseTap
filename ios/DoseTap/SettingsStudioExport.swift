@@ -65,11 +65,17 @@ struct StudioBundleExporter {
             } catch {
                 throw StudioExportFailure(step: "Reading the night summary for \(sessionDate)", underlying: error)
             }
+            let dose1HasUnknownTime = doseEvents.contains {
+                normalizedEventType($0.eventType) == "dose1" && $0.hasUnknownOccurrenceTime
+            }
+            let dose2HasUnknownTime = doseEvents.contains {
+                normalizedEventType($0.eventType) == "dose2" && $0.hasUnknownOccurrenceTime
+            }
             return InsightsBundleSession(
                 identityResolution: sources.identityResolution, rawSourceRecords: sources.records,
                 sessionDate: sessionDate,
-                dose1TimeUTC: doseLog?.dose1Time,
-                dose2TimeUTC: doseLog?.dose2Time,
+                dose1TimeUTC: dose1HasUnknownTime ? nil : doseLog?.dose1Time,
+                dose2TimeUTC: dose2HasUnknownTime ? nil : doseLog?.dose2Time,
                 rawEvents: rawEvents,
                 normalizedEvents: normalizedEvents,
                 sourceAvailability: InsightsSourceAvailability(
@@ -684,6 +690,14 @@ struct StudioBundleExporter {
         let alarmContext = precomputedAlarmContext ?? exportAlarmContext(forSessionId: sessionId)
         let dose2Outcome = exportDose2OutcomeContext(from: doseEvents, timingContext: timingContext)
 
+        let dose1Unknown = doseEvents.contains {
+            normalizedEventType($0.eventType) == "dose1" && $0.hasUnknownOccurrenceTime
+        }
+        let dose2Unknown = doseEvents.contains {
+            normalizedEventType($0.eventType) == "dose2" && $0.hasUnknownOccurrenceTime
+        }
+        let measurableDose1Time = dose1Unknown ? nil : doseLog?.dose1Time
+        let measurableDose2Time = dose2Unknown ? nil : doseLog?.dose2Time
         let scheduleInfo = scheduledWakeInfo(for: sessionDate)
         let previousScheduleInfo = adjacentScheduledWakeInfo(for: sessionDate, dayOffset: -1)
         let nextScheduleInfo = adjacentScheduledWakeInfo(for: sessionDate, dayOffset: 1)
@@ -716,18 +730,18 @@ struct StudioBundleExporter {
             lateMealType: answers?.lateMeal?.rawValue,
             lastFood: answers?.lastFood,
             lateMealEndedAtUTC: answers?.lateMealEndedAt,
-            lateMealMinutesBeforeDose1: minutesBetween(answers?.lateMealEndedAt, and: doseLog?.dose1Time),
-            lateMealMinutesBeforeDose2: minutesBetween(answers?.lateMealEndedAt, and: doseLog?.dose2Time),
+            lateMealMinutesBeforeDose1: minutesBetween(answers?.lateMealEndedAt, and: measurableDose1Time),
+            lateMealMinutesBeforeDose2: minutesBetween(answers?.lateMealEndedAt, and: measurableDose2Time),
             caffeineLastIntakeAtUTC: answers?.caffeineLastIntakeAt,
-            caffeineMinutesBeforeDose1: minutesBetween(answers?.caffeineLastIntakeAt, and: doseLog?.dose1Time),
+            caffeineMinutesBeforeDose1: minutesBetween(answers?.caffeineLastIntakeAt, and: measurableDose1Time),
             alcoholLastDrinkAtUTC: answers?.alcoholLastDrinkAt,
-            alcoholMinutesBeforeDose1: minutesBetween(answers?.alcoholLastDrinkAt, and: doseLog?.dose1Time),
+            alcoholMinutesBeforeDose1: minutesBetween(answers?.alcoholLastDrinkAt, and: measurableDose1Time),
             exerciseLastAtUTC: answers?.exerciseLastAt,
-            exerciseMinutesBeforeDose1: minutesBetween(answers?.exerciseLastAt, and: doseLog?.dose1Time),
+            exerciseMinutesBeforeDose1: minutesBetween(answers?.exerciseLastAt, and: measurableDose1Time),
             napLastEndAtUTC: answers?.napLastEndAt,
-            napMinutesBeforeDose1: minutesBetween(answers?.napLastEndAt, and: doseLog?.dose1Time),
+            napMinutesBeforeDose1: minutesBetween(answers?.napLastEndAt, and: measurableDose1Time),
             screensLastUsedAtUTC: answers?.screensLastUsedAt,
-            screenMinutesBeforeDose1: minutesBetween(answers?.screensLastUsedAt, and: doseLog?.dose1Time)
+            screenMinutesBeforeDose1: minutesBetween(answers?.screensLastUsedAt, and: measurableDose1Time)
         )
     }
 
@@ -744,8 +758,12 @@ struct StudioBundleExporter {
         let skipMetadata = jsonDictionary(from: skipEvent?.metadata)
         let takenSource = stringValue(from: dose2Metadata["source"])
         let takenAmountMg = intValue(from: dose2Metadata["amount_mg"])
-        let takenEarly = boolValue(from: dose2Metadata["is_early"])
-        let takenLate = boolValue(from: dose2Metadata["is_late"])
+        let dose1Unknown = sortedEvents.contains { normalizedEventType($0.eventType) == "dose1" && $0.hasUnknownOccurrenceTime }
+        let dose2Unknown = primaryDose2Event?.hasUnknownOccurrenceTime == true
+        // Studio requires these two flags even if there is no measurable
+        // interval. Omit the unknown occurrence date and assert neither flag.
+        let takenEarly = !dose1Unknown && !dose2Unknown && boolValue(from: dose2Metadata["is_early"])
+        let takenLate = !dose1Unknown && !dose2Unknown && boolValue(from: dose2Metadata["is_late"])
         let liveTakenReason = stringValue(from: dose2Metadata["reason"])
         let liveTakenReasonNotes = stringValue(from: dose2Metadata["reason_notes"])
         let morningTakenReason = normalizedOptionalString(timingContext?.dose2TakenReason)
@@ -1235,15 +1253,18 @@ struct StudioBundleExporter {
         let lightsOutEvents = sleepEvents.filter { normalizedBundleEventType($0.eventType) == "lights_out" }
         let wakeFinalEvents = sleepEvents.filter { normalizedBundleEventType($0.eventType) == "wake_final" }
 
+        let hasUnknownDoseTiming = dose1Events.contains(where: \.hasUnknownOccurrenceTime)
+            || dose2Events.contains(where: \.hasUnknownOccurrenceTime)
         var flags: Set<String> = []
 
-        if let dose1Time = doseLog?.dose1Time,
+        if !hasUnknownDoseTiming,
+           let dose1Time = doseLog?.dose1Time,
            let dose2Time = doseLog?.dose2Time,
            dose2Time < dose1Time {
             flags.insert("Session ended before it started")
         }
 
-        if let interval = doseLog?.intervalMinutes {
+        if !hasUnknownDoseTiming, let interval = doseLog?.intervalMinutes {
             if interval < 0 {
                 flags.insert("Impossible negative interval")
             } else if interval > 360 {
@@ -1267,7 +1288,8 @@ struct StudioBundleExporter {
             flags.insert("Session marked ok but Dose 2 outcome is missing")
         }
 
-        if let dose1Time = dose1Events.first?.timestamp,
+        if !hasUnknownDoseTiming,
+           let dose1Time = dose1Events.first?.timestamp,
            let dose2Time = dose2Events.first?.timestamp {
             let eventInterval = Int(dose2Time.timeIntervalSince(dose1Time) / 60)
             if eventInterval < 0 {
