@@ -13,6 +13,8 @@ final class WatchNightPresentationTests: XCTestCase {
         dose1Time: Date?,
         dose1TimeUnknown: Bool = false,
         dose2Time: Date? = nil,
+        dose2Recorded: Bool? = nil,
+        dose2TimeUnknown: Bool = false,
         dose2Skipped: Bool = false,
         snoozeCount: Int = 0,
         maxSnoozes: Int = 3,
@@ -57,7 +59,9 @@ final class WatchNightPresentationTests: XCTestCase {
             isSessionBlockedByPriorReview: isSessionBlockedByPriorReview,
             blockedReason: blockedReason,
             phoneEvaluatedPhase: .active,
-            recentAcks: []
+            recentAcks: [],
+            dose2Recorded: dose2Recorded,
+            dose2TimeUnknown: dose2TimeUnknown
         )
     }
 
@@ -293,7 +297,55 @@ final class WatchNightPresentationTests: XCTestCase {
             queue: WatchPendingQueue(),
             localLastBathroom: nil
         )
+        XCTAssertEqual(pUnknown.phase, .dose1TimeUnknown)
         XCTAssertEqual(pUnknown.doseControl, .requiresPhone(.dose1TimeUnknown))
         XCTAssertFalse(pUnknown.canSendMedication)
+    }
+
+    func testUnknownDose1AndDose2_neverFabricateWatchCountdownsOrIntervalsAcrossBoundaries() throws {
+        let anchor = Date(timeIntervalSince1970: 1_798_063_200)
+        for offsetMin in [30.0, 150.0, 180.0, 230.0, 240.0, 300.0] {
+            let now = anchor.addingTimeInterval(offsetMin * 60)
+            let snap = makeSnapshot(generatedAt: now, dose1Recorded: true, dose1Time: anchor, dose1TimeUnknown: true)
+            let p = WatchNightPresentation.make(snapshot: snap, now: now, link: liveLink(syncedAt: now), watchTimeZone: utc, queue: WatchPendingQueue(), localLastBathroom: nil)
+            XCTAssertEqual(p.phase, .dose1TimeUnknown)
+            XCTAssertNil(p.opensAt)
+            XCTAssertNil(p.closesAt)
+            XCTAssertNil(p.countdownTarget)
+            XCTAssertNil(p.countdownRemainingSeconds)
+            XCTAssertEqual(p.doseControl, .requiresPhone(.dose1TimeUnknown))
+            XCTAssertEqual(p.snoozeControl, .hidden)
+            XCTAssertEqual(p.skipControl, .hidden)
+            XCTAssertFalse(p.canSendMedication)
+        }
+
+        let now = anchor.addingTimeInterval(200 * 60)
+        let pUnknownD2 = WatchNightPresentation.make(
+            snapshot: makeSnapshot(generatedAt: now, dose1Recorded: true, dose1Time: anchor, dose1TimeUnknown: false, dose2Time: anchor.addingTimeInterval(165 * 60), dose2Recorded: true, dose2TimeUnknown: true),
+            now: now, link: liveLink(syncedAt: now), watchTimeZone: utc, queue: WatchPendingQueue(), localLastBathroom: nil
+        )
+        XCTAssertEqual(pUnknownD2.phase, .completed)
+        XCTAssertEqual(pUnknownD2.doseControl, .completedTaken(dose2At: nil, intervalSeconds: nil))
+
+        let actualD2 = anchor.addingTimeInterval(170 * 60)
+        let pUnknownD1KnownD2 = WatchNightPresentation.make(
+            snapshot: makeSnapshot(generatedAt: now, dose1Recorded: true, dose1Time: anchor, dose1TimeUnknown: true, dose2Time: actualD2, dose2Recorded: true, dose2TimeUnknown: false),
+            now: now, link: liveLink(syncedAt: now), watchTimeZone: utc, queue: WatchPendingQueue(), localLastBathroom: nil
+        )
+        XCTAssertEqual(pUnknownD1KnownD2.phase, .completed)
+        XCTAssertEqual(pUnknownD1KnownD2.doseControl, .completedTaken(dose2At: actualD2, intervalSeconds: nil))
+
+        let pFinalizing = WatchNightPresentation.make(
+            snapshot: makeSnapshot(generatedAt: now, dose1Recorded: true, dose1Time: nil, dose1TimeUnknown: true, wakeFinalTime: now),
+            now: now, link: liveLink(syncedAt: now), watchTimeZone: utc, queue: WatchPendingQueue(), localLastBathroom: nil
+        )
+        XCTAssertEqual(pFinalizing.phase, .finalizing)
+        XCTAssertEqual(pFinalizing.doseControl, .finalizing)
+        XCTAssertNil(pFinalizing.canonicalContext?.elapsedSinceDose1)
+
+        let code = WatchPhaseCode(.dose1TimeUnknown)
+        XCTAssertEqual(code.phase, .dose1TimeUnknown)
+        let decoded = try WatchWireCodec.makeDecoder().decode(WatchPhaseCode.self, from: WatchWireCodec.makeEncoder().encode(code))
+        XCTAssertEqual(decoded, .dose1TimeUnknown)
     }
 }

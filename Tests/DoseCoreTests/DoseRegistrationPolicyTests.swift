@@ -11,7 +11,9 @@ final class DoseRegistrationPolicyTests: XCTestCase {
         dose2Skipped: Bool = false,
         snoozeCount: Int = 0,
         windowPhase: DoseWindowPhase = .noDose1,
-        surface: RegistrationSurface = .tonightButton
+        surface: RegistrationSurface = .tonightButton,
+        dose1TimeUnknown: Bool = false,
+        dose2TimeUnknown: Bool = false
     ) -> DoseRegistrationInput {
         DoseRegistrationInput(
             dose1Time: dose1Time,
@@ -19,7 +21,9 @@ final class DoseRegistrationPolicyTests: XCTestCase {
             dose2Skipped: dose2Skipped,
             snoozeCount: snoozeCount,
             windowPhase: windowPhase,
-            surface: surface
+            surface: surface,
+            dose1TimeUnknown: dose1TimeUnknown,
+            dose2TimeUnknown: dose2TimeUnknown
         )
     }
 
@@ -560,6 +564,77 @@ final class DoseRegistrationPolicyTests: XCTestCase {
                 )
             }
         }
+    }
+
+    // MARK: - DOSETAP-129 / P0-01 Unknown Dose Time Policy Tests
+
+    func testUnknownDose1_blocksDuplicateDose1ProspectiveDose2SnoozeAndSkip_acrossAllSurfaces() {
+        let now = d1.addingTimeInterval(180 * 60)
+        for surface in RegistrationSurface.allTestSurfaces {
+            for suppliedDose1 in [Optional(d1), nil] {
+                let input = makeInput(
+                    dose1Time: suppliedDose1,
+                    windowPhase: .dose1TimeUnknown,
+                    surface: surface,
+                    dose1TimeUnknown: true
+                )
+                XCTAssertEqual(
+                    DoseRegistrationPolicy.evaluateDose1(input: input, at: now),
+                    .blocked(reason: "Dose 1 already taken")
+                )
+                for overrideConfirmed in [false, true] {
+                    if case .blocked = DoseRegistrationPolicy.evaluateDose2(input: input, at: now, overrideConfirmed: overrideConfirmed) { } else {
+                        XCTFail("Unknown Dose 1 must block prospective Dose 2 on \(surface.rawValue)")
+                    }
+                }
+                if case .blocked = DoseRegistrationPolicy.evaluateSnooze(input: input, at: now) { } else {
+                    XCTFail("Unknown Dose 1 must block snooze on \(surface.rawValue)")
+                }
+                XCTAssertEqual(
+                    DoseRegistrationPolicy.evaluateSkip(input: input, at: now),
+                    .blocked(reason: "Review Dose 1 time before skipping Dose 2")
+                )
+            }
+        }
+    }
+
+    func testUnknownDose1_retrospectiveDose2NeverComparesAgainstSyntheticAnchor() {
+        let syntheticAnchor = Date(timeIntervalSince1970: 1_798_063_200)
+        let earlierOccurrence = syntheticAnchor.addingTimeInterval(-30 * 60)
+        let nominalInWindow = syntheticAnchor.addingTimeInterval(180 * 60)
+        let now = syntheticAnchor.addingTimeInterval(250 * 60)
+
+        let input = makeInput(dose1Time: syntheticAnchor, windowPhase: .dose1TimeUnknown, dose1TimeUnknown: true)
+        XCTAssertEqual(
+            DoseRegistrationPolicy.evaluateRetrospectiveDose2(input: input, occurrenceTime: nominalInWindow, decisionTime: now, warningConfirmed: false),
+            .requiresConfirmation(.outsideWindowOccurrence)
+        )
+        XCTAssertEqual(
+            DoseRegistrationPolicy.evaluateRetrospectiveDose2(input: input, occurrenceTime: earlierOccurrence, decisionTime: now, warningConfirmed: true),
+            .allowed
+        )
+        XCTAssertEqual(
+            DoseRegistrationPolicy.evaluateRetrospectiveDose2(input: input, occurrenceTime: now.addingTimeInterval(60), decisionTime: now, warningConfirmed: true),
+            .blocked(reason: "Dose 2 time cannot be in the future")
+        )
+
+        let skippedInput = makeInput(dose1Time: syntheticAnchor, dose2Skipped: true, windowPhase: .completed, dose1TimeUnknown: true)
+        XCTAssertEqual(
+            DoseRegistrationPolicy.evaluateRetrospectiveDose2(input: skippedInput, occurrenceTime: nominalInWindow, decisionTime: now, warningConfirmed: false),
+            .requiresConfirmation(.afterSkip)
+        )
+    }
+
+    func testUnknownDose2_requiresExtraDoseConfirmationAndBlocksDuplicateRetrospective() {
+        let input = makeInput(dose1Time: d1, dose2Time: nil, windowPhase: .completed, dose2TimeUnknown: true)
+        XCTAssertEqual(
+            DoseRegistrationPolicy.evaluateDose2(input: input, at: d1.addingTimeInterval(180 * 60), overrideConfirmed: false),
+            .requiresConfirmation(.extraDose)
+        )
+        XCTAssertEqual(
+            DoseRegistrationPolicy.evaluateRetrospectiveDose2(input: input, occurrenceTime: d1.addingTimeInterval(180 * 60), decisionTime: d1.addingTimeInterval(190 * 60), warningConfirmed: true),
+            .blocked(reason: "Dose 2 is already recorded. Use Edit to correct it.")
+        )
     }
 }
 
