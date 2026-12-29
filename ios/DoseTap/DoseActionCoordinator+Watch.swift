@@ -21,6 +21,9 @@ extension DoseActionCoordinator {
         }
 
         repo.refreshForTimeChange()
+        guard !repo.lastStorageReadFailed, !repo.hasUnprojectedMedicationEvidence else {
+            return .needsPhone(.sessionBoundary, "Review tonight's medication record on iPhone. Nothing was recorded.")
+        }
         let phase = repo.currentContext.phase
 
         if hasPendingDose1Review {
@@ -86,6 +89,9 @@ extension DoseActionCoordinator {
         }
 
         repo.refreshForTimeChange()
+        guard !repo.lastStorageReadFailed, !repo.hasUnprojectedMedicationEvidence else {
+            return .needsPhone(.sessionBoundary, "Review tonight's medication record on iPhone. Nothing was recorded.")
+        }
         let phase = repo.currentContext.phase
 
         if let stale = verifyDose2Expectation(command.expectation, repo: repo) {
@@ -126,6 +132,9 @@ extension DoseActionCoordinator {
         }
 
         repo.refreshForTimeChange()
+        guard !repo.lastStorageReadFailed, !repo.hasUnprojectedMedicationEvidence else {
+            return .needsPhone(.sessionBoundary, "Review tonight's medication record on iPhone. Nothing was recorded.")
+        }
         let phase = repo.currentContext.phase
 
         if let stale = verifyDose2Expectation(command.expectation, repo: repo) {
@@ -144,14 +153,18 @@ extension DoseActionCoordinator {
     }
 
     func skipDose2FromWatch(_ command: WatchCommand) async -> WatchCoordinatorDispatchResult {
-        guard case .skipDose2(let userConfirmed) = command.payload, userConfirmed else {
-            return .blocked(.policyBlocked, "Skip confirmation missing.")
+        guard command.kind == .skipDose2,
+              WatchCommandValidator.validate(command, transport: .live, receivedAt: dateProvider.now()) == nil else {
+            return .blocked(.policyBlocked, "Skip confirmation is missing or expired.")
         }
         guard let repo = sessionRepo else {
             return .blocked(.policyBlocked, "Session store unavailable.")
         }
 
         repo.refreshForTimeChange()
+        guard !repo.lastStorageReadFailed, !repo.hasUnprojectedMedicationEvidence else {
+            return .needsPhone(.sessionBoundary, "Review tonight's medication record on iPhone. Nothing was recorded.")
+        }
         let phase = repo.currentContext.phase
 
         if let stale = verifyDose2Expectation(command.expectation, repo: repo) {

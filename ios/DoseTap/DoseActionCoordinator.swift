@@ -55,7 +55,7 @@ final class DoseActionCoordinator: ObservableObject {
     func prepareDose1Review(surface: RegistrationSurface = .tonightButton) -> Dose1Review? {
         guard !dose1ReviewInFlight, let repo = sessionRepo else { return nil }
         repo.refreshForTimeChange()
-        guard repo.dose1Time == nil else { return nil }
+        guard repo.canStartOrdinaryDose1 else { return nil }
         dose1ReviewGeneration += 1
         let review = Dose1Review(sessionId: repo.activeSessionId, sessionDate: repo.currentSessionKey,
             generation: dose1ReviewGeneration, surface: surface)
@@ -73,7 +73,7 @@ final class DoseActionCoordinator: ObservableObject {
     func prepareDose1ReviewForRetry(_ original: Dose1Review) -> Dose1Review? {
         guard let repo = sessionRepo else { return nil }
         repo.refreshForTimeChange()
-        guard repo.activeSessionId == original.sessionId, repo.currentSessionKey == original.sessionDate else { return nil }
+        guard repo.canStartOrdinaryDose1, repo.activeSessionId == original.sessionId, repo.currentSessionKey == original.sessionDate else { return nil }
         return prepareDose1Review(surface: original.surface)
     }
 
@@ -81,7 +81,7 @@ final class DoseActionCoordinator: ObservableObject {
         guard let repo = sessionRepo else { return false }
         repo.refreshForTimeChange()
         return review.generation == dose1ReviewGeneration && repo.activeSessionId == review.sessionId
-            && repo.currentSessionKey == review.sessionDate && repo.dose1Time == nil
+            && repo.currentSessionKey == review.sessionDate && repo.canStartOrdinaryDose1
     }
 
     func confirmDose1(_ review: Dose1Review, occurrence: Date? = nil, targetMinutes: Int, reminderEnabled: Bool = true,
@@ -164,7 +164,7 @@ final class DoseActionCoordinator: ObservableObject {
     private func dose1AlarmStillApplies(sessionId: String, dose1: Date) -> Bool {
         guard let repo = sessionRepo else { return false }
         repo.refreshForTimeChange()
-        return repo.activeSessionId == sessionId && repo.dose1Time.map { abs($0.timeIntervalSince(dose1)) < 0.001 } == true
+        return !repo.lastStorageReadFailed && repo.activeSessionId == sessionId && repo.dose1Time.map { abs($0.timeIntervalSince(dose1)) < 0.001 } == true
             && repo.dose2Time == nil && !repo.dose2Skipped && !repo.checkInCompleted
     }
 
@@ -289,7 +289,7 @@ final class DoseActionCoordinator: ObservableObject {
         if mutationResult.isCommitted, let review, let sessionId = sessionRepo.activeSessionId {
             savedDose1Review = (review.id, sessionId, decisionTime, recordedAt ?? decisionTime)
         }
-        if mutationResult.isCommitted {
+        if mutationResult.isCommitted && !sessionRepo.lastStorageReadFailed {
             // The SQLite marker remains retryable if the process ends during handoff.
             do { try alarmService.adoptReviewedAlarmChoice(from: sessionRepo) }
             catch { coordinatorLog.error("Initial alarm handoff needs reconciliation") }
@@ -370,6 +370,9 @@ final class DoseActionCoordinator: ObservableObject {
         if repo.activeSessionId == review.sessionId {
             cancelDose2Confirmation()
             await undoState?.invalidateForHistoryReview()
+            guard repo.verifyMedicationForAction(), repo.activeSessionId == review.sessionId else {
+                return .attentionRequired(message: "Correction saved. Reload Tonight to verify your reminders.")
+            }
             let cleanup = await alarmService.completeDose2Reminders(sessionId: review.sessionId, activeSessionId: { repo.activeSessionId })
             if let warning = cleanup.warning { return .attentionRequired(message: "Dose correction saved. " + warning) }
         }
@@ -388,6 +391,9 @@ final class DoseActionCoordinator: ObservableObject {
             return .retryRequired(message: result.failure?.detail ?? "The dose changes could not be saved.")
         }
         guard wasActive else { return .success(message: "Dose changes saved.") }
+        guard repo.verifyMedicationForAction(), repo.activeSessionId == review.sessionId else {
+            return .attentionRequired(message: "Changes saved. Reload Tonight to verify your reminders.")
+        }
         cancelDose2Confirmation()
         undoState?.dismiss()
         if repo.dose2Time != nil || repo.dose2Skipped || repo.dose1TimeForReminders == nil {
@@ -434,6 +440,9 @@ final class DoseActionCoordinator: ObservableObject {
         let result = repo.applyHistoryDoseChange(change, review: review, confirmed: confirmed, warningConfirmed: warningConfirmed)
         guard result.isCommitted else { return .retryRequired(message: result.failure?.detail ?? "History was not saved.") }
         guard wasActive else { return .success(message: "History record saved") }
+        guard repo.verifyMedicationForAction(), repo.activeSessionId == review.sessionId else {
+            return .attentionRequired(message: "Changes saved. Reload Tonight to verify your reminders.")
+        }
         cancelDose2Confirmation()
         undoState?.dismiss()
         alarmService.cancelAllAlarms()
@@ -470,6 +479,9 @@ final class DoseActionCoordinator: ObservableObject {
     func reconcileActiveSessionRemindersAfterUndo(sessionId: String? = nil) async -> ActionResult {
         guard let repo = sessionRepo else { return .blocked(reason: "Session store unavailable") }
         repo.refreshForTimeChange()
+        guard !repo.lastStorageReadFailed else {
+            return .attentionRequired(message: "Undo saved. Reload Tonight to verify your reminders.")
+        }
         let activeId = repo.activeSessionId
         if let expected = sessionId, activeId != expected {
             return .success(message: "Undo complete")
@@ -639,7 +651,7 @@ final class DoseActionCoordinator: ObservableObject {
         // Consume before any suspension: duplicate taps cannot replay consent.
         pendingDose2Confirmation = nil
         sessionRepo?.refreshForTimeChange()
-        guard let repository = sessionRepo,
+        guard let repository = sessionRepo, !repository.lastStorageReadFailed, !repository.isDose1TimeUnknown,
               repository.activeSessionId == confirmation.sessionId,
               repository.dose1TimeForReminders == confirmation.dose1Time,
               repository.activeSessionEnd == nil, repository.wakeFinalTime == nil, !repository.checkInCompleted,
@@ -699,7 +711,7 @@ final class DoseActionCoordinator: ObservableObject {
     func prepareExtraDoseConfirmation(surface: RegistrationSurface = .tonightButton) -> ExtraDoseConfirmation? {
         guard let repo = sessionRepo else { return nil }
         repo.refreshForTimeChange()
-        guard let sessionId = repo.activeSessionId, let dose2Time = repo.dose2Time else { return nil }
+        guard !repo.lastStorageReadFailed, let sessionId = repo.activeSessionId, let dose2Time = repo.dose2Time else { return nil }
         let token = ExtraDoseConfirmation(sessionId: sessionId, dose2Time: dose2Time, surface: surface)
         pendingExtraDoseConfirmation = token
         return token
@@ -721,7 +733,7 @@ final class DoseActionCoordinator: ObservableObject {
         }
         pendingExtraDoseConfirmation = nil
         sessionRepo?.refreshForTimeChange()
-        guard let repo = sessionRepo,
+        guard let repo = sessionRepo, !repo.lastStorageReadFailed,
               repo.activeSessionId == confirmation.sessionId,
               repo.dose2Time == confirmation.dose2Time else {
             return .blocked(reason: "The session changed. Review Tonight before recording an extra dose.")
@@ -747,8 +759,8 @@ final class DoseActionCoordinator: ObservableObject {
         let sig = DoseSignpost.begin(.takeDose2, "override=\(override),surface=\(surface.rawValue)")
         defer { DoseSignpost.end(.takeDose2, sig) }
 
-        guard let activeRepo = sessionRepo else {
-            return .blocked(reason: "Session store unavailable")
+        guard let activeRepo = sessionRepo, !activeRepo.lastStorageReadFailed else {
+            return .blocked(reason: "Medication records are unavailable. Reload Tonight before continuing.")
         }
 
         // P0-01: An unknown-time Dose 1 carries only a synthetic ordering anchor and must never
@@ -860,8 +872,8 @@ final class DoseActionCoordinator: ObservableObject {
         acknowledgedWorkWarning: WorkWakeWarning?, reason: String? = nil, reasonNotes: String? = nil,
         surface: RegistrationSurface, wakeMethod: Dose2WakeKind?
     ) async -> ActionResult {
-        guard sessionRepo != nil else {
-            return .blocked(reason: "Session store unavailable")
+        guard let repository = sessionRepo, repository.verifyMedicationForAction(), !repository.isDose1TimeUnknown else {
+            return .blocked(reason: "Review the Dose 1 record and time in History before continuing.")
         }
 
         let input = registrationInput(surface: surface, at: decisionTime)
@@ -923,8 +935,8 @@ final class DoseActionCoordinator: ObservableObject {
         let sig = DoseSignpost.begin(.snooze)
         defer { DoseSignpost.end(.snooze, sig) }
 
-        guard let sessionRepo else {
-            return .blocked(reason: "Session store unavailable")
+        guard let sessionRepo, sessionRepo.verifyMedicationForAction(), !sessionRepo.isDose1TimeUnknown else {
+            return .blocked(reason: "Review the current medication record and Dose 1 time before continuing.")
         }
 
         let decisionTime = dateProvider.now()
@@ -954,6 +966,9 @@ final class DoseActionCoordinator: ObservableObject {
             return retryResult(snoozeMutation, action: "Snooze")
         }
 
+        guard !sessionRepo.lastStorageReadFailed else {
+            return .attentionRequired(message: "Snooze was recorded. Reload Tonight to verify the alarm.")
+        }
         guard let newTime = await alarmService.snoozeAlarm(dose1Time: dose1Time) else {
             let rollbackResult = sessionRepo.decrementSnoozeCount()
             if !rollbackResult.isCommitted {
@@ -983,8 +998,8 @@ final class DoseActionCoordinator: ObservableObject {
         let sig = DoseSignpost.begin(.skipDose)
         defer { DoseSignpost.end(.skipDose, sig) }
 
-        guard let sessionRepo else {
-            return .blocked(reason: "Session store unavailable")
+        guard let sessionRepo, sessionRepo.verifyMedicationForAction(), !sessionRepo.isDose1TimeUnknown else {
+            return .blocked(reason: "Review the current medication record and Dose 1 time before continuing.")
         }
 
         let decisionTime = dateProvider.now()
@@ -1029,6 +1044,9 @@ final class DoseActionCoordinator: ObservableObject {
         )
         guard mutationResult.isCommitted else {
             return retryResult(mutationResult, action: "Dose 2 skip")
+        }
+        guard sessionRepo.verifyMedicationForAction() else {
+            return .attentionRequired(message: "The medication record was saved. Reload Tonight to verify reminders.")
         }
         let reminders = await alarmService.completeDose2Reminders(
             sessionId: mutationResult.receipt?.sessionId ?? diagnosticSessionId,
@@ -1100,6 +1118,9 @@ final class DoseActionCoordinator: ObservableObject {
             return retryResult(mutationResult, action: eventName)
         }
 
+        guard sessionRepo.verifyMedicationForAction() else {
+            return .attentionRequired(message: "The medication record was saved. Reload Tonight to verify reminders.")
+        }
         let reminders = await alarmService.completeDose2Reminders(
             sessionId: mutationResult.receipt?.sessionId ?? diagnosticSessionId,
             activeSessionId: { sessionRepo.activeSessionId })

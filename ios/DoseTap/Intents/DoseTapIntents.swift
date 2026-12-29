@@ -19,6 +19,7 @@ struct DoseStatusIntentSnapshot: Sendable {
     let dose1NonExact: Bool
     let dose2NonExact: Bool
     let storageUnavailable: Bool
+    let historyReviewRequired: Bool
 
     init(
         dose1Time: Date?,
@@ -29,7 +30,8 @@ struct DoseStatusIntentSnapshot: Sendable {
         checkInCompleted: Bool,
         dose1NonExact: Bool,
         dose2NonExact: Bool,
-        storageUnavailable: Bool = false
+        storageUnavailable: Bool = false,
+        historyReviewRequired: Bool = false
     ) {
         self.dose1Time = dose1Time
         self.dose2Time = dose2Time
@@ -40,6 +42,31 @@ struct DoseStatusIntentSnapshot: Sendable {
         self.dose1NonExact = dose1NonExact
         self.dose2NonExact = dose2NonExact
         self.storageUnavailable = storageUnavailable
+        self.historyReviewRequired = historyReviewRequired
+    }
+
+    @MainActor
+    static func read(from repo: SessionRepository) -> DoseStatusIntentSnapshot {
+        repo.refreshForTimeChange()
+        let activeEvents = repo.checkedActiveDoseEvents
+        let dose1NonExact = activeEvents.contains {
+            CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 && $0.hasNonExactOccurrenceTime
+        }
+        let dose2NonExact = activeEvents.contains {
+            CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2 && $0.hasNonExactOccurrenceTime
+        }
+        return DoseStatusIntentSnapshot(
+            dose1Time: repo.dose1Time,
+            dose2Time: repo.dose2Time,
+            dose2Skipped: repo.dose2Skipped,
+            snoozeCount: repo.snoozeCount,
+            wakeFinalTime: repo.wakeFinalTime,
+            checkInCompleted: repo.checkInCompleted,
+            dose1NonExact: dose1NonExact,
+            dose2NonExact: dose2NonExact,
+            storageUnavailable: repo.lastStorageReadFailed,
+            historyReviewRequired: repo.hasUnprojectedMedicationEvidence
+        )
     }
 }
 
@@ -51,6 +78,10 @@ enum DoseStatusIntentFormatter {
     ) -> String {
         if snapshot.storageUnavailable {
             return "DoseTap cannot read your medication log right now. Open DoseTap to check tonight's status."
+        }
+
+        if snapshot.historyReviewRequired {
+            return "Tonight has a medication record in History. Open DoseTap to review it before continuing."
         }
 
         let context = DoseWindowCalculator(config: config, now: { now }).context(
@@ -147,25 +178,7 @@ struct CheckDoseStatusIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let repo = SessionRepository.shared
-        repo.refreshForTimeChange()
-        let activeEvents = repo.fetchDoseEventsForActiveSession()
-        let dose1NonExact = activeEvents.contains {
-            CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 && $0.hasNonExactOccurrenceTime
-        }
-        let dose2NonExact = activeEvents.contains {
-            CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2 && $0.hasNonExactOccurrenceTime
-        }
-        let snapshot = DoseStatusIntentSnapshot(
-            dose1Time: repo.dose1Time,
-            dose2Time: repo.dose2Time,
-            dose2Skipped: repo.dose2Skipped,
-            snoozeCount: repo.snoozeCount,
-            wakeFinalTime: repo.wakeFinalTime,
-            checkInCompleted: repo.checkInCompleted,
-            dose1NonExact: dose1NonExact,
-            dose2NonExact: dose2NonExact,
-            storageUnavailable: repo.lastStorageReadFailed
-        )
+        let snapshot = DoseStatusIntentSnapshot.read(from: repo)
         let config = DoseCore.DoseWindowConfig(maxSnoozes: UserSettingsManager.shared.maxSnoozes)
         let message = DoseStatusIntentFormatter.dialog(for: snapshot, now: repo.clock(), config: config)
         return .result(dialog: IntentDialog(stringLiteral: message))

@@ -211,6 +211,19 @@ public struct WatchNightPresentation: Equatable, Sendable {
             )
         }
 
+        // Phone review can represent evidence outside the active projection.
+        // An empty payload in that case must never advertise Dose 1 as ready.
+        if snapshot.isSessionBlockedByPriorReview, !snapshot.dose1Recorded,
+           let reason = snapshot.blockedReason, reason != .morningCheckIn {
+            return WatchNightPresentation(
+                syncState: syncState, canSendMedication: false, phase: nil, canonicalContext: nil,
+                phaseTitle: "Review on iPhone", countdownTarget: nil, countdownRemainingSeconds: nil,
+                opensAt: nil, closesAt: nil, doseControl: .blockedByPriorReview(reason),
+                snoozeControl: .hidden, skipControl: .hidden, showSkipButtonInUI: false,
+                bathroomTile: bathroomTile, isDeepNight: snapshot.nightModeActive
+            )
+        }
+
         // Handle recorded Dose 1 with unknown time before phase calculation.
         if snapshot.dose1Recorded && snapshot.dose1TimeUnknown
             && snapshot.dose2Time == nil && !snapshot.dose2Skipped && !snapshot.checkInCompleted {

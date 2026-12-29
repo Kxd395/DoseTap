@@ -820,7 +820,9 @@ public class AlarmService: NSObject, ObservableObject {
 
     public func checkForDueAlarm(now: Date = Date()) {
         guard let target = targetWakeTime else { return }
-        if SessionRepository.shared.dose2Time != nil || SessionRepository.shared.dose2Skipped {
+        let repository = SessionRepository.shared
+        guard repository.verifyMedicationForAction() else { return }
+        if repository.dose2Time != nil || repository.dose2Skipped {
             clearDose2AlarmState()
             cancelAllAlarms()
             return
@@ -1456,7 +1458,12 @@ public class AlarmService: NSObject, ObservableObject {
                                              wakeResult: result, reminderResult: result)
         }
         do {
-            guard repository.storage.databaseInitializationFailure == nil else { throw EventStorage.AlarmHandoffError.unreadableChoice }
+            // An unreadable or stale projection cannot authorize cancellation, adoption or replay.
+            guard repository.verifyMedicationForAction() else {
+                return report(.failed(AlarmSchedulingFailure(code: .missingReconstructionMetadata, failedIdentifier: nil,
+                    detail: "Medication records could not be verified. Reload Tonight before retrying alarms.",
+                    previousScheduleRestored: false)))
+            }
             let reminderTime = repository.dose1TimeForReminders
             let missingTime = repository.dose1Time != nil && reminderTime == nil
             guard let dose1 = reminderTime, repository.dose2Time == nil, !repository.dose2Skipped,
