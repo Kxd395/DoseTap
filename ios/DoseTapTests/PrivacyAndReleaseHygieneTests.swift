@@ -107,6 +107,22 @@ final class PrivacyAndReleaseHygieneTests: XCTestCase {
         XCTAssertTrue(DashboardTransferView.transferDisclosureText(whoopAvailable: true).contains("WHOOP"))
     }
 
+    func testUsageDiagnosticsExcludeExistingFileAndEachReplacementFromBackup() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("analytics_events.json")
+        try Data("[]".utf8).write(to: file)
+        let provider = LocalFileAnalyticsProvider(directory: dir)
+        for count in 0...2 {
+            if count > 0 { provider.send(events: [.init(name: .appForegrounded)]) }
+            let values = try URL(fileURLWithPath: file.path).resourceValues(forKeys: [.isExcludedFromBackupKey])
+            XCTAssertEqual(values.isExcludedFromBackup, true)
+            let data = try XCTUnwrap(provider.exportEvents())
+            XCTAssertEqual((try JSONSerialization.jsonObject(with: data) as? [Any])?.count, count)
+        }
+    }
+
     func testInAppPrivacySummaryCoversAllHealthTypesPairedTransfersAndDiagnostics() {
         let releaseSections = AppPrivacySummaryCopy.sections(whoopAvailable: false)
         let releaseText = (AppPrivacySummaryCopy.privacyHighlights + releaseSections.flatMap { [$0.title] + $0.items })

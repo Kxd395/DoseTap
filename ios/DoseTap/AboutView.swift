@@ -102,11 +102,33 @@ enum AppPrivacySummaryCopy {
         let items: [String]
     }
 
+    #if DOSETAP_IPHONE_ONLY
+    private static let transferHighlight = "Nearby iPad transfers stay device-to-device"
+    #else
+    private static let transferHighlight = "Paired Apple Watch and Nearby iPad transfers stay device-to-device"
+    #endif
+
+    #if DOSETAP_IPHONE_ONLY
+    private static let watchDisclosures: [String] = []
+    #else
+    private static let watchDisclosures = [
+        "Apple Watch companion (DoseTapWatch): when installed on a paired Apple Watch, iPhone sends local snapshots of current night status, dose times and unknown-time flags, alarm state, snooze counts, recent sleep events, and acknowledgments over Apple WatchConnectivity. The Watch caches the latest snapshot and pending sleep-event queue locally with device protection. Medication commands require a live reachable iPhone and are never queued offline. To stop paired Watch transfers, remove DoseTap from your Apple Watch in the Apple Watch app; Apple manages Watch unpairing backups separately.",
+    ]
+    #endif
+
+    #if DOSETAP_IPHONE_ONLY
+    private static let scheduledExports: [String] = []
+    #else
+    private static let scheduledExports = [
+        "Optional Scheduled Export creates local ZIP subsets in private app storage. Use a manual export to save or share a file.",
+    ]
+    #endif
+
     static let privacyHighlights: [String] = [
         "Local-first records stored on your device",
         "No DoseTap account or DoseTap server uploads",
         "Apple Health access is optional and read-only",
-        "Paired Apple Watch and Nearby iPad transfers stay device-to-device",
+        transferHighlight,
         "On-device usage and session diagnostics are off by default",
     ]
 
@@ -125,13 +147,13 @@ enum AppPrivacySummaryCopy {
                 items: [
                     "If you enable Apple Health, DoseTap can read eight categories on demand: sleep analysis, heart rate, respiratory rate, heart rate variability (SDNN), resting heart rate, blood oxygen, sleeping wrist temperature (iOS 16+), and breathing disturbances (iOS 18+).",
                     "Apple Health data is read for sleep and review context only. It does not automatically adjust medication windows or dose amounts.",
+                    "Saved physician reports and sleep associations may retain Apple Health measurements or references after you turn access off. Reports, backups and exports can include them. Deleting local data does not remove copies you already shared.",
                     "You can turn off Apple Health use in DoseTap Settings or change permissions in iOS Settings > Privacy & Security > Health.",
                 ]
             ),
             Section(
                 title: "Paired Device Transfers",
-                items: [
-                    "Apple Watch companion (DoseTapWatch): when installed on a paired Apple Watch, iPhone sends local snapshots of current night status, dose times and unknown-time flags, alarm state, snooze counts, recent sleep events, and acknowledgments over Apple WatchConnectivity. The Watch caches the latest snapshot and pending sleep-event queue locally with device protection. Medication commands require a live reachable iPhone and are never queued offline. To stop paired Watch transfers, remove DoseTap from your Apple Watch in the Apple Watch app; Apple manages Watch unpairing backups separately.",
+                items: watchDisclosures + [
                     "Nearby iPad Dashboard: optional, foreground-only transfer over your local network after you accept the connection and confirm a matching six-digit code on both devices. The iPad receives a read-only report and cannot change phone records or alarms. Optional 30-day Apple Health sleep evidence is off by default for each connection.",
                 ]
             ),
@@ -140,14 +162,13 @@ enum AppPrivacySummaryCopy {
                 items: [
                     "On-Device Usage Diagnostics and Diagnostic Logging are both off by default. Turning on the setup toggle enables both, including Tier 1 safety/lifecycle events and Tier 2 session context (sleep-event types and check-in timing).",
                     "Settings > Privacy & Diagnostics lets you control them separately, turn off Tier 2 while keeping Tier 1, or delete diagnostic session folders at any time.",
-                    "Usage diagnostics stay local in Documents/analytics_events.json (up to 1,000 entries). Diagnostic session folders stay local in Documents/diagnostics/sessions/, prune entries older than 14 days on launch, exclude free-text diary notes and medication mg amounts, and are shared only when you explicitly export a diagnostic ZIP.",
+                    "Usage diagnostics stay local in Documents/analytics_events.json (up to 1,000 entries). Diagnostic session folders stay local in Documents/diagnostics/sessions/, prune entries older than 14 days on launch, exclude free-text diary notes and medication mg amounts, and can be shared through a diagnostic ZIP. Full exports may also include diagnostic timing details.",
                 ]
             ),
             Section(
                 title: "Storage, Exports & Deletion",
-                items: [
+                items: scheduledExports + [
                     "Manual exports (Excel, Studio bundle, physician reports, encrypted local backups, and diagnostic ZIPs) are created only when you initiate them and shared only to destinations you choose.",
-                    "Optional Scheduled Export writes local Studio ZIP subsets to Documents/DoseTap Exports during iOS background processing without external uploads or provider fetches.",
                     "Clear All Data in Settings deletes local diary history and resets app preferences, while retaining diagnostic files, local usage diagnostic files, exported files, and Apple Health records.",
                     "Deleting the app removes its local app sandbox. iOS system device backups and files saved outside the app are managed separately by iOS and your device settings.",
                     "DoseTap does not sell health data or include third-party advertising or analytics SDKs.",

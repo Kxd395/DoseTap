@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 
+#if !DOSETAP_IPHONE_ONLY
 /// Weekly Planner for optimizing XYWAV dose timing
 /// Generates 7-day plans using discrete intervals: 165, 180, 195, 210, 225 minutes
 /// Plans are based on TTFW baseline and user's sleep patterns
@@ -436,3 +437,4 @@ struct CompactPlanSummary: View {
         }
     }
 }
+#endif

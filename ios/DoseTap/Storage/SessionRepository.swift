@@ -288,7 +288,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
             .map { "\($0.code): \($0.message)" }
             .joined(separator: " | ")
 
-        repoLogger.error("Dose state invariant violation reason=\(reason, privacy: .public) details=\(details, privacy: .public)")
+        repoLogger.error("Dose state invariant violation reason=\(reason, privacy: .private) details=\(details, privacy: .private)")
 
         #if DEBUG
         if shouldAssertDoseStateInvariantFailure {
@@ -307,7 +307,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
     }
 
     private func logBlockedDoseStateMutation(action: String, reason: String, sessionId: String?) {
-        repoLogger.error("Blocked dose state mutation action=\(action, privacy: .public) reason=\(reason, privacy: .public)")
+        repoLogger.error("Blocked dose state mutation action=\(action, privacy: .private) reason=\(reason, privacy: .private)")
 
         guard let sessionId else { return }
         Task {
@@ -431,7 +431,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
             let oldKey = currentSessionKey
             repoLogger.info("SessionRepo: Rollover \(self.currentSessionKey) -> \(newKey) (reason: \(reason))")
             #if canImport(OSLog)
-            logger.info("Session rollover: \(self.currentSessionKey, privacy: .public) -> \(newKey, privacy: .public) (reason: \(reason, privacy: .public))")
+            logger.info("Session rollover: \(self.currentSessionKey, privacy: .private) -> \(newKey, privacy: .private) (reason: \(reason, privacy: .private))")
             #endif
             
             // Diagnostic logging: reporting key rollover

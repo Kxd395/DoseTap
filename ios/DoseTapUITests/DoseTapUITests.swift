@@ -37,8 +37,11 @@ final class DoseTapUITests: XCTestCase {
             app.launchArguments += ["--uitesting-auto-night-reset", "--uitesting-quick-log-waiting",
                                     "-setup_completed_v2", "YES", "-quicklog_buttons_json", ""]
         }
-        if name.contains("testExcelWorkbookExport") || name.contains("testNearbyDashboardPublisher") {
+        if name.contains("testExcelWorkbookExport") || name.contains("testNearbyDashboardPublisher") || name.contains("testDiaryBackupChoices") {
             app.launchArguments += ["-setup_completed_v2", "YES", "-healthkit_enabled", "NO", "-whoop_enabled", "NO"]
+        }
+        if name.contains("testPreSleepPrescribed") || name.contains("testDiaryBackupChoices") {
+            app.launchEnvironment["DOSETAP_DAYTIME_TEST_ID"] = UUID().uuidString
         }
         if name.contains("testPreSleepZeroPainEntry") {
             app.launchArguments += ["--uitesting-auto-night-reset", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
@@ -599,6 +602,30 @@ final class DoseTapUITests: XCTestCase {
                 .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)))
         }
         return row.exists && visibleInterior.contains(row.frame) && row.isHittable
+    }
+
+    func testDiaryBackupChoicesKeepDeviceSettingsSeparateFromEncryptedCopy() {
+        let settings = app.buttons["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        settings.tap()
+        let manage = app.buttons["Manage History"]
+        XCTAssertTrue(revealSettingsRow(manage))
+        manage.tap()
+        // SwiftUI propagates a disclosure identifier to the nested Apple support link.
+        let choices = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND label == %@", "history.backupChoices", "iPhone backup options"
+        )).element
+        XCTAssertTrue(choices.waitForExistence(timeout: 8))
+        choices.tap()
+        let explanation = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "iOS controls device backups")).firstMatch
+        XCTAssertTrue(explanation.waitForExistence(timeout: 5))
+        choices.tap()
+        app.buttons["history.createBackup"].tap()
+        XCTAssertTrue(app.navigationBars["Encrypt Local Backup"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Create"].isEnabled)
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(choices.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.sheets.firstMatch.exists)
     }
 
     func testExcelWorkbookExportPresentsCompletedShareSheet() {
@@ -2890,6 +2917,30 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertEqual(app.buttons["pre-sleeping-pets"].value as? String, "On the bed")
         captureDashboard("Tonight pre-sleep plan saved and reopened")
         app.buttons["Cancel"].tap()
+    }
+
+    func testPreSleepPrescribedAmountsStartBlankAndSaveOnlyOne() throws {
+        let first = app.textFields["pre-prescribed-dose1"]
+        let second = app.textFields["pre-prescribed-dose2"]
+        func openAmounts() {
+            let check = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Pre-sleep")).firstMatch
+            XCTAssertTrue(check.waitForExistence(timeout: 15))
+            for _ in 0..<5 where !check.isHittable { app.swipeUp() }
+            check.tap()
+            app.buttons["Next"].tap()
+            for _ in 0..<12 where !second.isHittable { app.swipeUp() }
+            XCTAssertTrue(second.isHittable)
+            XCTAssertEqual(first.value as? String, "Optional")
+            XCTAssertFalse(app.staticTexts["Total nightly plan"].exists)
+        }
+        openAmounts()
+        XCTAssertEqual(second.value as? String, "Optional")
+        second.tap()
+        second.typeText("2381")
+        app.buttons["Next"].tap()
+        (app.buttons["Save"].exists ? app.buttons["Save"] : app.buttons["Done"]).tap()
+        openAmounts()
+        XCTAssertEqual(second.value as? String, "2381")
     }
 
     func testPreSleepCaffeineDistinguishesNoneFromUnanswered() throws {

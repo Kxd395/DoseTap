@@ -7,6 +7,7 @@ extension SettingsView {
             Section {
                 targetIntervalPicker
 
+                #if !DOSETAP_IPHONE_ONLY
                 NavigationLink {
                     WeeklyPlannerView()
                 } label: {
@@ -19,6 +20,7 @@ extension SettingsView {
                         }
                     }
                 }
+                #endif
 
                 undoSpeedPicker
 
@@ -322,12 +324,12 @@ extension SettingsView {
                 Button("Create full export") { exportData(format: requestedExportFormat) }
                     .accessibilityIdentifier("settings.confirmFullExport")
             } message: {
-                Text("This file includes original health and diary records, private notes, and exact timestamps. Review it before sharing. For a focused report, use the dashboard or physician review export. Creating a file does not send it to anyone.")
+                Text("This file includes original health and diary records, private notes, exact timestamps, and available diagnostic timing data. Review it before sharing. For a focused report, use the dashboard or physician review export. Creating a file does not send it to anyone.")
             }
             .alert("Export Complete", isPresented: $showingExportSuccess) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text("Your data has been exported to the Files app.")
+                Text("Your export was created. Use the share sheet to save or send a copy.")
             }
             .alert("Export Failed", isPresented: $showingExportError) {
                 Button("Try Again") { exportData(format: requestedExportFormat) }
@@ -383,6 +385,7 @@ extension SettingsView {
                     .accessibilityIdentifier("settings.exportProgress")
             }
 
+            #if !DOSETAP_IPHONE_ONLY
             Toggle(isOn: Binding(
                 get: { AutoExportService.shared.isEnabled },
                 set: { AutoExportService.shared.isEnabled = $0 }
@@ -411,6 +414,7 @@ extension SettingsView {
                     }
                 }
             }
+            #endif
 
             NavigationLink {
                 DiagnosticExportView()
@@ -432,7 +436,7 @@ extension SettingsView {
         } header: {
             Label("Data Management", systemImage: "externaldrive.fill")
         } footer: {
-            Text("Excel workbooks include styled sheets with sortable columns and filters for reviewing your nights and recorded details. Studio bundles retain the original CSV and JSON records for software import. Scheduled ZIPs save a local subset to Files > DoseTap Exports; iOS decides when they run. Use a full manual export for independent daytime, nap, prompt, physician-review, work-context and dashboard review records, plus available provider measurements. Exports are not a tested full-app restore.")
+            Text("Excel workbooks include styled sheets with sortable columns and filters for reviewing your nights and recorded details. Studio bundles retain the original CSV and JSON records for software import. Use a full manual export for independent daytime, nap, prompt, physician-review, work-context and dashboard review records, plus available provider measurements. Exports are not a tested full-app restore.")
         }
     }
 
@@ -627,7 +631,12 @@ enum SettingsPrivacyCopy {
     }
 
     static func privacyAndDiagnosticsFooter() -> String {
-        "On-Device Usage Diagnostics (off by default) stores up to 1,000 local app, dose, and sleep timing events in analytics_events.json on this device. Turning it off stops new entries immediately. Diagnostic Logging is controlled and deleted separately above. DoseTap does not upload health data to DoseTap servers. Paired Apple Watch snapshots transfer directly between your paired devices while the Watch app is installed (remove the Watch app to stop). Exports, physician reports, encrypted backups, and Nearby iPad snapshots are shared only when you initiate them, and Clear All Data retains existing diagnostic files and exports."
+        #if DOSETAP_IPHONE_ONLY
+        let watchNotice = ""
+        #else
+        let watchNotice = " Paired Apple Watch snapshots transfer directly between your paired devices while the Watch app is installed (remove the Watch app to stop)."
+        #endif
+        return "On-Device Usage Diagnostics (off by default) stores up to 1,000 local app, dose, and sleep timing events in analytics_events.json on this device. Turning it off stops new entries immediately. Diagnostic Logging is controlled and deleted separately above. DoseTap does not upload health data to DoseTap servers.\(watchNotice) Exports, physician reports, encrypted backups, and Nearby iPad snapshots are shared only when you initiate them, and Clear All Data retains existing diagnostic files and exports."
     }
 }
 

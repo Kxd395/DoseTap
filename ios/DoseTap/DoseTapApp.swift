@@ -131,8 +131,9 @@ struct DoseTapApp: App {
         #endif
 
 
-        // P3-7: Register background export task
+        #if !DOSETAP_IPHONE_ONLY
         AutoExportService.shared.registerBackgroundTask()
+        #endif
         
         // Apply saved diagnostic consent BEFORE pruning or emitting launch logs (DOSETAP-127)
         Task { @MainActor in

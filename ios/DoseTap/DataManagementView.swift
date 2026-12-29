@@ -22,6 +22,7 @@ struct DataManagementView: View {
     @State private var backupPassphrase = ""
     @State private var backupPassphraseConfirm = ""
     @State private var restorePassphrase = ""
+    @State private var preparedBackupURL: URL?
     @State private var backupShareURL: URL?
     @State private var backupStatusMessage: String?
     @State private var backupErrorMessage: String?
@@ -36,6 +37,7 @@ struct DataManagementView: View {
             // Encrypted Local Backup & Restore Section (DOSETAP-107)
             Section {
                 Button {
+                    backupStatusMessage = nil
                     backupPassphrase = ""
                     backupPassphraseConfirm = ""
                     backupErrorMessage = nil
@@ -43,6 +45,7 @@ struct DataManagementView: View {
                 } label: {
                     Label("Create Encrypted Local Backup…", systemImage: "lock.doc")
                 }
+                .accessibilityIdentifier("history.createBackup")
 
                 Button {
                     restorePassphrase = ""
@@ -52,6 +55,16 @@ struct DataManagementView: View {
                     Label("Restore From Encrypted Backup…", systemImage: "arrow.counterclockwise.circle")
                 }
                 .disabled(checkingRestore)
+
+                DisclosureGroup("iPhone backup options") {
+                    Text("You can use iPhone backup and a separate encrypted file. iOS controls device backups. DoseTap cannot tell whether your diary is included or when a backup ran.")
+                        .accessibilityIdentifier("history.deviceBackupExplanation")
+                    Text("Before switching phones, keep a recent encrypted backup somewhere safe off this iPhone. You’ll need the file and passphrase to restore it in DoseTap.")
+                    if let guide = URL(string: "https://support.apple.com/en-us/108922") {
+                        Link("How to check iCloud Backup in Settings", destination: guide)
+                    }
+                }
+                .accessibilityIdentifier("history.backupChoices")
 
                 if let msg = backupStatusMessage {
                     Text(msg)
@@ -64,9 +77,9 @@ struct DataManagementView: View {
                     RestoredAlarmStatusView(service: container.alarmService, repository: sessionRepo, showResult: showAlarmResult)
                 }
             } header: {
-                Text("Encrypted Backup & Restore")
+                Text("Diary Backup & Restore")
             } footer: {
-                Text("Creates a password-encrypted AES-256-GCM snapshot of all local dosing, sleep, check-in, symptom, supply, and physician review tables. DoseTap cannot recover a forgotten passphrase.")
+                Text("An encrypted file includes your local diary, check-ins, supply and saved reports. Save it outside this phone. DoseTap cannot recover a forgotten passphrase.")
             }
 
             // Quick Actions Section
@@ -224,14 +237,22 @@ struct DataManagementView: View {
         } message: {
             Text(backupErrorMessage ?? "")
         }
-        .sheet(isPresented: $showBackupPassphraseSheet) {
+        .sheet(isPresented: $showBackupPassphraseSheet, onDismiss: {
+            backupPassphrase = ""
+            backupPassphraseConfirm = ""
+            // Present the share sheet only after the passphrase sheet has closed.
+            if let url = preparedBackupURL {
+                preparedBackupURL = nil
+                backupShareURL = url
+            }
+        }) {
             NavigationStack {
                 Form {
                     Section {
                         SecureField("Passphrase (8+ characters)", text: $backupPassphrase)
                         SecureField("Confirm passphrase", text: $backupPassphraseConfirm)
                     } footer: {
-                        Text("Store this passphrase safely. Without it, the encrypted backup cannot be decrypted.")
+                        Text("Keep your passphrase separate from the file. After you tap Create, save a copy using the share sheet. Cancelling the share sheet discards the temporary file.")
                     }
                 }
                 .navigationTitle("Encrypt Local Backup")
@@ -338,12 +359,12 @@ struct DataManagementView: View {
         let filename = "DoseTap-backup-\(ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")).dosetapbackup"
         let outURL = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
         do {
-            let meta = try sessionRepo.createEncryptedBackup(passphrase: backupPassphrase, to: outURL)
+            _ = try sessionRepo.createEncryptedBackup(passphrase: backupPassphrase, to: outURL)
             backupPassphrase = ""
             backupPassphraseConfirm = ""
             showBackupPassphraseSheet = false
-            backupShareURL = outURL
-            backupStatusMessage = "Encrypted backup created (\(ByteCountFormatter.string(fromByteCount: Int64(meta.byteCount), countStyle: .file)), schema v\(meta.schemaVersion))."
+            preparedBackupURL = outURL
+            backupStatusMessage = "Check your destination for the saved file. DoseTap does not keep a copy of this backup."
         } catch {
             showBackupPassphraseSheet = false
             backupErrorMessage = error.localizedDescription

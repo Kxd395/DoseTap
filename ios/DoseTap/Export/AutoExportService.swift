@@ -1,4 +1,4 @@
-// AutoExportService.swift — P3-7 Scheduled auto-export to Files app
+// AutoExportService.swift — P3-7 Scheduled export to private app storage
 // Uses BGTaskScheduler for weekly/monthly local Studio bundle export.
 import Foundation
 import DoseCore
@@ -8,6 +8,7 @@ import os.log
 import UIKit
 #endif
 
+#if !DOSETAP_IPHONE_ONLY
 private let autoExportLog = Logger(subsystem: "com.dosetap.app", category: "AutoExport")
 
 /// Manages scheduled background exports of dose/session data to the Files app.
@@ -157,6 +158,10 @@ final class AutoExportService {
         let exportDir = docsURL.appendingPathComponent("DoseTap Exports", isDirectory: true)
         do {
             try fm.createDirectory(at: exportDir, withIntermediateDirectories: true)
+            var folder = exportDir
+            var flags = URLResourceValues()
+            flags.isExcludedFromBackup = true
+            try folder.setResourceValues(flags)
         } catch {
             autoExportLog.error("Could not create export dir: \(error.localizedDescription, privacy: .public)")
             return false
@@ -173,6 +178,7 @@ final class AutoExportService {
         }
     }
 }
+#endif
 
 extension StudioBundleExporter {
     func writeCollectedNightCSV(_ nights: [(String, CollectedNightSummary)], to directory: URL) throws {

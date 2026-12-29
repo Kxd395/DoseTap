@@ -1,7 +1,7 @@
 # Privacy Policy for DoseTap
 
-**Last Updated:** December 28, 2026
-**Status:** Repository privacy reference reviewed against app source on December 28, 2026. Hosted web deployment and legal review remain separate gates.
+**Last Updated:** December 29, 2026
+**Status:** Repository privacy reference reviewed against app source on December 29, 2026. Hosted web deployment and legal review remain separate gates.
 
 ## Overview
 
@@ -32,13 +32,13 @@ If you enable Apple Health in DoseTap Settings and grant permission in iOS, Dose
 - Sleeping wrist temperature (iOS 16+)
 - Breathing disturbances (iOS 18+)
 
-DoseTap never writes data to Apple Health and does not use HealthKit background delivery. Apple Health data is read for sleep and review context only. You can disable Apple Health use in DoseTap Settings or change or revoke access in iOS Settings > Privacy & Security > Health.
+Saved reports and sleep associations may retain Apple Health measurements or references after access is turned off. Physician reports, manual exports and encrypted backups can contain these records. Removing local data does not remove files already shared. DoseTap never writes data to Apple Health and does not use HealthKit background delivery. Apple Health data is read for sleep and review context only. You can disable Apple Health use in DoseTap Settings or change or revoke access in iOS Settings > Privacy & Security > Health.
 
 ## Paired Device Transfers
 
-### Apple Watch Companion (`DoseTapWatch`)
+### Apple Watch Companion in development builds (`DoseTapWatch`)
 
-When `DoseTapWatch` is installed on a paired Apple Watch, iPhone activates Apple WatchConnectivity (`WCSession`) and sends local snapshots directly between your paired iPhone and Apple Watch without using a DoseTap server.
+The iPhone-only edition omits the companion and its transfers. When `DoseTapWatch` is installed on a paired Apple Watch, iPhone activates Apple WatchConnectivity (`WCSession`) and sends local snapshots directly between your paired iPhone and Apple Watch without using a DoseTap server.
 
 - Snapshots include current night status, dose timestamps and unknown-time flags, active alarm target and reminder state, snooze counts, recent nighttime sleep events, cooldowns, appearance/haptics settings, and recent command acknowledgments.
 - The Watch stores its latest cached snapshot (`snapshot.json`) and any pending non-medication sleep-event queue (`pending-queue.json`) locally in the Watch app container with after-first-unlock file protection.
@@ -62,7 +62,7 @@ Both on-device diagnostic features are **off by default** and never upload data 
 - **Diagnostic Logging** writes per-session troubleshooting logs (`meta.json`, `events.jsonl`, `errors.jsonl`) to `Documents/diagnostics/sessions/`. Tier 1 records safety and lifecycle events (app lifecycle, dose and alarm timestamps, window phases, timezone changes, undo actions). Tier 2 (enabled by default when Diagnostic Logging is turned on, and toggleable separately in Settings) records session context (sleep-event types, pre-sleep logs, check-in timing, session flow).
 - Turning on the single toggle during first-run Setup enables both On-Device Usage Diagnostics and Diagnostic Logging (Tier 1 and Tier 2). You can control or disable each separately in Settings > Privacy & Diagnostics.
 - Diagnostic session logs exclude free-text diary notes and medication mg amounts. Session folders older than 14 days are pruned automatically on app launch, and you can delete all diagnostic session logs manually in Settings > Privacy & Diagnostics > Diagnostic Logging.
-- Diagnostic logs leave your device only if you explicitly choose Export Session Diagnostics and share the resulting ZIP file.
+- You can share diagnostic logs by exporting a diagnostic ZIP. Full exports may also include diagnostic timing details.
 
 ## Other Integrations
 
@@ -72,7 +72,7 @@ Both on-device diagnostic features are **off by default** and never upload data 
 ## Exports, Backups, Retention, and Deletion
 
 - **Manual exports and encrypted backups:** Excel workbooks, Studio bundles, physician reports, diagnostic ZIPs, and passphrase-encrypted local backups are created only when you initiate them and shared only to destinations you choose through iOS.
-- **Scheduled local exports:** If you turn on Scheduled Export (off by default), iOS background processing writes local Studio ZIP subsets to `Documents/DoseTap Exports` on your device without external uploads or provider fetches.
+- **Scheduled local exports (development builds only):** If you turn on Scheduled Export (off by default), iOS background processing writes local Studio ZIP subsets to `Documents/DoseTap Exports` on your device without external uploads or provider fetches.
 - **Retention and manual deletion:** Your diary and medication logs stay on your device until you delete them (individual nights, Clear Tonight's Events, Clear Data Older Than 30 Days, Clear All Event History, or Clear All Data in Settings) or uninstall the app. Finalized Watch command receipts prune after 14 days (capped at 1,000 entries), usage diagnostics cap at 1,000 entries, and diagnostic session folders prune after 14 days on launch.
 - **Scope of Clear All Data:** Clear All Data deletes local SQLite diary history and resets app preferences, while retaining existing diagnostic session files, local usage diagnostic files, exported files, and Apple Health records.
 - **Uninstalling and OS backups:** Deleting DoseTap removes its local app sandbox. iOS system device backups, Apple Watch unpairing backups, Apple Health records, and files you save to external destinations (such as Files, Mail, or iCloud Drive) are managed separately by iOS and your device settings.

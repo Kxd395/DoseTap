@@ -327,7 +327,11 @@ struct PrivacyStepView: View {
         if cloudSyncAvailable {
             return sourceText + " This build can sync DoseTap records through your private iCloud account when you use the manual sync controls."
         }
+        #if DOSETAP_IPHONE_ONLY
+        return sourceText + " DoseTap does not require an account or upload health data to DoseTap servers. Nearby iPad sharing is optional and user-initiated."
+        #else
         return sourceText + " DoseTap does not require an account or upload health data to DoseTap servers. Paired Apple Watch snapshots transfer directly between your paired devices when the Watch app is installed, and Nearby iPad sharing is optional and user-initiated."
+        #endif
     }
 
     private var cloudSyncAvailable: Bool {

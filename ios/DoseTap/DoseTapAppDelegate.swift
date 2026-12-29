@@ -11,7 +11,9 @@ final class DoseTapAppDelegate: NSObject, UIApplicationDelegate, ObservableObjec
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        #if !DOSETAP_IPHONE_ONLY
         WatchConnectivityBridge.shared.activate(container: container)
+        #endif
         return true
     }
 }
