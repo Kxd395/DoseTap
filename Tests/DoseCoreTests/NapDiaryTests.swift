@@ -114,6 +114,11 @@ final class NapDiaryTests: XCTestCase {
         let dose = StoredDoseEvent(id: "dose-record", eventType: "dose1", timestamp: nap.recordedAt, sessionDate: nap.day, sessionId: "session")
         let result = try XCTUnwrap(NapDoseInterval(episode: nap, dose: dose, sessionID: "session", asOf: nap.recordedAt))
         XCTAssertEqual(result.minutes, 60); XCTAssertEqual(result.napID, nap.id); XCTAssertEqual(result.doseID, dose.id)
+        for precision in ["unknown", "approximate"] {
+            let report = StoredDoseEvent(id: dose.id, eventType: dose.eventType, timestamp: dose.timestamp,
+                sessionDate: nap.day, metadata: #"{"time_precision":"\#(precision)"}"#, sessionId: "session")
+            XCTAssertNil(NapDoseInterval(episode: nap, dose: report, sessionID: "session", asOf: nap.recordedAt))
+        }
         XCTAssertNil(NapDoseInterval(episode: nap, dose: dose, sessionID: "different", asOf: nap.recordedAt))
         var unknown = nap; unknown.end = nil
         XCTAssertNil(NapDoseInterval(episode: unknown, dose: dose, sessionID: "session", asOf: nap.recordedAt))

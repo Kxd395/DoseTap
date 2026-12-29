@@ -1,3 +1,5 @@
+import SQLite3
+import Combine
 import XCTest
 @testable import DoseTap
 import DoseCore
@@ -406,6 +408,235 @@ final class WatchCommandRouterTests: XCTestCase {
         )
         let lateUndoResp = await router.handle(lateUndo, transport: .live)
         XCTAssertEqual(lateUndoResp.ack.outcome, .blocked(.undoWindowExpired))
+    }
+
+    private func watchUndoPair() -> (WatchCommand, WatchCommand) {
+        let now = dateProvider.now()
+        let expectation = WatchCommandExpectation(sessionId: repository.activeSessionId)
+        let log = WatchCommand(kind: .logSleepEvent, issuedAt: now, occurredAt: now,
+            expectation: expectation, payload: .sleepEvent(.bathroom))
+        let undo = WatchCommand(kind: .undoSleepEvent, issuedAt: now.addingTimeInterval(1),
+            expectation: expectation, payload: .undoSleepEvent(targetCommandId: log.commandId))
+        return (log, undo)
+    }
+
+    func testWatchUndoRollsBackDeleteAndCancellationWithFinalReceiptAndRetries() async throws {
+        XCTAssertTrue(repository.setDose1Time(dateProvider.now()).isCommitted)
+        for afterDelivery in [true, false] {
+            for fault in ["mutation", "ignore", "final", "rewrite", "readEvent", "readReceipt", "commit"] {
+                let (log, undo) = watchUndoPair()
+                let id = log.commandId.uuidString
+                if afterDelivery {
+                    let first = await router.handle(log, transport: .queued)
+                    XCTAssertEqual(first.ack.outcome, .committed)
+                }
+                let original = repository.watchReceipt(for: log.commandId)
+                var changes = 0
+                let observer = repository.sessionDidChange.sink { changes += 1 }
+                defer { observer.cancel() }
+                let sql: String
+                switch fault {
+                case "mutation", "ignore":
+                    let target = afterDelivery ? "DELETE ON sleep_events WHEN OLD.id = '\(id)'"
+                        : "INSERT ON watch_command_receipts WHEN NEW.command_id = '\(id)'"
+                    let error = fault == "ignore" ? "IGNORE" : "ABORT, 'target'"
+                    sql = "CREATE TEMP TRIGGER undo_fault BEFORE \(target) BEGIN SELECT RAISE(\(error)); END"
+                case "final":
+                    sql = """
+                        CREATE TEMP TRIGGER undo_fault BEFORE UPDATE ON watch_command_receipts
+                        WHEN NEW.command_id = '\(undo.commandId.uuidString)' AND NEW.status = 'final'
+                        BEGIN SELECT RAISE(ABORT, 'receipt'); END
+                        """
+                case "rewrite":
+                    sql = """
+                        CREATE TEMP TRIGGER undo_fault AFTER UPDATE ON watch_command_receipts
+                        WHEN NEW.command_id = '\(undo.commandId.uuidString)' AND NEW.ack_json != '{}'
+                        BEGIN UPDATE watch_command_receipts SET ack_json = '{}' WHERE command_id = NEW.command_id; END
+                        """
+                case "readEvent":
+                    XCTAssertEqual(sqlite3_set_authorizer(storage.db, { _, action, table, _, _, _ in
+                        action == SQLITE_READ && table.map { String(cString: $0) } == "sleep_events" ? SQLITE_DENY : SQLITE_OK
+                    }, nil), SQLITE_OK)
+                    sql = ""
+                case "readReceipt":
+                    XCTAssertEqual(sqlite3_set_authorizer(storage.db, { _, action, table, _, _, _ in
+                        action == SQLITE_READ && table.map { String(cString: $0) } == "watch_command_receipts" ? SQLITE_DENY : SQLITE_OK
+                    }, nil), SQLITE_OK)
+                    sql = ""
+                default:
+                    sqlite3_commit_hook(storage.db, { _ in 1 }, nil)
+                    sql = ""
+                }
+                if !sql.isEmpty { XCTAssertEqual(sqlite3_exec(storage.db, sql, nil, nil, nil), SQLITE_OK) }
+                let failed = await router.handle(undo, transport: .queued)
+                sqlite3_commit_hook(storage.db, nil, nil)
+                sqlite3_set_authorizer(storage.db, nil, nil)
+                XCTAssertEqual(sqlite3_exec(storage.db, "DROP TRIGGER IF EXISTS undo_fault", nil, nil, nil), SQLITE_OK)
+                XCTAssertEqual(failed.ack.outcome, .retryLater(.phoneStorageUnavailable), fault)
+                XCTAssertNil(repository.watchReceipt(for: undo.commandId), fault)
+                XCTAssertEqual(repository.watchReceipt(for: log.commandId), original, fault)
+                XCTAssertEqual(storage.sleepEventExists(id: id), afterDelivery, fault)
+                XCTAssertFalse(storage.fetchCloudKitTombstones().contains { $0.recordName == id })
+                XCTAssertEqual(changes, 0, fault)
+                let retried = await router.handle(undo, transport: .live)
+                XCTAssertEqual(retried.ack.outcome, .committed, fault)
+                XCTAssertEqual(repository.watchReceipt(for: undo.commandId)?.decodedAck, retried.ack)
+                XCTAssertEqual(retried.ack.committedEventId, id)
+                XCTAssertEqual(storage.fetchCloudKitTombstones().contains { $0.recordName == id }, afterDelivery)
+                let duplicate = await router.handle(undo, transport: .queued)
+                XCTAssertEqual(duplicate.ack, retried.ack.asReplay())
+                let delayed = await router.handle(log, transport: .queued)
+                XCTAssertTrue(delayed.ack.isReplay)
+                if !afterDelivery { XCTAssertEqual(delayed.ack.outcome, .blocked(.cancelledByUndo)) }
+                XCTAssertFalse(storage.sleepEventExists(id: id))
+                XCTAssertEqual(changes, afterDelivery ? 1 : 0)
+            }
+        }
+    }
+
+    func testWatchUndoPendingLogWithAndWithoutEventAndInterruptedUndo() async throws {
+        let now = dateProvider.now()
+        XCTAssertTrue(repository.setDose1Time(now).isCommitted)
+        for hasEvent in [true, false] {
+            let (log, undo) = watchUndoPair()
+            XCTAssertTrue(repository.beginWatchReceipt(log, transport: .queued, receivedAt: now))
+            if hasEvent {
+                guard case .committed = repository.recordWatchSleepEvent(commandId: log.commandId, kind: .bathroom,
+                    occurredAt: now, expectedSessionId: repository.activeSessionId, now: now) else { return XCTFail() }
+            }
+            XCTAssertTrue(repository.beginWatchReceipt(undo, transport: .live, receivedAt: now))
+            let cancelled = await router.handle(undo, transport: .queued)
+            XCTAssertEqual(cancelled.ack.outcome, .committed)
+            XCTAssertEqual(repository.watchReceipt(for: undo.commandId)?.decodedAck, cancelled.ack)
+            XCTAssertEqual(repository.watchReceipt(for: log.commandId)?.decodedAck?.outcome, .blocked(.cancelledByUndo))
+            repository.recoverInFlightWatchReceipts(now: now)
+            let delayed = await makeRouter().handle(log, transport: .live)
+            XCTAssertEqual(delayed.ack.outcome, .blocked(.cancelledByUndo))
+            XCTAssertFalse(storage.sleepEventExists(id: log.commandId.uuidString))
+        }
+    }
+
+    func testWatchUndoRejectsFailedTargetEditedEventAndReboundCommand() async throws {
+        let now = dateProvider.now()
+        XCTAssertTrue(repository.setDose1Time(now).isCommitted)
+        let (log, undo) = watchUndoPair()
+        XCTAssertTrue(repository.beginWatchReceipt(log, transport: .queued, receivedAt: now))
+        let failure = WatchCommandAck(commandId: log.commandId, kind: .logSleepEvent, outcome: .failed(.persistence),
+                                      message: "Failed", decidedAt: now)
+        XCTAssertTrue(repository.finalizeWatchReceipt(commandId: log.commandId, ack: failure))
+        let refused = await router.handle(undo, transport: .live)
+        XCTAssertEqual(refused.ack.outcome, .blocked(.undoTargetMissing))
+        XCTAssertEqual(repository.watchReceipt(for: log.commandId)?.decodedAck, failure)
+        let (other, otherUndo) = watchUndoPair()
+        let saved = await router.handle(other, transport: .live)
+        XCTAssertEqual(saved.ack.outcome, .committed)
+        repository.updateEventTime(eventId: other.commandId.uuidString, newTime: now.addingTimeInterval(-10))
+        let edited = await router.handle(otherUndo, transport: .queued)
+        XCTAssertFalse(edited.ack.outcome.isSuccessLike)
+        XCTAssertTrue(storage.sleepEventExists(id: other.commandId.uuidString))
+        let (_, early) = watchUndoPair()
+        let accepted = await router.handle(early, transport: .queued)
+        XCTAssertEqual(accepted.ack.outcome, .committed)
+        let conflicting = WatchCommand(commandId: early.commandId, kind: .undoSleepEvent,
+            issuedAt: early.issuedAt, expectation: early.expectation, payload: otherUndo.payload)
+        let rebound = await router.handle(conflicting, transport: .live)
+        XCTAssertFalse(rebound.ack.outcome.isSuccessLike)
+        XCTAssertEqual(repository.watchReceipt(for: early.commandId)?.decodedAck, accepted.ack)
+    }
+
+    func testWatchUndoAfterFailedLogFinalizationSurvivesReopen() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let now = dateProvider.now()
+        func openRouter() -> (EventStorage, WatchCommandRouter) {
+            let store = EventStorage(dbPath: url.path)
+            let repo = SessionRepository(storage: store, notificationScheduler: FakeNotificationScheduler(),
+                clock: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+            let core = DoseTapCore()
+            core.setSessionRepository(repo)
+            let coordinator = DoseActionCoordinator(core: core, alarmService: .shared, dateProvider: dateProvider, sessionRepo: repo)
+            repo.recoverInFlightWatchReceipts(now: now)
+            return (store, WatchCommandRouter(coordinator: coordinator, sessionRepository: repo,
+                snapshotProvider: { nil }, nowProvider: { now }))
+        }
+        let (log, undo) = watchUndoPair()
+        do {
+            let (db, first) = openRouter()
+            XCTAssertEqual(sqlite3_exec(db.db, """
+                CREATE TEMP TRIGGER reject_log BEFORE UPDATE ON watch_command_receipts
+                WHEN NEW.command_id = '\(log.commandId.uuidString)' BEGIN SELECT RAISE(ABORT, 'receipt'); END
+                """, nil, nil, nil), SQLITE_OK)
+            let interrupted = await first.handle(log, transport: .queued)
+            XCTAssertEqual(interrupted.ack.outcome, .retryLater(.phoneStorageUnavailable))
+            XCTAssertEqual(db.fetchWatchReceipt(commandId: log.commandId)?.status, .inFlight)
+            XCTAssertTrue(db.sleepEventExists(id: log.commandId.uuidString))
+            let failed = await first.handle(undo, transport: .queued)
+            XCTAssertEqual(failed.ack.outcome, .retryLater(.phoneStorageUnavailable))
+            XCTAssertNil(db.fetchWatchReceipt(commandId: undo.commandId))
+            XCTAssertTrue(db.sleepEventExists(id: log.commandId.uuidString))
+        }
+        do {
+            let (db, next) = openRouter()
+            let result = await next.handle(undo, transport: .live)
+            XCTAssertEqual(result.ack.outcome, .committed)
+            XCTAssertFalse(db.sleepEventExists(id: log.commandId.uuidString))
+        }
+        let (db, restarted) = openRouter()
+        let replay = await restarted.handle(undo, transport: .queued)
+        XCTAssertTrue(replay.ack.isReplay)
+        XCTAssertEqual(replay.ack.outcome, .committed)
+        let delayed = await restarted.handle(log, transport: .queued)
+        XCTAssertTrue(delayed.ack.isReplay)
+        XCTAssertFalse(db.sleepEventExists(id: log.commandId.uuidString))
+    }
+
+    func testWatchUndoWithholdsUnverifiedLegacySuccessFromReplayAndSnapshot() async throws {
+        let now = dateProvider.now()
+        XCTAssertTrue(repository.setDose1Time(now).isCommitted)
+        let (log, undo) = watchUndoPair()
+        let saved = await router.handle(log, transport: .queued)
+        XCTAssertEqual(saved.ack.outcome, .committed)
+        XCTAssertTrue(repository.beginWatchReceipt(undo, transport: .queued, receivedAt: now))
+        let falseSuccess = WatchCommandAck(commandId: undo.commandId, kind: .undoSleepEvent, outcome: .committed,
+            message: "Event removed.", committedEventId: log.commandId.uuidString, decidedAt: now)
+        XCTAssertTrue(repository.finalizeWatchReceipt(commandId: undo.commandId, ack: falseSuccess,
+            eventId: log.commandId.uuidString, updatedAt: now))
+        let replay = await router.handle(undo, transport: .live)
+        XCTAssertFalse(replay.ack.outcome.isSuccessLike)
+        XCTAssertTrue(storage.sleepEventExists(id: log.commandId.uuidString))
+        XCTAssertFalse(repository.recentWatchAcks().contains { $0.commandId == undo.commandId })
+    }
+
+    func testWatchUndoPendingRecoveryReadFailureAndReceiptConflict() async throws {
+        let now = dateProvider.now()
+        XCTAssertTrue(repository.setDose1Time(now).isCommitted)
+        let (log, undo) = watchUndoPair()
+        XCTAssertTrue(repository.beginWatchReceipt(log, transport: .queued, receivedAt: now))
+        XCTAssertEqual(sqlite3_set_authorizer(storage.db, { _, action, table, _, _, _ in
+            action == SQLITE_READ && table.map { String(cString: $0) } == "sleep_events" ? SQLITE_DENY : SQLITE_OK
+        }, nil), SQLITE_OK)
+        repository.recoverInFlightWatchReceipts(now: now)
+        sqlite3_set_authorizer(storage.db, nil, nil)
+        XCTAssertEqual(repository.watchReceipt(for: log.commandId)?.status, .inFlight)
+        // On launch a verified missing event frees the ID for redelivery.
+        repository.recoverInFlightWatchReceipts(now: now)
+        XCTAssertNil(repository.watchReceipt(for: log.commandId))
+        XCTAssertEqual(sqlite3_exec(storage.db, """
+            CREATE TEMP TRIGGER conflict BEFORE INSERT ON watch_command_receipts
+            WHEN NEW.command_id = '\(log.commandId.uuidString)' AND NEW.status = 'final'
+            BEGIN
+              INSERT INTO watch_command_receipts(command_id, kind, transport, issued_at_utc, received_at_utc, status, updated_at_utc)
+              VALUES(NEW.command_id, NEW.kind, NEW.transport, NEW.issued_at_utc, NEW.received_at_utc, 'in_flight', NEW.updated_at_utc);
+            END
+            """, nil, nil, nil), SQLITE_OK)
+        let failed = await router.handle(undo, transport: .live)
+        XCTAssertEqual(failed.ack.outcome, .retryLater(.phoneStorageUnavailable))
+        XCTAssertNil(repository.watchReceipt(for: log.commandId))
+        XCTAssertNil(repository.watchReceipt(for: undo.commandId))
+        XCTAssertEqual(sqlite3_exec(storage.db, "DROP TRIGGER conflict", nil, nil, nil), SQLITE_OK)
+        let retried = await router.handle(undo, transport: .queued)
+        XCTAssertEqual(retried.ack.outcome, .committed)
+        XCTAssertEqual(repository.watchReceipt(for: log.commandId)?.decodedAck?.outcome, .blocked(.cancelledByUndo))
     }
 
     // MARK: - Locked Phone & Restart Recovery

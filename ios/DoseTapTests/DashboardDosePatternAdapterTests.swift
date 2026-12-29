@@ -246,6 +246,41 @@ final class DashboardDosePatternAdapterTests: XCTestCase {
         }
     }
 
+    func testRevisedPrecisionCannotReuseConfirmedDoseTimingOrHideReports() async throws {
+        let storage = EventStorage.inMemory()
+        seed(storage)
+        let key = "2026-09-29"
+        let second = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-30T00:45:00Z"))
+        let model = model(storage)
+        func load(_ precision: String) async throws -> DashboardNightAggregate {
+            storage.upsertDoseEvent(id: "d2", eventType: "dose2", timestamp: second,
+                sessionDate: key, sessionId: "a", metadata: #"{"time_precision":"\#(precision)"}"#)
+            await model.performRefresh(days: 30, includeProviders: false)
+            return try XCTUnwrap(model.nights.first { $0.sessionID == "a" })
+        }
+        let original = try await load("exact")
+        XCTAssertEqual(original.dosePattern.interval.value, 165)
+        try model.saveDoseHistoryReview(review: review(original, count: 2), observationID: original.id, expectedRevision: nil)
+        await model.refreshAndWait()
+        XCTAssertEqual(model.nights.first?.doseReview?.confirmedCount, 2)
+        for precision in ["approximate", "unknown"] {
+            let row = try await load(precision)
+            XCTAssertNil(row.doseReview)
+            XCTAssertEqual(row.dosePattern.reportedCount, 2)
+            XCTAssertEqual(row.dosePattern.pattern, .twoReported)
+            XCTAssertEqual(row.dose2HasUnknownTime, precision == "unknown")
+            XCTAssertNil(row.measurableDose2Time)
+            XCTAssertNil(row.dosePattern.interval.value)
+            XCTAssertNil(row.exactIntervalMinutes)
+            let snapshot = model.replaySnapshot(for: row)
+            XCTAssertTrue(snapshot.markers.contains { $0.kind == .dose1 })
+            XCTAssertFalse(snapshot.markers.contains { $0.kind == .dose2 })
+        }
+        let restored = try await load("exact")
+        XCTAssertEqual(restored.measurableDose2Time, second)
+        XCTAssertEqual(restored.dosePattern.interval.value, 165)
+    }
+
     func testUnknownTimeDoseRowsExcludeSyntheticAnchorsFromPatternReplayFoodAndSleepMatching() async throws {
         let storage = EventStorage.inMemory()
         XCTAssertEqual(sqlite3_exec(storage.db, "INSERT INTO sleep_sessions(session_id,session_date,start_utc) VALUES ('u','2026-09-29','2026-09-29T22:00:00Z')", nil, nil, nil), SQLITE_OK)

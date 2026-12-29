@@ -1,6 +1,6 @@
 import XCTest
 import SwiftUI
-import class DoseCore.DoseTapCore
+import DoseCore
 @testable import DoseTap
 
 @MainActor
@@ -8,7 +8,7 @@ final class TimelineReviewMetricsTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_788_912_000)
 
     private func metrics(_ seconds: Double? = nil, skipped: Bool = false, now: Double = 18_000,
-                         events: [StoredSleepEvent] = []) -> TimelineReviewMetrics {
+                         events: [DoseTap.StoredSleepEvent] = []) -> TimelineReviewMetrics {
         TimelineReviewMetrics(session: .init(sessionDate: "2026-09-08", dose1Time: start,
             dose2Time: seconds.map { start.addingTimeInterval($0) }, dose2Skipped: skipped),
             events: events, now: start.addingTimeInterval(now))
@@ -76,7 +76,7 @@ final class TimelineReviewMetricsTests: XCTestCase {
         }
     }
 
-    private func event(_ name: String, at seconds: Double = 0) -> StoredSleepEvent {
+    private func event(_ name: String, at seconds: Double = 0) -> DoseTap.StoredSleepEvent {
         .init(id: UUID().uuidString, eventType: name, timestamp: start.addingTimeInterval(seconds), sessionDate: "2026-09-08")
     }
 
@@ -103,6 +103,70 @@ final class TimelineReviewMetricsTests: XCTestCase {
             Color.clear.frame(width: 100, height: 100).overlay(alignment: .bottomTrailing) {
                 Color.white.frame(width: 1, height: 1)
             }, scale: 1))
+    }
+
+    func testCorrectionDisclosureReadsPriorPrecisionFromSavedAuditRows() throws {
+        let storage = EventStorage.inMemory()
+        let key = "2026-09-08"
+        let first = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-08T22:00:00Z"))
+        let now = first.addingTimeInterval(8 * 3600)
+        let bounds = first.addingTimeInterval(-6 * 3600)...now
+        let exact = NightDose1State.taken(at: first, approximate: false, amountMg: nil)
+        for (prior, label) in [(NightDose1State.takenUnknownTime(amountMg: nil), "Time unknown"),
+                               (.taken(at: first, approximate: true, amountMg: nil), "Approximate time")] {
+            for dose in [prior, exact] {
+                let plan = NightDoseEditPlan(dose1: dose, dose2: .unrecorded, reason: "Review occurrence")
+                let result = storage.saveNightDoseEditPlan(plan, review: try storage.historySnapshot(sessionDate: key),
+                    bounds: bounds, recordedAt: now, surface: "history_editor", source: "history_user_review")
+                XCTAssertTrue(result.isCommitted, result.failure?.detail ?? "")
+            }
+            let row = try XCTUnwrap(try storage.historySnapshot(sessionDate: key).events.first)
+            let text = HistoryRecordsEditor(sessionDate: key).correctionSummary(row)
+            XCTAssertTrue(text.contains(label))
+            XCTAssertFalse(text.contains("22:00"))
+            XCTAssertEqual(row.exactOccurrenceTime, first)
+        }
+    }
+
+    func testHistoryMapperPreservesReportedDosesButHidesNonExactTimelineClocks() throws {
+        let storage = EventStorage.inMemory()
+        let repo = SessionRepository(storage: storage, notificationScheduler: FakeNotificationScheduler())
+        let key = "2026-09-08"
+        let second = start.addingTimeInterval(9900)
+        for slot in ["dose1", "dose2"] {
+            for precision in ["unknown", "approximate", "exact"] {
+                for (kind, date) in [("dose1", start), ("dose2", second)] {
+                    storage.upsertDoseEvent(id: kind, eventType: kind, timestamp: date, sessionDate: key,
+                        sessionId: "night", metadata: kind == slot ? #"{"time_precision":"\#(precision)"}"# : nil)
+                }
+                let summary = try XCTUnwrap(repo.fetchRecentSessions(days: 1).first)
+                let week = WeeklyRecordedDoseMetrics(sessions: [summary], currentNight: "2026-09-09")
+                XCTAssertEqual(week.recorded, 1)
+                XCTAssertEqual(week.missing, 0)
+                let metrics = TimelineReviewMetrics(session: summary, events: [], now: second)
+                let items = MergedNightTimelineCard.buildItems(session: summary, events: [])
+                let item = try XCTUnwrap(items.first { $0.id == slot })
+                let events = try repo.historySnapshot(sessionDate: key).events
+                let interval = try XCTUnwrap(DoseIntervalsCard.intervalRows(for: events).first)
+                if precision == "exact" {
+                    XCTAssertEqual(item.time, slot == "dose1" ? start : second)
+                    XCTAssertEqual(summary.intervalMinutes, 165)
+                    XCTAssertEqual(interval.minutes, 165)
+                    XCTAssertEqual(metrics.statusText, "In-window")
+                } else {
+                    let label = precision == "unknown" ? "Time unknown" : "Approximate time"
+                    XCTAssertNil(item.time)
+                    XCTAssertEqual(item.timeText, label)
+                    XCTAssertNil(summary.intervalMinutes)
+                    XCTAssertNil(interval.minutes)
+                    XCTAssertEqual(interval.displayValue, label)
+                    XCTAssertNil(metrics.timing)
+                    XCTAssertEqual(metrics.intervalText, label)
+                    XCTAssertEqual(items.contains { $0.id == "window_open" }, slot == "dose2")
+                    XCTAssertEqual(items.contains { $0.id == "window_close" }, slot == "dose2")
+                }
+            }
+        }
     }
 
     func testUnknownDoseTimesSuppressReviewClassificationIntervalsAndTimelineWindowMarkers() {
