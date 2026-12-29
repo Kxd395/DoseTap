@@ -41,7 +41,8 @@ struct PhysicianReviewView: View {
     @State private var preview: PhysicianReportSnapshot?
     @State private var failure: String?
     @State private var ready = false
-    @FocusState private var textFocused: Bool
+    private enum EntryField: Hashable { case visitNote, activity, comment, questions }
+    @FocusState private var focusedField: EntryField?
     private let choices = ["7 Days", "28 Days", "90 Days", "6 Months", "12 Months", "Since completed visit", "Custom"]
 
     var body: some View {
@@ -78,13 +79,16 @@ struct PhysicianReviewView: View {
                 }
                 DatePicker("Completed at", selection: $visitDate, in: ...Date())
                 TextField("Visit note (optional)", text: $visitNote)
+                    .focused($focusedField, equals: .visitNote)
                 Button(editingVisit == nil ? "Save completed visit" : "Save visit correction", action: saveVisit)
                     .disabled(!ready).accessibilityIdentifier("physician-save-visit")
                 if editingVisit != nil { Button("Cancel correction") { editingVisit = nil; visitNote = "" } }
             }
             Section("Prepare for sleep visit") {
                 Text("Unscored notes about usual activities and uncertainty. These notes do not predict or fill in an ESS or another clinical scale.").font(.caption)
-                TextField("Activity or context", text: $activity).accessibilityIdentifier("physician-note-activity").focused($textFocused)
+                TextField("Activity or context", text: $activity)
+                    .accessibilityIdentifier("physician-note-activity")
+                    .focused($focusedField, equals: .activity)
                 Picker("Opportunity", selection: $opportunity) {
                     Text("Opportunity with observation").tag(VisitPreparationNote.Opportunity.observed)
                     Text("No recent opportunity").tag(VisitPreparationNote.Opportunity.noRecentOpportunity)
@@ -92,7 +96,9 @@ struct PhysicianReviewView: View {
                     Text("Uncertain recollection").tag(VisitPreparationNote.Opportunity.uncertainRecollection)
                     Text("No information collected").tag(VisitPreparationNote.Opportunity.notCollected)
                 }
-                TextField("What happened or remains uncertain", text: $comment, axis: .vertical).accessibilityIdentifier("physician-note-comment").focused($textFocused)
+                TextField("What happened or remains uncertain", text: $comment, axis: .vertical)
+                    .accessibilityIdentifier("physician-note-comment")
+                    .focused($focusedField, equals: .comment)
                 DisclosureGroup("Select recorded examples for this note") {
                     ForEach(sourceObservations.prefix(exampleLimit)) { value in
                         Button {
@@ -119,7 +125,9 @@ struct PhysicianReviewView: View {
                         Button("Remove this note") { draftNotes.removeAll { $0.id == note.id } }
                     }
                 }
-                TextField("Visit questions (one per line)", text: $questions, axis: .vertical).accessibilityIdentifier("physician-questions").focused($textFocused)
+                TextField("Visit questions (one per line)", text: $questions, axis: .vertical)
+                    .accessibilityIdentifier("physician-questions")
+                    .focused($focusedField, equals: .questions)
             }
             Section {
                 Button("Save and preview report", action: makePreview).disabled(!ready || prepared == nil || preparing)
@@ -139,7 +147,13 @@ struct PhysicianReviewView: View {
                 }
             }
         }.navigationTitle("Physician review")
-            .toolbar { ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Done") { textFocused = false }.accessibilityIdentifier("physician-keyboard-done") } }
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { focusedField = nil }
+                        .accessibilityIdentifier("physician-keyboard-done")
+                }
+            }
             .task { reload() }
             .onDisappear { preparation?.cancel() }
             .onChange(of: range) { _ in invalidatePrepared() }
