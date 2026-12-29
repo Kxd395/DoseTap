@@ -2096,13 +2096,17 @@ extension EventStorage {
     }
 
     public func validateActiveDoseStateInvariant() -> [DoseStateInvariantViolation] {
-        let snapshot = loadCurrentSessionState()
+        do { return try checkedMedicationEvidence(for: currentSessionDate()).violations }
+        catch { return [.init(code: "medication_read_unavailable", message: "Medication evidence could not be verified")] }
+    }
+
+    func activeDoseViolations(snapshot: CurrentSessionState, events: [DoseCore.StoredDoseEvent]) -> [DoseStateInvariantViolation] {
         let hasSnapshotDoseState = snapshot.dose1Time != nil
             || snapshot.dose2Time != nil
             || snapshot.dose2Skipped
             || snapshot.snoozeCount > 0
 
-        guard let sessionDate = snapshot.sessionDate else {
+        guard snapshot.sessionDate != nil else {
             return hasSnapshotDoseState
                 ? [DoseStateInvariantViolation(
                     code: "active_session_missing_date",
@@ -2113,7 +2117,6 @@ extension EventStorage {
 
         guard snapshot.sessionEnd == nil else { return [] }
 
-        let events = fetchDoseEvents(sessionId: snapshot.sessionId, sessionDate: sessionDate)
         let dose1Events = events.filter { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 }
         let dose2Events = events.filter { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2 }
         let extraDoseEvents = events.filter { CanonicalDoseEventType(canonicalizing: $0.eventType) == .extraDose }
