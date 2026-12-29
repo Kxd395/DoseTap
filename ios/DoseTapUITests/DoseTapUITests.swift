@@ -330,10 +330,18 @@ final class DoseTapUITests: XCTestCase {
             "-UIPreferredContentSizeCategoryName", largeText ? "UICTContentSizeCategoryAccessibilityXXXL" : "UICTContentSizeCategoryL"]
         launchApp(); app.buttons["Dashboard"].tap()
         XCTAssertTrue(app.staticTexts["Dose timing"].waitForExistence(timeout: 10))
-        app.buttons["dashboard-timing-mode"].tap(); app.buttons["Sleep vs spacing"].tap()
+        let timingMode = app.buttons["dashboard-timing-mode"]
+        // At maximum text XCTest can auto-scroll the picker underneath the tab bar.
+        revealDashboardElement(timingMode, title: "Dose timing mode", scrollAtEdge: true,
+                               fullyVisibleIn: app.scrollViews.firstMatch)
+        timingMode.tap()
+        let spacing = app.buttons["Sleep vs spacing"]
+        XCTAssertTrue(spacing.waitForExistence(timeout: 5))
+        spacing.tap()
         let filter = app.buttons["dashboard-reported-night-filter"]
         func openFilter() {
-            revealDashboardElement(filter, title: "Night types", scrollAtEdge: true)
+            revealDashboardElement(filter, title: "Night types", scrollAtEdge: true,
+                                   fullyVisibleIn: app.scrollViews.firstMatch)
             filter.tap()
             XCTAssertTrue(app.buttons["dashboard-night-types-clear"].waitForExistence(timeout: 5))
         }
