@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the real project graph and the iPhone archive rejection checks."""
 import copy
+from datetime import datetime, timedelta
 import io
 import os
 import plistlib
@@ -13,6 +14,39 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import iphone_release as release
+import verify_iphone_distribution as distribution
+
+
+class DistributionTests(unittest.TestCase):
+    def test_only_matching_active_store_profile_and_signed_entitlements_pass(self):
+        now = datetime(2026, 12, 29)
+        signed = {"com.apple.developer.team-identifier": "TESTTEAM",
+                  "application-identifier": "TESTTEAM.com.dosetap.ios",
+                  "get-task-allow": False, "beta-reports-active": True,
+                  "com.apple.developer.healthkit": True}
+        profile = dict(TeamIdentifier=["TESTTEAM"], CreationDate=now - timedelta(days=1),
+                       ExpirationDate=now + timedelta(days=1), DeveloperCertificates=[b"test-leaf"],
+                       Entitlements={**signed, "keychain-access-groups": ["TESTTEAM.*"]})
+
+        def verify(info=profile, app=signed):
+            distribution.check_profile(info, app, "TESTTEAM", now, b"test-leaf")
+
+        verify()
+        for change in (dict(TeamIdentifier=["OTHERTEAM"]), dict(CreationDate=now + timedelta(days=2)),
+                       dict(ExpirationDate=now), dict(DeveloperCertificates=[b"different-leaf"]),
+                       dict(ProvisionedDevices=["device"]), dict(ProvisionsAllDevices=True)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                verify(info={**profile, **change})
+        for key, value in (("get-task-allow", True), ("beta-reports-active", False),
+                           ("application-identifier", "TESTTEAM.com.dosetap.staging"),
+                           ("com.apple.developer.healthkit", False)):
+            invalid = {**signed, key: value}
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                verify(app=invalid)
+            with self.subTest(profile_key=key), self.assertRaises(ValueError):
+                verify(info={**profile, "Entitlements": invalid})
+        with self.assertRaises(ValueError):
+            verify(app={**signed, "com.apple.developer.icloud-services": ["CloudKit"]})
 
 
 class ProjectTests(unittest.TestCase):
@@ -165,12 +199,14 @@ class PackagingTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     release.verify_local_binary(executable, "")
             read.return_value = ""
-            for framework in ("Network", "CloudKit", "MultipeerConnectivity", "WatchKit"):
+            for framework in ("Network", "CloudKit", "MultipeerConnectivity", "WatchKit",
+                              "AuthenticationServices", "BackgroundTasks"):
                 with self.assertRaises(ValueError):
                     release.verify_local_binary(executable, framework + ".framework")
-            executable.write_bytes(b"api.dosetap.com")
-            with self.assertRaises(ValueError):
-                release.verify_local_binary(executable, "")
+            for marker in (b"api.dosetap.com", b"--release-artifact-smoke", b"release-artifact-first-ui-v1.txt"):
+                executable.write_bytes(marker)
+                with self.assertRaises(ValueError):
+                    release.verify_local_binary(executable, "")
 
     @patch.object(release, "signing_revision", return_value="rev1")
     @patch("sys.stdout", new_callable=io.StringIO)

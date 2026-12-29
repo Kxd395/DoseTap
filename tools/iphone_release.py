@@ -229,10 +229,13 @@ def verify_local_binary(binary, links):
     imports = subprocess.check_output(["nm", "-u", binary], text=True)
     for term in ("WatchConnectivity.framework", "WatchKit.framework", "CloudKit.framework",
                  "MultipeerConnectivity.framework", "Network.framework", "CFNetwork.framework",
+                 "AuthenticationServices.framework", "BackgroundTasks.framework",
                  "NSURLSession", "NSURLConnection", "NWConnection", "_nw_connection_",
                  "_CFHTTP", "_connect", "_socket", "_getaddrinfo", "MCNearbyService", "WKWebView"):
         require(term not in links + imports, f"Unexpected network or companion dependency: {term}")
     image = binary.read_bytes()
+    for marker in (b"--release-artifact-smoke", b"release-artifact-first-ui-v1.txt"):
+        require(marker not in image, "Unexpected simulator smoke marker in device executable")
     for endpoint in (b"api.dosetap.com", b"auth.dosetap.com", b"api.prod.whoop.com", b"_dt-report._tcp"):
         require(endpoint not in image, f"Unexpected executable endpoint: {endpoint.decode()}")
 
@@ -244,7 +247,12 @@ def libraries(binary):
 def verify_archive(archive, settings, signed):
     app = archive / "Products/Applications/DoseTap.app"
     require(list((archive / "Products").rglob("*.app")) == [app]
-            and not (app / "Watch").exists() and not list(archive.glob("WatchKitSupport*"))
+            and not list(archive.glob("WatchKitSupport*")), "Unexpected archive products")
+    return verify_application(app, settings, signed)
+
+
+def verify_application(app, settings, signed):
+    require(not (app / "Watch").exists() and not list(app.rglob("*.app"))
             and not list(app.rglob("*.appex")) and not list(app.rglob("*.framework"))
             and not list(app.rglob("*.dylib")),
             "Unexpected nested app or Watch content")
@@ -266,14 +274,15 @@ def verify_archive(archive, settings, signed):
     require("libsqlite3" in links, "Missing SQLite linkage")
     verify_local_binary(app / "DoseTap", links)
     if signed:
-        subprocess.run(["codesign", "--verify", "--strict", app], check=True)
+        subprocess.run(["codesign", "--verify", "--strict", "--deep", app], check=True)
         entitlements = plistlib.loads(subprocess.check_output(
             ["codesign", "--display", "--entitlements", "-", "--xml", app]))
         local = plistlib.loads((ROOT / "ios" / settings["CODE_SIGN_ENTITLEMENTS"]).read_bytes())
         require(entitlements.get("com.apple.developer.team-identifier") == settings["DEVELOPMENT_TEAM"]
                 and entitlements.get("application-identifier", "").endswith("." + BUNDLE_ID)
                 and all(entitlements.get(k) == v for k, v in local.items())
-                and not any("icloud" in k.lower() for k in entitlements), "Unexpected signed entitlements")
+                and not any("icloud" in k.lower() or "ubiquity" in k.lower() or "application-groups" in k
+                            for k in entitlements), "Unexpected signed entitlements")
     return hashlib.sha256((app / "DoseTap").read_bytes()).hexdigest()
 
 

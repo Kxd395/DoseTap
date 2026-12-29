@@ -47,6 +47,14 @@ The signed command runs the release preflight for the offline source fingerprint
 
 Confirm the team, bundle identifier, version, build, phone-only family, executable and symbol UUIDs, HealthKit entitlement, absence of iCloud and companion content, privacy report and [encryption declaration](IPHONE_STORE_SUBMISSION.md). Use Organizer to validate against the intended App Store Connect record. Preserve build numbers. Check the distribution signature and ensure the final profile does not enable debugging. Xcode supports [cloud-managed signing](https://developer.apple.com/help/account/certificates/cloud-managed-certificates/) for eligible accounts. Do not revoke a working certificate to obtain another.
 
+To verify the actual distribution signer before upload, export an App Store Connect IPA from this archive. Use the same reviewed checkout. Pass the archive and the local Xcode export to the verifier.
+
+```sh
+python3 -B tools/verify_iphone_distribution.py "$archive_root/DoseTap-iPhone.xcarchive" "$archive_root/export/DoseTap.ipa"
+```
+
+Save the JSON receipt with the private release evidence. The check compares the iPhone payload, binary UUID and symbols, signing certificate, entitlements, provisioning profile, privacy manifest and executable restrictions. It extracts a trusted local export in a temporary directory and makes no upload. Apple validation and TestFlight processing have separate receipts.
+
 If validation or the account fails, preserve the error and stop the upload. Resolve expired agreements with the account holder. Do not switch to another team or bundle identifier to get past an error.
 
 ## 4. Upload with Xcode
