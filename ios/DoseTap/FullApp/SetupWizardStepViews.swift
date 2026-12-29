@@ -322,8 +322,8 @@ struct PrivacyStepView: View {
         whoopAvailable: Bool = WHOOPService.isAvailableInBuild
     ) -> String {
         let sourceText = whoopAvailable
-            ? "Apple Health and Debug WHOOP data stay on your device."
-            : "Apple Health data is optional, read-only, and stays on your device."
+            ? "Apple Health and Debug WHOOP connections are optional. Health information can appear in exports you choose to share."
+            : "Apple Health access is optional and read-only. Health information can appear in exports you choose to share."
         if cloudSyncAvailable {
             return sourceText + " This build can sync DoseTap records through your private iCloud account when you use the manual sync controls."
         }
@@ -349,7 +349,7 @@ struct PrivacyStepView: View {
                         .font(.subheadline)
                         .fontWeight(.medium)
 
-                    Text("Your records stay on this device until you delete them in Settings. DoseTap does not delete history automatically.")
+                    Text("DoseTap saves your diary on this device until you delete it. Deleting it does not remove copies you exported or shared.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }

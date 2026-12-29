@@ -310,7 +310,7 @@ struct HealthKitSettingsView: View {
                         Text("• Apple Watch overnight signals: Blood Oxygen (SpO2), Sleeping Wrist Temp, Breathing Disturbances")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text("• Read-only and stays on your device — DoseTap never writes to Apple Health")
+                        Text("• DoseTap never writes to Apple Health. Reports and exports you share may include health information.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

@@ -95,6 +95,8 @@ struct AboutView: View {
 }
 
 enum AppPrivacySummaryCopy {
+    static let publicPolicyURL = URL(string: "https://dosetap.app/privacy/")
+
     struct Section: Equatable {
         let title: String
         let items: [String]
@@ -179,6 +181,11 @@ enum AppPrivacySummaryCopy {
 private struct PrivacyPolicyView: View {
     var body: some View {
         List {
+            if let url = AppPrivacySummaryCopy.publicPolicyURL {
+                Link(destination: url) {
+                    Label("Read the privacy policy online", systemImage: "arrow.up.right.square")
+                }
+            }
             ForEach(AppPrivacySummaryCopy.sections(), id: \.title) { section in
                 Section(section.title) {
                     ForEach(section.items, id: \.self) { item in
@@ -214,7 +221,7 @@ private struct SupportView: View {
 
             Section("Include") {
                 Text("Describe what happened, what you expected, and the steps to reproduce it.")
-                Text("If requested, export a support bundle from Settings to share diagnostic information.")
+                Text("If support asks for logs, choose Export Session Diagnostics in Settings. Review the file before sharing it.")
             }
         }
         .navigationTitle("Support")

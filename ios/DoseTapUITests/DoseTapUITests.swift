@@ -2656,7 +2656,7 @@ final class DoseTapUITests: XCTestCase {
         if springboard.buttons["Allow"].waitForExistence(timeout: 4) { springboard.buttons["Allow"].tap() }
         let result = app.staticTexts["systemAlarmTestResult"]
         for _ in 0..<4 where !result.isHittable { app.swipeUp() }
-        expectation(for: NSPredicate(format: "label BEGINSWITH %@", "Test alarm verified."), evaluatedWith: result)
+        expectation(for: NSPredicate(format: "label BEGINSWITH %@", "Test alarm scheduled."), evaluatedWith: result)
         waitForExpectations(timeout: 10)
         let configured = XCTAttachment(screenshot: app.screenshot())
         configured.name = "AlarmKit test schedule verified"

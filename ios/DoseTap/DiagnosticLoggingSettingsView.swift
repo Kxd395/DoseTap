@@ -45,7 +45,7 @@ struct DiagnosticLoggingSettingsView: View {
                     }
                 }
             } footer: {
-                Text("Creates local JSONL logs for troubleshooting. All logs stay on your device.")
+                Text("Creates local JSONL logs for troubleshooting. Review any logs you export before sharing them.")
             }
             
             if settings.diagnosticLoggingEnabled {
