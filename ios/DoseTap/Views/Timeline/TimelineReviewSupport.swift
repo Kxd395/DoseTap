@@ -41,16 +41,31 @@ struct TimelineReviewMetrics {
     let now: Date
 
     var timing: MedicationTiming? {
-        guard !session.dose2Skipped, let first = session.dose1Time, let second = session.dose2Time else { return nil }
+        guard !session.dose2Skipped,
+              !session.dose1UnknownTime,
+              !session.dose2UnknownTime,
+              let first = session.dose1Time,
+              let second = session.dose2Time else { return nil }
         return MedicationTiming.classify(dose1: first, dose2: second)
     }
 
     var statusText: String {
+        let hasDose1 = session.dose1Time != nil || session.dose1UnknownTime
+        let hasDose2 = session.dose2Time != nil || session.dose2UnknownTime
         if session.dose2Skipped {
-            return session.dose2Time == nil ? "Skipped" : "Conflicting records"
+            return !hasDose2 ? "Skipped" : "Conflicting records"
+        }
+        guard hasDose1 else {
+            return !hasDose2 ? "No doses" : "Dose 1 missing"
+        }
+        if hasDose2 && (session.dose1UnknownTime || session.dose2UnknownTime) {
+            return "Time unknown"
+        }
+        if session.dose1UnknownTime {
+            return "Dose 1 time unknown"
         }
         guard let first = session.dose1Time else {
-            return session.dose2Time == nil ? "No doses" : "Dose 1 missing"
+            return "Dose 1 time unknown"
         }
         if let timing {
             switch timing {

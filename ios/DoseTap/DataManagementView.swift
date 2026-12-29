@@ -425,21 +425,21 @@ struct SessionDeleteRow: View {
                     .font(.subheadline.bold())
                 
                 HStack(spacing: 12) {
-                    if session.dose1Time != nil {
+                    if session.dose1Time != nil || session.dose1UnknownTime {
                         HStack(spacing: 2) {
                             Image(systemName: "1.circle.fill")
                                 .font(.caption2)
-                            Text(session.dose1Time!.formatted(date: .omitted, time: .shortened))
+                            Text(session.dose1UnknownTime ? "Time unknown" : session.dose1Time!.formatted(date: .omitted, time: .shortened))
                                 .font(.caption)
                         }
                         .foregroundColor(.green)
                     }
                     
-                    if session.dose2Time != nil {
+                    if session.dose2Time != nil || session.dose2UnknownTime {
                         HStack(spacing: 2) {
                             Image(systemName: "2.circle.fill")
                                 .font(.caption2)
-                            Text(session.dose2Time!.formatted(date: .omitted, time: .shortened))
+                            Text(session.dose2UnknownTime ? "Time unknown" : session.dose2Time!.formatted(date: .omitted, time: .shortened))
                                 .font(.caption)
                         }
                         .foregroundColor(.green)
