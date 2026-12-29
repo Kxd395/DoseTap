@@ -12,6 +12,11 @@ final class DoseTapUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         app = XCUIApplication()
         app.launchArguments = ["--uitesting"]
+        if name.contains("testMissingDiaryRecovery") {
+            app.launchArguments += ["-missingDiaryAfterDeviceSetup", "YES", "-setup_completed_v2", "YES",
+                                    "-healthkit_enabled", "NO", "-whoop_enabled", "NO"]
+            app.launchEnvironment["DOSETAP_DAYTIME_TEST_ID"] = UUID().uuidString
+        }
         if name.contains("testResetCleanupWarning") {
             app.launchArguments += ["--uitesting-auto-night-reset", "--uitesting-reset-cleanup-warning",
                 "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
@@ -634,6 +639,20 @@ final class DoseTapUITests: XCTestCase {
                 .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)))
         }
         return row.exists && visibleInterior.contains(row.frame) && row.isHittable
+    }
+
+    func testMissingDiaryRecoveryReviewKeepsNoticeWhenClosed() {
+        let review = app.buttons["review-missing-diary"]
+        XCTAssertTrue(review.waitForExistence(timeout: 12))
+        XCTAssertTrue(review.isHittable)
+        review.tap()
+        let history = app.navigationBars["Manage History"]
+        XCTAssertTrue(history.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["keep-new-diary"].isHittable)
+        XCTAssertTrue(app.buttons["Restore From Encrypted Backup…"].isHittable)
+        history.buttons["Close"].tap()
+        XCTAssertTrue(history.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(review.isHittable)
     }
 
     func testDiaryBackupChoicesKeepDeviceSettingsSeparateFromEncryptedCopy() {

@@ -1,7 +1,9 @@
 import Foundation
 import Combine
 import SwiftUI
+#if DEBUG
 import AuthenticationServices
+#endif
 import Security
 import CryptoKit
 import os
@@ -85,7 +87,9 @@ final class WHOOPService: NSObject, ObservableObject {
     
     // MARK: - Web Auth Session
     
+    #if DEBUG
     private var webAuthSession: ASWebAuthenticationSession?
+    #endif
     
     // MARK: - PKCE (P0-6)
     
@@ -641,6 +645,7 @@ final class WHOOPService: NSObject, ObservableObject {
     }
 }
 
+#if DEBUG
 // MARK: - ASWebAuthenticationPresentationContextProviding
 
 extension WHOOPService: ASWebAuthenticationPresentationContextProviding {
@@ -655,3 +660,4 @@ extension WHOOPService: ASWebAuthenticationPresentationContextProviding {
         #endif
     }
 }
+#endif
