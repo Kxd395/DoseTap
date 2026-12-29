@@ -127,13 +127,13 @@ public struct MorningCheckInView: View {
             ScrollView {
                 VStack(spacing: 24) {
                     headerSection
-                    if !viewModel.isHistory && (viewModel.needsMorningDoseAudit || viewModel.doseOrderFeedback != nil) {
+                    if !viewModel.isHistory && viewModel.prioritizesDoseReview {
                         MorningDoseHistoryReviewSection(viewModel: viewModel)
                     }
                     MorningCheckInQuickModeSection(viewModel: viewModel)
                         .id(SectionLink.sleep)
                     MorningSleepingSetupSection(viewModel: viewModel)
-                    if !viewModel.isHistory && !viewModel.needsMorningDoseAudit && viewModel.doseOrderFeedback == nil {
+                    if !viewModel.isHistory && !viewModel.prioritizesDoseReview {
                         MorningDoseHistoryReviewSection(viewModel: viewModel)
                     } else if viewModel.isHistory {
                         Text("Treatment night: \(viewModel.sessionDate). These answers do not add doses or close tonight's session. Use Add / Correct Records for medication changes.").font(.footnote)

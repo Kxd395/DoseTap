@@ -585,6 +585,7 @@ public struct MorningTimingContext: Equatable {
     public let dose2TakenReason: String?
     public let dose2SkippedReason: String?
     public let dose2ReasonNotes: String?
+    public let dose2ReasonOutcome: String?
     public let wakeRequirement: String?
     public let shiftStartAtUTC: Date?
     public let shiftEndAtUTC: Date?
@@ -710,6 +711,7 @@ public extension StoredMorningCheckIn {
             dose2TakenReason: dose2TakenReason?.isEmpty == true ? nil : dose2TakenReason,
             dose2SkippedReason: dose2SkippedReason?.isEmpty == true ? nil : dose2SkippedReason,
             dose2ReasonNotes: dose2ReasonNotes?.isEmpty == true ? nil : dose2ReasonNotes,
+            dose2ReasonOutcome: json["dose2ReasonOutcome"] as? String,
             wakeRequirement: wakeRequirement?.isEmpty == true ? nil : wakeRequirement,
             shiftStartAtUTC: shiftStartAtUTC,
             shiftEndAtUTC: shiftEndAtUTC,

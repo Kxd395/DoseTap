@@ -768,14 +768,20 @@ struct StudioBundleExporter {
         let takenLate = !dose1Unknown && !dose2Unknown && boolValue(from: dose2Metadata["is_late"])
         let liveTakenReason = stringValue(from: dose2Metadata["reason"])
         let liveTakenReasonNotes = stringValue(from: dose2Metadata["reason_notes"])
-        let morningTakenReason = normalizedOptionalString(timingContext?.dose2TakenReason)
-        let morningTakenReasonNotes = normalizedOptionalString(timingContext?.dose2ReasonNotes)
+        // Older Morning forms used a shared note and defaulted an unanswered
+        // skip reason. Never attribute one note to both outcomes.
+        let taken = primaryDose2Event != nil && skipEvent == nil
+        let skipped = skipEvent != nil && primaryDose2Event == nil
+        let notes = normalizedOptionalString(timingContext?.dose2ReasonNotes)
+        let outcome = timingContext?.dose2ReasonOutcome
+        let morningTakenReason = taken ? normalizedOptionalString(timingContext?.dose2TakenReason) : nil
+        let morningTakenReasonNotes = taken && (outcome == nil || outcome == "taken") ? notes : nil
         let takenReason = morningTakenReason ?? liveTakenReason
         let takenReasonNotes = morningTakenReasonNotes ?? liveTakenReasonNotes
         let liveSkipReason = stringValue(from: skipMetadata["reason"])
         let liveSkipReasonNotes = stringValue(from: skipMetadata["reason_notes"])
-        let morningSkipReason = normalizedOptionalString(timingContext?.dose2SkippedReason)
-        let morningSkipReasonNotes = normalizedOptionalString(timingContext?.dose2ReasonNotes)
+        let morningSkipReason = skipped ? normalizedOptionalString(timingContext?.dose2SkippedReason) : nil
+        let morningSkipReasonNotes = skipped && (outcome == nil || outcome == "skipped") ? notes : nil
         let skipReason = morningSkipReason ?? liveSkipReason
         let skipReasonNotes = morningSkipReasonNotes ?? liveSkipReasonNotes
         let skipSource = stringValue(from: skipMetadata["source"])

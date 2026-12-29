@@ -43,6 +43,10 @@ struct MorningDoseHistoryReviewSection: View {
                 MorningCheckInDoseReconciliationSection(viewModel: viewModel)
             }
 
+            if !viewModel.hasCommittedDoseReconciliation {
+                MorningDoseReasonSection(viewModel: viewModel)
+            }
+
             if loaded, !model.doseReviewReadReady {
                 HStack {
                     Text(model.errorMessage ?? "Dashboard dose reports could not be read.")

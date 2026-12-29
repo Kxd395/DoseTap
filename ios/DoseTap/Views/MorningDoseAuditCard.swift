@@ -316,31 +316,6 @@ struct MorningDoseAuditCard: View {
                         )
                     }
                 }
-
-                if viewModel.showsDose2TakenReason {
-                    Divider()
-                    Text("What affected Dose 2 timing? (optional)")
-                        .font(.subheadline.weight(.semibold))
-                    Text("Check that the dose time is when you took it, not when you entered the record. Tap Edit doses above to correct an existing time.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    OptionGrid(options: Dose2TakenReason.allCases, selection: $viewModel.dose2TakenReason)
-                }
-
-                if viewModel.showsDose2SkippedReason {
-                    Divider()
-                    Text("Why was Dose 2 skipped?")
-                        .font(.subheadline.weight(.semibold))
-                    OptionGrid(
-                        options: Dose2SkippedReason.allCases,
-                        selection: morningCheckInOptionalBinding(viewModel, \.dose2SkippedReason)
-                    )
-                }
-
-                if viewModel.showsDose2TakenReason || viewModel.showsDose2SkippedReason {
-                    TextField("Dose 2 reason notes (optional)", text: $viewModel.dose2ReasonNotes, axis: .vertical)
-                        .lineLimit(2...4)
-                        .textFieldStyle(.roundedBorder)
-                }
             }
         }
     }
@@ -456,6 +431,36 @@ struct OptionalDoseAmountEditor: View {
                         .foregroundStyle(.orange)
                 }
             }
+        }
+    }
+}
+
+
+/// The summary may change as dashboard data arrives. Questions remain available
+/// for the same recorded outcome, without adding another medication event.
+struct MorningDoseReasonSection: View {
+    @ObservedObject var viewModel: MorningCheckInViewModel
+
+    var body: some View {
+        if viewModel.showsDose2TakenReason || viewModel.showsDose2SkippedReason {
+            VStack(alignment: .leading, spacing: 10) {
+                if viewModel.showsDose2SkippedReason {
+                    Text("Why was Dose 2 skipped? (optional)")
+                        .font(.subheadline.weight(.semibold))
+                    OptionGrid(options: Dose2SkippedReason.allCases, selection: $viewModel.dose2SkippedReason)
+                } else {
+                    Text("What affected Dose 2 timing? (optional)")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Use the time you actually took Dose 2. You can correct a recorded time in History.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    OptionGrid(options: Dose2TakenReason.allCases, selection: $viewModel.dose2TakenReason)
+                }
+                TextField("Dose 2 reason notes (optional)", text: $viewModel.dose2ReasonNotes, axis: .vertical)
+                    .lineLimit(2...4)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("morning-dose2-reason-notes")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

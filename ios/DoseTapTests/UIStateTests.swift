@@ -1510,3 +1510,93 @@ final class NightDoseEditorPrecisionTests: XCTestCase {
         }
     }
 }
+
+@MainActor
+final class MorningOutcomeReasonTests: XCTestCase {
+    private func timing(_ model: MorningCheckInViewModel) throws -> [String: Any] {
+        let text = try XCTUnwrap(model.toStoredCheckIn().timingContextJson)
+        return try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    }
+
+    func testBedtimeSkipReasonIsOptionalAndNeverAddsMedicationOrASecondKindOfNote() throws {
+        let first = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-10T22:00:00Z"))
+        let now = first.addingTimeInterval(250 * 60)
+        for answer in [Dose2SkippedReason?.none, .unsure, .alarmIssue] {
+            let store = EventStorage.inMemory()
+            let repo = SessionRepository(storage: store, notificationScheduler: FakeNotificationScheduler(),
+                                         clock: { now }, timeZoneProvider: { .gmt })
+            XCTAssertTrue(repo.setDose1Time(first).isCommitted)
+            XCTAssertTrue(repo.skipDose2().isCommitted)
+            let session = try XCTUnwrap(repo.activeSessionId)
+            let date = try XCTUnwrap(repo.activeSessionDate)
+            let before = try repo.historySnapshot(sessionDate: date)
+            let vm = MorningCheckInViewModel(sessionId: session, sessionDate: date, loadRememberedSettings: false)
+            vm.configureDoseReconciliationState(using: repo)
+            XCTAssertTrue(vm.showsDose2SkippedReason)
+            XCTAssertTrue(vm.prioritizesDoseReview)
+            XCTAssertFalse(vm.showsDose2TakenReason)
+            XCTAssertNil(vm.dose2SkippedReason)
+            vm.nightType = .workNight
+            vm.dose2SkippedReason = answer
+            let note = answer == nil ? nil : "This note belongs to the skipped dose"
+            vm.dose2ReasonNotes = note ?? ""
+            XCTAssertNil(vm.applyDoseReconciliation(using: repo))
+            XCTAssertTrue(repo.saveMorningCheckIn(vm.toStoredCheckIn(), sessionDateOverride: date))
+            let record = try XCTUnwrap(repo.fetchMorningCheckIn(for: date))
+            XCTAssertEqual(record.resolvedTimingContext?.dose2SkippedReason, answer?.rawValue)
+            XCTAssertEqual(record.resolvedTimingContext?.dose2ReasonNotes, note)
+            let submission = try XCTUnwrap(store.fetchCheckInSubmissions(checkInType: .morning).first)
+            let responses = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(submission.responsesJson.utf8)) as? [String: Any])
+            XCTAssertEqual(responses["dose2.skip_reason"] as? String, answer?.rawValue)
+            XCTAssertNil(responses["dose2.taken_reason"])
+            XCTAssertEqual(responses["dose2.reason_notes"] as? String, note)
+            let reloaded = MorningCheckInViewModel(sessionId: session, sessionDate: date, existing: record)
+            reloaded.configureDoseReconciliationState(using: repo)
+            XCTAssertEqual(reloaded.dose2SkippedReason, answer)
+            XCTAssertEqual(reloaded.dose2ReasonNotes, note ?? "")
+            reloaded.historyReview = { _ in }
+            XCTAssertEqual(try timing(reloaded)["dose2SkippedReason"] as? String, answer?.rawValue)
+            XCTAssertEqual(try timing(reloaded)["dose2ReasonNotes"] as? String, note)
+            XCTAssertEqual(try repo.historySnapshot(sessionDate: date).events.map(\.id), before.events.map(\.id))
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            try StudioBundleExporter().writeStudioExportBundleForTesting(using: repo, to: dir, sessionDates: [date])
+            let data = try Data(contentsOf: dir.appendingPathComponent("insights_bundle.json"))
+            let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let group = try XCTUnwrap((json["dateGroups"] as? [[String: Any]])?.first)
+            let context = try XCTUnwrap(group["context"] as? [String: Any])
+            let outcome = try XCTUnwrap(context["dose2Outcome"] as? [String: Any])
+            XCTAssertEqual(outcome["morningSkipReason"] as? String, answer?.rawValue)
+            XCTAssertEqual(outcome["skipReasonNotes"] as? String, note)
+            XCTAssertNil(outcome["takenReasonNotes"])
+            XCTAssertNil(outcome["morningTakenReasonNotes"])
+        }
+    }
+
+    func testHiddenAnswersDoNotLeakAcrossChangesOfOutcome() throws {
+        let vm = MorningCheckInViewModel(sessionId: "synthetic", sessionDate: "2026-09-10", loadRememberedSettings: false)
+        let first = Date(timeIntervalSince1970: 1_800_000_000)
+        vm.loggedDose1Time = first
+        vm.nightType = .workNight
+        vm.dose2Reconciliation = .skipped
+        vm.dose2SkippedReason = .alarmIssue
+        vm.dose2ReasonNotes = "Skip only"
+        vm.dose2Reconciliation = .leaveAsIs
+        XCTAssertNil(try timing(vm)["dose2SkippedReason"] as? String)
+        XCTAssertNil(try timing(vm)["dose2ReasonNotes"] as? String)
+        vm.dose2Reconciliation = .taken
+        vm.reconcileDose2Time = first.addingTimeInterval(245 * 60)
+        XCTAssertTrue(vm.dose2ReasonNotes.isEmpty)
+        vm.dose2TakenReason = .unsure
+        vm.dose2ReasonNotes = "Timing only"
+        XCTAssertNil(try timing(vm)["dose2SkippedReason"] as? String)
+        XCTAssertEqual(try timing(vm)["dose2ReasonNotes"] as? String, "Timing only")
+        vm.reconcileDose2Time = first.addingTimeInterval(165 * 60)
+        XCTAssertNil(try timing(vm)["dose2SkippedReason"] as? String)
+        XCTAssertNil(try timing(vm)["dose2TakenReason"] as? String)
+        XCTAssertNil(try timing(vm)["dose2ReasonNotes"] as? String)
+        vm.dose2Reconciliation = .skipped
+        XCTAssertEqual(vm.dose2ReasonNotes, "Skip only")
+    }
+}

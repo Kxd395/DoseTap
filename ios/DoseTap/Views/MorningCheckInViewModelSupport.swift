@@ -261,6 +261,6 @@ extension MorningCheckInViewModel {
     }
 
     var selectedDose2SkippedReasonRawValue: String? {
-        showsDose2SkippedReason && dose2SkippedReason != .unsure ? dose2SkippedReason.rawValue : nil
+        showsDose2SkippedReason ? dose2SkippedReason?.rawValue : nil
     }
 }

@@ -69,8 +69,17 @@ class MorningCheckInViewModel: ObservableObject {
     @Published var backToSleepDuration: BackToSleepDuration = .unsure
     @Published var dose2TakenReason: Dose2TakenReason?
     @Published var reminderCancellationWarning: String?
-    @Published var dose2SkippedReason: Dose2SkippedReason = .unsure
-    @Published var dose2ReasonNotes: String = ""
+    @Published var dose2SkippedReason: Dose2SkippedReason?
+    // A draft for a skip must never become an explanation for a recorded dose.
+    @Published private var skippedDose2Notes = ""
+    @Published private var takenDose2Notes = ""
+    var dose2ReasonNotes: String {
+        get { showsDose2SkippedReason ? skippedDose2Notes : takenDose2Notes }
+        set {
+            if showsDose2SkippedReason { skippedDose2Notes = newValue }
+            else { takenDose2Notes = newValue }
+        }
+    }
     @Published var hasWorkSafetyContext: Bool = false
     @Published var hasClinicalContext: Bool = false
     @Published var wakeRequirement: WakeRequirement = .unsure
@@ -267,6 +276,7 @@ class MorningCheckInViewModel: ObservableObject {
             sleepingContext = context
         } else { sleepingContext.plan = plannedSetup }
         hydrateStressState(from: originalStressContext)
+        configureDoseReconciliationState()
         hydrateTimingContextState(from: originalTimingContext)
         if let savedExplicit = originalTimingContext["explicitlyAnsweredFields"] as? [String] {
             self.explicitlyAnsweredFields = Set(savedExplicit)
@@ -284,7 +294,6 @@ class MorningCheckInViewModel: ObservableObject {
         if existing.hadSleepParalysis || existing.hadHallucinations || existing.hadAutomaticBehavior || existing.fellOutOfBed || existing.hadConfusionOnWaking {
             self.showNarcolepsySection = true
         }
-        configureDoseReconciliationState()
     }
 
     private func loadSavedSettings() {
@@ -356,6 +365,10 @@ class MorningCheckInViewModel: ObservableObject {
         }
         if dose2Reconciliation == .taken && reconcileDose2Time == nil { return nil }
         return dose2Reconciliation == .leaveAsIs ? nil : dose2Reconciliation
+    }
+
+    var prioritizesDoseReview: Bool {
+        needsMorningDoseAudit || showsDose2SkippedReason || doseOrderFeedback != nil
     }
 
     var needsMorningDoseAudit: Bool {
@@ -582,10 +595,18 @@ class MorningCheckInViewModel: ObservableObject {
             }
         }
 
-        let submittedTakenReason = isHistory ? dose2TakenReason?.rawValue : selectedDose2TakenReasonRawValue
-        let submittedReasonNotes = isHistory ? normalizedDose2ReasonNotes : selectedDose2ReasonNotes
         var timingContextJson: String? = nil
         var dict = originalTimingContext
+        // History has no live medication form. Keep original annotations verbatim,
+        // even when an older file contains a selection we do not recognize.
+        if !isHistory {
+            dict["dose2TakenReason"] = selectedDose2TakenReasonRawValue
+            dict["dose2SkippedReason"] = selectedDose2SkippedReasonRawValue
+            dict["dose2ReasonNotes"] = selectedDose2ReasonNotes
+            dict["dose2ReasonOutcome"] = selectedDose2ReasonNotes.map { _ in
+                showsDose2SkippedReason ? "skipped" : "taken"
+            }
+        }
         if tracksExplicitAnswerProvenance {
             dict["explicitlyAnsweredFields"] = Array(explicitlyAnsweredFields).sorted()
         } else {
@@ -597,11 +618,11 @@ class MorningCheckInViewModel: ObservableObject {
             || nextDayDemand != .unsure
             || dose2WakeMethod != .unsure
             || backToSleepDuration != .unsure
-            || submittedTakenReason != nil
-            || dose2SkippedReason != .unsure
+            || dict["dose2TakenReason"] != nil
+            || dict["dose2SkippedReason"] != nil
             || hasWorkSafetyContext
             || hasClinicalContext
-            || submittedReasonNotes != nil
+            || dict["dose2ReasonNotes"] != nil
         if hasExtraTimingContext {
             dict["nightType"] = nightType.rawValue
             dict["firstNightOffAfterWorkBlock"] = firstNightOffAfterWorkBlock
@@ -609,11 +630,8 @@ class MorningCheckInViewModel: ObservableObject {
             dict["nextDayDemand"] = nextDayDemand.rawValue
             dict["dose2WakeMethod"] = dose2WakeMethod.rawValue
             dict["backToSleepDuration"] = backToSleepDuration.rawValue
-            dict["dose2TakenReason"] = submittedTakenReason
-            dict["dose2SkippedReason"] = dose2SkippedReason.rawValue
             dict["hasWorkSafetyContext"] = hasWorkSafetyContext
             dict["hasClinicalContext"] = hasClinicalContext
-            dict["dose2ReasonNotes"] = submittedReasonNotes
             if hasWorkSafetyContext {
                 dict["wakeRequirement"] = wakeRequirement.rawValue
                 dict["commuteMinutes"] = commuteMinutes
@@ -886,13 +904,16 @@ class MorningCheckInViewModel: ObservableObject {
             backToSleepDuration = BackToSleepDuration(rawValue: value) ?? .unsure
         }
         if let value = timing["dose2TakenReason"] as? String {
-            dose2TakenReason = Dose2TakenReason(rawValue: value) ?? .unsure
+            dose2TakenReason = Dose2TakenReason(rawValue: value)
         }
         if let value = timing["dose2SkippedReason"] as? String {
-            dose2SkippedReason = Dose2SkippedReason(rawValue: value) ?? .unsure
+            dose2SkippedReason = Dose2SkippedReason(rawValue: value)
         }
         if let value = timing["dose2ReasonNotes"] as? String {
-            dose2ReasonNotes = value
+            let outcome = timing["dose2ReasonOutcome"] as? String
+            let legacySkip = dose2TakenReason == nil && (loggedDose2Skipped || dose2SkippedReason != nil)
+            if outcome == "skipped" || (outcome == nil && legacySkip) { skippedDose2Notes = value }
+            else { takenDose2Notes = value }
         }
         if let value = timing["hasWorkSafetyContext"] as? Bool {
             hasWorkSafetyContext = value
