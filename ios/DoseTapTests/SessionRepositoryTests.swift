@@ -1361,6 +1361,35 @@ final class SessionRepositoryTests: XCTestCase {
         XCTAssertNil(repo.dose1Time)
     }
 
+    func testPriorNightOnColdLaunchOffersUnfinishedMorningReview() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let now = makeDate(2026, 12, 28, 23, 15, tz: zone)
+        for secondDoseRecorded in [false, true] {
+            let store = EventStorage.inMemory()
+            let start = makeDate(2026, 12, 26, 23, 15, tz: zone)
+            let id = UUID().uuidString
+            let night = "2026-12-26"
+            let first = store.saveDose1(timestamp: start, sessionId: id,
+                sessionDateOverride: night, sessionStart: start)
+            XCTAssertTrue(first.isCommitted, "\(first)")
+            if secondDoseRecorded {
+                let second = store.saveDose2(timestamp: start.addingTimeInterval(170 * 60),
+                    sessionId: id, sessionDateOverride: night)
+                XCTAssertTrue(second.isCommitted, "\(second)")
+            }
+            let launched = SessionRepository(storage: store,
+                notificationScheduler: FakeNotificationScheduler(), clock: { now },
+                timeZoneProvider: { zone }, rolloverHour: 18)
+            XCTAssertFalse(launched.lastStorageReadFailed)
+            XCTAssertNil(launched.activeSessionDate)
+            XCTAssertEqual(launched.currentSessionKey, "2026-12-28")
+            XCTAssertEqual(launched.mostRecentIncompleteSession(), night)
+            XCTAssertEqual(launched.fetchDoseEvents(forSessionDate: night).count, secondDoseRecorded ? 2 : 1)
+            XCTAssertNil(launched.dose1Time)
+            XCTAssertNil(launched.dose2Time)
+        }
+    }
+
     func test_tonight_empty_after_rollover() async throws {
         storage.clearAllData()
         cancellables.removeAll()

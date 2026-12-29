@@ -125,6 +125,42 @@ extension PhysicianReportAdapterTests {
             appVersion: "test", generatedAt: now, contexts: prepared.contexts, includePartialMetrics: prepared.includePartialMetrics)
         XCTAssertEqual(report.includePartialMetrics, true)
     }
+    func testFourWeekPreparationRetainsPeriodWhenClockAdvancesBeforeRefresh() async throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let anchor = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-29T04:15:00Z"))
+            .addingTimeInterval(0.345678)
+        var instant = anchor
+        let repo = SessionRepository(storage: .inMemory(), clock: { instant }, timeZoneProvider: { zone })
+        try repo.saveDaytimeCheckIn(.init(assessedAt: anchor.addingTimeInterval(-3600),
+            recordedAt: anchor, timeZoneIdentifier: zone.identifier, response: 0))
+        try repo.saveDaytimeEvent(.init(kind: .unplannedSleep, occurredAt: anchor.addingTimeInterval(-7200),
+            recordedAt: anchor, timeZoneIdentifier: zone.identifier, note: "Synthetic UI example"))
+        let queries = DashboardProviderQueries(healthEnabled: { false }, whoopEnabled: { false },
+            whoopConnected: { false }, prepareHealth: { .unavailable }, healthHistory: { _ in [] },
+            whoopHistory: { _, _ in .init(summaries: [], sleepRecordCount: 0, recoveryRecordCount: 0, recoveryStatus: .completed) })
+        let model = DashboardAnalyticsModel(now: { instant }, sessionRepo: repo, timeZone: { zone },
+            providerAccess: DashboardProviderAccess(), providerQueries: queries)
+        let source = PhysicianSourcePreparation(model: model)
+        let period = try PhysicianReportPeriod.resolve(.days28, ledger: repo.physicianVisits(), asOf: anchor, timeZone: zone)
+        instant = anchor.addingTimeInterval(0.2)
+        let prepared = try await source.prepare(period: period, inspection: .init(), sleepSource: .appleHealth)
+        XCTAssertEqual(prepared.period, period)
+        XCTAssertEqual(prepared.observations.count, 2)
+        XCTAssertTrue(prepared.contexts.contains { $0.id == "nap-assessment-coverage" })
+        XCTAssertEqual(prepared.capturedAt, instant)
+    }
+
+    func testRejectsFutureSourceCaptureEvenWhenCustomBoundsArePast() async throws {
+        let source = PhysicianSourcePreparation(model: await model())
+        let period = try PhysicianReportPeriod.resolve(
+            .custom(start: now.addingTimeInterval(-7200), endExclusive: now.addingTimeInterval(-60)),
+            ledger: .init(), asOf: now.addingTimeInterval(1), timeZone: .gmt)
+        do {
+            _ = try await source.prepare(period: period, inspection: .init(), sleepSource: .appleHealth)
+            XCTFail("A future report capture must be rejected")
+        } catch PhysicianReviewError.invalidPeriod { }
+    }
+
     func testCancelledPreparationCannotPublishPreviewSources() async throws {
         let model = await model(), period = try period(), source = PhysicianSourcePreparation(model: model)
         let task = Task { try await source.prepare(period: period, inspection: .init(), sleepSource: .appleHealth) }

@@ -20,6 +20,8 @@ Human-readable comparison labels accompany exact source/version compatibility ke
 
 ## Explicit report source preparation
 
+Freeze the reporting clock at the selected period's capture instant during source preparation (DOSETAP-133). The independent dashboard query and its nap, work and daytime selections must agree on that instant even when a refresh takes time. Reject a future capture or unavailable source. Keep the later completion timestamp separately and preserve the original exact period bounds.
+
 The report adapter consumes `visibleInspectionNights`, preserving the selected sleep source, dose-pattern/work/context filters and exact stable identities. Missing filter evaluation or incomplete local dose/context/work reads fail preparation; a valid retained filter with no matching nights is an ordinary empty night selection. Independent daytime assessments and events retain their own actual occurrence-time membership and are not removed by night filters.
 
 Report membership is the original inclusive-start/exclusive-end interval, independent of the dashboard's broader provider retrieval window and 18:00 treatment-date grouping. An interval's source start and required ending occurrence must be inside that interval before a numeric report contribution is accepted. Missing original provider boundaries or endpoints at/after the exclusive end withhold the numeric contribution with a partial-window explanation; raw values/source IDs remain visible. Recorded amounts are preserved as source evidence and never inferred from medication plans.
