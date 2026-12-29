@@ -1,16 +1,16 @@
 # TestFlight distribution guide
 
 Status: Current external-service runbook
-Last verified against Apple documentation: 2026-09-02
+Last verified against Apple documentation: 2026-12-29
 
-This procedure uploads the shipping `DoseTap` iPhone target. It does not enable the staging CloudKit path and does not grant production readiness.
+Use the offline iPhone edition for TestFlight. The ordinary Xcode project includes other development targets. Selecting Archive there can produce a different product.
 
 ## Prerequisites
 
 - An App Store Connect app record for bundle ID `com.dosetap.ios` must exist before upload.
 - The person uploading needs an App Store Connect role that Apple permits to upload builds.
 - Current agreements, signing certificates, provisioning profiles, privacy disclosures, export-compliance answers, and required metadata must be ready.
-- The release commit must pass `docs/PRODUCTION_READINESS_CHECKLIST.md` and `docs/RELEASE_CHECKLIST.md`.
+- Review [production gates](PRODUCTION_READINESS_CHECKLIST.md) and the [release checklist](RELEASE_CHECKLIST.md). Record outstanding beta tests separately from blockers to distribution or public release.
 - `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` must identify a new upload as required by App Store Connect.
 
 Apple's current references:
@@ -19,42 +19,35 @@ Apple's current references:
 - [Upload builds](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/)
 - [TestFlight overview](https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview)
 
-## 1. Validate the release candidate
+## 1. Verify the candidate
 
-From the repository root:
+Use a clean checkout with a reviewed commit and the correct signing team. Follow the [offline packaging instructions](../tools/iphone_release.md). Run the version check, packaging tests and unsigned archive check.
 
-```bash
+```sh
 bash tools/check_app_version.sh
-bash tools/release_preflight.sh vX.Y.Z
+python3 -B tools/tests/iphone_release_test.py
+python3 -B tools/iphone_release.py settings
+python3 -B tools/iphone_release.py fixture
 ```
 
-Use the real approved release environment. Do not put credentials or certificate pins into this document.
+The generated project has no API client, server pins, Watch target or Nearby reporting. The generic network-enabled release and its tag workflow still require approved server pins. Never supply fabricated pins.
 
-## 2. Open the correct Xcode project
+## 2. Create the local archive
 
-```bash
-open ios/DoseTap.xcodeproj
+```sh
+umask 077
+archive_root="$(mktemp -d "$HOME/DoseTap-release.XXXXXXXX")"
+python3 -B tools/iphone_release.py archive "$archive_root/DoseTap-iPhone.xcarchive"
+open "$archive_root/DoseTap-iPhone.xcarchive"
 ```
 
-Select the `DoseTap` scheme and a generic or connected iOS device. A simulator destination cannot produce an archive for upload.
+The signed command runs the release preflight for the offline source fingerprint, checks the product and preserves the version. A development-signed archive is an intermediate artifact.
 
-## 3. Archive
+## 3. Verify distribution eligibility
 
-In Xcode, choose Product > Archive. When the build succeeds, Xcode opens the archive in Window > Organizer > Archives.
+Confirm the team, bundle identifier, version, build, phone-only family, executable and symbol UUIDs, HealthKit entitlement, absence of iCloud and companion content, privacy report and [encryption declaration](IPHONE_STORE_SUBMISSION.md). Use Organizer to validate against the intended App Store Connect record. Preserve build numbers. Check the distribution signature and ensure the final profile does not enable debugging. Xcode supports [cloud-managed signing](https://developer.apple.com/help/account/certificates/cloud-managed-certificates/) for eligible accounts. Do not revoke a working certificate to obtain another.
 
-Command-line archive creation is available when signing is already configured:
-
-```bash
-xcodebuild clean archive \
-  -project ios/DoseTap.xcodeproj \
-  -scheme DoseTap \
-  -configuration Release \
-  -destination 'generic/platform=iOS' \
-  -archivePath /tmp/DoseTap.xcarchive \
-  -allowProvisioningUpdates
-```
-
-Inspect the archive's bundle ID, version, build number, entitlements, privacy manifest, symbols, and signing identity before upload.
+If validation or the account fails, preserve the error and stop the upload. Resolve expired agreements with the account holder. Do not switch to another team or bundle identifier to get past an error.
 
 ## 4. Upload with Xcode
 
@@ -79,7 +72,7 @@ The upload must finish processing before it can be assigned to testers. In App S
 ## 6. Configure testing
 
 - Provide beta description, feedback contact, and what-to-test notes.
-- Assign the processed build to the intended internal or external group.
+- Use the approved internal testing scope. Obtain separate approval before adding testers, inviting an external group or requesting public review.
 - External testing may require Beta App Review.
 - Confirm supported device and OS coverage from the build metadata.
 - Record which build, group, and acceptance script each tester used.

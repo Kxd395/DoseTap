@@ -1,7 +1,7 @@
 # DoseTap production readiness checklist
 
 Status: Current release gate; release approval not granted
-Last verified: 2026-09-07
+Last revised: 2026-12-29
 Latest audited recommendation: HOLD
 
 This checklist separates local automation from simulator, signed-device, external-service, privacy, and owner-observed acceptance. A green build does not close the stronger gates.
@@ -67,8 +67,10 @@ Also run the iOS and Studio suites described in `docs/TESTING_GUIDE.md`. Do not 
 - [ ] WHOOP live OAuth and data behavior are validated if WHOOP is enabled in the release.
 - [ ] CloudKit two-device convergence is validated only for a build that enables the staging sync path.
 - [ ] Privacy policy, support page, App Store privacy answers, entitlements, and actual data flows agree for the exact build.
-- [ ] Certificate pins are validated from approved release configuration without copying credentials into documentation.
+- [ ] For a network build, validate approved certificate pins without copying credentials into documentation. For the [offline iPhone build](../tools/iphone_release.md), verify the reduced dependencies, missing endpoint configuration and signed executable instead.
+- [ ] Confirm App Store distribution signing, symbol coverage, export compliance, privacy answers, beta processing and the exact [iPhone review scope](IPHONE_STORE_SUBMISSION.md).
+- [ ] Verify replacement-phone recovery using a separately saved encrypted file and confirm backup exclusions on a signed device. Keep real records out of Store screenshots.
 
 ## Current no-go conditions
 
-The latest audit leaves the unexpected Dose 2 incident and signed-device confirmation safeguard, the failing supply UI journey, the final security review, credential revocation/history treatment, recovery, signed-device dose and AlarmKit evidence, supply Files-provider behavior, owner dashboard/provider parity, Apple Health parity, historical timezone provenance, whole-project clear-all, and lossless restore gates open. The release remains on hold until Plane records evidence for the applicable gates and an owner makes the release decision. A protected-branch merge is engineering integration only and does not satisfy this checklist.
+The earlier audit identified the unexpected Dose 2 incident and signed-device confirmation safeguard, the failing supply UI journey, the final security review, credential revocation/history treatment, recovery, signed-device dose and AlarmKit evidence, supply Files-provider behavior, owner dashboard/provider parity, Apple Health parity, historical timezone provenance, whole-project clear-all, and lossless restore as gates requiring follow-up. Use current Plane evidence for each decision. The release remains on hold until Plane records evidence for the applicable gates and an owner makes the release decision. A protected-branch merge is engineering integration only and does not satisfy this checklist.
