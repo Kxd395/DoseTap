@@ -115,7 +115,12 @@ public enum SupplyEstimateEngine {
 
         let anchor: Anchor? = {
             if let check = latestCheck, let opening = activeOpening, let openingMg = activeOpeningBalance {
-                if opening.recordedAt > check.recordedAt {
+                // Quantity entries are recorded in order. Only an explicit balance
+                // for this bottle can supersede the shelf check after opening.
+                let baseline = supply.quantityEntries?.last {
+                    $0.bottleID == opening.id && $0.kind == .baseline && $0.voidedAt == nil
+                }
+                if max(opening.recordedAt, baseline?.recordedAt ?? opening.recordedAt) > check.recordedAt {
                     return .opening(opening, openingMg)
                 }
                 return .shelfCheck(check)
@@ -195,7 +200,8 @@ public enum SupplyEstimateEngine {
             hasOpenBottle = true
             openMg = startingMg
             balanceBottleID = opening.id
-            openIsNotSure = (opening.startingLevel == .notSure)
+            // This anchor requires a confirmed balance even if the opening level was unknown.
+            openIsNotSure = false
         case .sealedOnly(let count, let recDate, let day):
             anchorDay = day
             anchorDate = recDate
@@ -280,7 +286,7 @@ public enum SupplyEstimateEngine {
             let entries = (supply.quantityEntries ?? []).filter { $0.bottleID == balanceBottleID && $0.voidedAt == nil }
             if let index = entries.lastIndex(where: { $0.kind == .baseline }) {
                 let baseline = entries[index]
-                if baseline.occurredAt > anchorDate {
+                if baseline.occurredAt > anchorDate || baseline.recordedAt > anchorRecordedAt {
                     anchorDate = baseline.occurredAt
                     anchorRecordedAt = baseline.recordedAt
                     anchorDay = SupplyCivilDay.dosingNightDay(for: anchorDate, in: timeZone)

@@ -12,6 +12,7 @@ final class SupplyReminderServiceTests: XCTestCase {
         var removed: [String] = []
         var dropsAdds = false
         var failsAdds = false
+        var failsAuthorization = false
         var mismatchesTrigger = false
         var onAdd: (() -> Void)?
         var onAddAsync: (() async -> Void)?
@@ -22,7 +23,10 @@ final class SupplyReminderServiceTests: XCTestCase {
         var ignoresRemovals = false
         func setDelegate(_ delegate: (any UNUserNotificationCenterDelegate)?) {}
         func setNotificationCategories(_ categories: Set<UNNotificationCategory>) {}
-        func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool { authorization == .authorized }
+        func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool {
+            if failsAuthorization { throw SupplyStorageError.unavailable }
+            return authorization == .authorized
+        }
         func authorizationStatus() async -> UNAuthorizationStatus { authorization }
         func add(_ request: UNNotificationRequest) async throws {
             if failsAdds { throw SupplyStorageError.unavailable }
@@ -64,6 +68,20 @@ final class SupplyReminderServiceTests: XCTestCase {
         XCTAssertNil(service.scheduledFireDate)
         XCTAssertTrue(client.requests.isEmpty)
         XCTAssertFalse(service.isReminderDue)
+    }
+
+    func testDeferredPlanCanStillRecordStockWhenDoseHistoryIsUnavailable() async throws {
+        let storage = EventStorage.inMemory(), client = Client()
+        let repo = SessionRepository(storage: storage)
+        let service = SupplyReminderService(repository: repo, client: client)
+        XCTAssertEqual(sqlite3_exec(storage.db, "ALTER TABLE dose_events RENAME TO unavailable_doses", nil, nil, nil), SQLITE_OK)
+        let saved = await service.recordDeliveryArrived(count: 2, receivedAt: Date(), updateReminderToSuggested: true)
+        XCTAssertTrue(saved)
+        let value = try repo.loadSupply()
+        XCTAssertEqual(value.effectiveSealedBottleCount, 2)
+        XCTAssertNil(value.currentDosePlan)
+        XCTAssertNil(value.reminder)
+        XCTAssertTrue(client.requests.isEmpty)
     }
 
     func testSupplyPlanRequiresBothAmountsOrExplicitSingleDose() {
@@ -124,6 +142,104 @@ final class SupplyReminderServiceTests: XCTestCase {
         client.mismatchesTrigger = false
         await service.reconcile()
         XCTAssertTrue(service.status.hasPrefix("Scheduled:"))
+    }
+
+    func testDeliveryFollowUpReportsPermissionAndSchedulingFailuresThenVerifiesRetry() async throws {
+        let client = Client(), repo = SessionRepository(storage: EventStorage.inMemory())
+        let service = SupplyReminderService(repository: repo, client: client)
+        let followUp = SupplyReminderService.followUpRequestID
+        client.authorization = .denied
+        let saved = await service.setExpectedDelivery(day: "2035-10-04")
+        XCTAssertTrue(saved)
+        XCTAssertTrue(service.needsSettings)
+        XCTAssertTrue(service.followUpStatus?.hasPrefix("Needs attention") == true)
+        let original = try repo.loadSupply()
+        XCTAssertEqual(original.refillWorkflow?.phase, .deliveryExpected)
+
+        client.authorization = .notDetermined
+        client.failsAuthorization = true
+        await service.reconcile(requestPermission: true)
+        XCTAssertTrue(service.followUpStatus?.hasPrefix("Needs attention") == true)
+        XCTAssertFalse(service.needsSettings)
+        client.authorization = .authorized
+        client.failsAdds = true
+        await service.reconcile()
+        XCTAssertTrue(service.followUpStatus?.hasPrefix("Needs attention") == true)
+        client.failsAdds = false
+        client.dropsAdds = true
+        await service.reconcile()
+        XCTAssertTrue(service.followUpStatus?.hasPrefix("Needs attention") == true)
+        client.dropsAdds = false
+        client.mismatchesTrigger = true
+        await service.reconcile()
+        XCTAssertTrue(service.followUpStatus?.hasPrefix("Needs attention") == true)
+        XCTAssertNil(client.requests[followUp])
+        client.mismatchesTrigger = false
+        client.onPending = { [weak client] in
+            guard let request = client?.requests[followUp] else { return }
+            let content = UNMutableNotificationContent()
+            content.body = request.content.body
+            content.userInfo = ["supplyFollowUpKind": "call_followup"]
+            client?.requests[followUp] = UNNotificationRequest(identifier: followUp, content: content, trigger: request.trigger)
+        }
+        await service.reconcile()
+        XCTAssertTrue(service.followUpStatus?.hasPrefix("Needs attention") == true)
+        XCTAssertNil(client.requests[followUp])
+        client.onPending = nil
+        await service.reconcile()
+        XCTAssertTrue(service.followUpStatus?.hasPrefix("Late-delivery follow-up:") == true)
+        XCTAssertEqual(client.requests[followUp]?.content.userInfo["supplyFollowUpKind"] as? String, "late_delivery")
+        XCTAssertEqual(try repo.loadSupply(), original)
+    }
+
+    func testFailedCallFollowUpPreservesVerifiedPrimaryAndDeliveredDueAlert() async throws {
+        let client = Client(), repo = SessionRepository(storage: EventStorage.inMemory())
+        var clock = try XCTUnwrap(ISO8601DateFormatter().date(from: "2035-10-03T14:00:00Z"))
+        let service = SupplyReminderService(repository: repo, client: client, now: { clock },
+                                            timeZone: { TimeZone(secondsFromGMT: 0)! })
+        _ = await service.save(entry())
+        let primary = SupplyReminderService.requestID
+        let followUp = SupplyReminderService.followUpRequestID
+        XCTAssertTrue(service.followUpStatus?.hasPrefix("Follow-up if uncalled:") == true)
+        client.requests[followUp] = nil
+        client.dropsAdds = true
+        await service.reconcile()
+        XCTAssertTrue(service.followUpStatus?.hasPrefix("Needs attention") == true)
+        XCTAssertTrue(service.status.hasPrefix("Scheduled:"))
+        XCTAssertNotNil(client.requests[primary])
+
+        clock = clock.addingTimeInterval(86_400)
+        client.delivered = [primary]
+        client.authorization = .denied
+        await service.reconcile()
+        XCTAssertTrue(service.isReminderDue)
+        XCTAssertTrue(service.needsSettings)
+        XCTAssertTrue(service.followUpStatus?.hasPrefix("Needs attention") == true)
+        XCTAssertEqual(client.delivered, [primary])
+    }
+
+    func testRequestedReminderUpdateReadFailureDoesNotPartiallySaveDeliveryOrBlockStockOnly() async throws {
+        let storage = EventStorage.inMemory(), client = Client()
+        let repo = SessionRepository(storage: storage)
+        let clock = try XCTUnwrap(ISO8601DateFormatter().date(from: "2035-07-01T14:00:00Z"))
+        let service = SupplyReminderService(repository: repo, client: client, now: { clock },
+                                            timeZone: { TimeZone(secondsFromGMT: 0)! })
+        _ = await service.save(entry())
+        _ = await service.change {
+            try $0.recordDosePlan(.init(dose1Mg: 4_500, dose2Mg: 0, effectiveDay: "2035-07-01", recordedAt: clock), now: clock)
+        }
+        let original = try repo.loadSupply()
+        XCTAssertEqual(sqlite3_exec(storage.db, "ALTER TABLE dose_events RENAME TO unavailable_doses", nil, nil, nil), SQLITE_OK)
+        let combined = await service.recordDeliveryArrived(count: 2, receivedAt: clock, updateReminderToSuggested: true)
+        XCTAssertFalse(combined)
+        XCTAssertTrue(service.status.hasPrefix("Failed:"))
+        XCTAssertEqual(try repo.loadSupply(), original)
+        XCTAssertNotNil(client.requests[SupplyReminderService.requestID])
+
+        let stockOnly = await service.recordDeliveryArrived(count: 2, receivedAt: clock, updateReminderToSuggested: false)
+        XCTAssertTrue(stockOnly)
+        XCTAssertEqual(try repo.loadSupply().effectiveSealedBottleCount, 2)
+        XCTAssertEqual(try repo.loadSupply().reminder, original.reminder)
     }
 
     func testResetDuringAddCannotResurrectRequestAndBottleStartDoesNotMoveDate() async throws {

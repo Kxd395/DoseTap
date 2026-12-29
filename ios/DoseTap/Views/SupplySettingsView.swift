@@ -128,13 +128,15 @@ struct SupplySettingsView: View {
                         .accessibilityIdentifier("supplyFollowUpStatus")
                 }
                 if service.isBusy { ProgressView("Checking…") }
-                if service.backup?.reminder != nil {
+                if service.backup?.reminder != nil || service.followUpStatus != nil {
                     Button("Retry scheduling") { Task { await service.reconcile(requestPermission: true) } }
                     if service.needsSettings {
                         Button("Open notification settings") {
                             if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
                         }
                     }
+                }
+                if service.backup?.reminder != nil {
                     Button("Mark handled") { Task { await service.setHandledOrDisabled(handled: true) } }
                     Button("Disable reminder") { Task { await service.setHandledOrDisabled(handled: false) } }
                     Button("Delete reminder and its history", role: .destructive) {

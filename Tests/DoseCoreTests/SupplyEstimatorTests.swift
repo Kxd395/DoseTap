@@ -104,6 +104,40 @@ final class SupplyEstimatorTests: XCTestCase {
         XCTAssertEqual(remaining(), 70_000)
     }
 
+    func testLaterActiveBalanceSupersedesShelfAmountButKeepsSealedCountUntilVoided() throws {
+        let opened = try XCTUnwrap(iso.date(from: "2026-07-01T14:00:00Z"))
+        let checked = try XCTUnwrap(iso.date(from: "2026-07-03T14:00:00Z"))
+        let confirmed = try XCTUnwrap(iso.date(from: "2026-07-05T14:00:00Z"))
+        let bottle = UUID()
+        var supply = SupplyBackup()
+        try supply.startFullXYWAVBottle(id: bottle, receiptID: nil, openedAt: opened, recordedAt: opened, now: opened)
+        try supply.recordShelfCheck(.init(checkedAt: checked, checkedDay: "2026-07-03", recordedAt: checked,
+            sealedBottleCount: 1, openBottle: .half),
+            plan: .init(dose1Mg: 4_500, dose2Mg: 4_500, effectiveDay: "2026-07-03", recordedAt: checked), now: checked)
+        let correction = SupplyQuantityEntry(id: UUID(), bottleID: bottle, kind: .baseline, amountMg: 20_000,
+            occurredAt: confirmed, recordedAt: confirmed, reason: "Reconciled balance")
+        try supply.recordQuantity(correction, now: confirmed)
+        func estimate() -> SupplyEstimate {
+            SupplyEstimateEngine.estimate(supply: supply, nightRecords: [], todayDay: "2026-07-05",
+                now: confirmed, timeZone: utc)
+        }
+        let result = estimate()
+        XCTAssertEqual(result.anchorDate, confirmed)
+        XCTAssertEqual(result.estimatedOpenBottleMg, 20_000)
+        XCTAssertEqual(result.estimatedSealedBottles, 1)
+        XCTAssertEqual(result.estimatedTotalMg, 110_000)
+        XCTAssertEqual(result.unloggedNightsAssumedUsed, 0)
+        XCTAssertEqual(result.nightsLeft, 12)
+        XCTAssertEqual(result.callByDay, "2026-07-10")
+
+        try supply.voidQuantity(id: correction.id, at: confirmed, now: confirmed)
+        XCTAssertEqual(estimate().anchorDate, checked)
+        XCTAssertEqual(estimate().estimatedOpenBottleMg, 27_000)
+        try supply.recordQuantity(.init(id: UUID(), bottleID: bottle, kind: .preparation, amountMg: 4_500,
+            occurredAt: confirmed, recordedAt: confirmed, reason: "Prepared"), now: confirmed)
+        XCTAssertEqual(estimate().anchorDate, checked, "A preparation is not a balance confirmation")
+    }
+
     func testHeroExampleOneBottleZeroSealedAt9gNight() throws {
         let jul1 = iso.date(from: "2026-07-01T14:00:00Z")!
         var supply = SupplyBackup()
