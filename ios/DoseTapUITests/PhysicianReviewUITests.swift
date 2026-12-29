@@ -41,8 +41,18 @@ final class PhysicianReviewUITests: XCTestCase {
         let period = app.buttons["physician-report-period"]; reveal(period); period.tap()
         app.buttons["28 Days"].firstMatch.tap()
         let prepare = app.buttons["physician-prepare-period"]; reveal(prepare); XCTAssertTrue(prepare.isEnabled); prepare.tap()
-        let captureLabel = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Sources captured")).firstMatch
-        XCTAssertTrue(captureLabel.waitForExistence(timeout: 15)); capture("Explicit 28-day source preparation")
+        let captureLabel = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Sources captured")).firstMatch
+        // Form creates the receipt below the button lazily at larger text sizes.
+        // Surface a real preparation failure instead of scrolling behind its alert.
+        for _ in 0..<6 where !captureLabel.isHittable {
+            if app.alerts.firstMatch.exists { break }
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72)).press(forDuration: 0.1,
+                thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)))
+        }
+        XCTAssertFalse(app.alerts.firstMatch.exists, "Preparing a report must not show a source error")
+        XCTAssertTrue(captureLabel.waitForExistence(timeout: 15))
+        XCTAssertTrue(captureLabel.isHittable)
+        capture("Explicit 28-day source preparation")
         let visit = app.buttons["physician-save-visit"]; reveal(visit); visit.tap()
         enter("physician-note-activity", "Reading at home")
         enter("physician-note-comment", "Synthetic observation; uncertain duration")

@@ -20,7 +20,7 @@ Human-readable comparison labels accompany exact source/version compatibility ke
 
 ## Explicit report source preparation
 
-Freeze the reporting clock at the selected period's capture instant during source preparation (DOSETAP-133). The independent dashboard query and its nap, work and daytime selections must agree on that instant even when a refresh takes time. Reject a future capture or unavailable source. Keep the later completion timestamp separately and preserve the original exact period bounds.
+Freeze the reporting clock at the selected period's capture instant during source preparation (DOSETAP-133). The independent dashboard query and its nap, work and daytime selections must agree on that instant even when a refresh takes time. Reject a future capture or unavailable source. Keep the later completion timestamp separately and preserve the original exact period bounds. In the phone preview, place reviewed visit questions and notes near the top, ahead of detailed source and monthly sections. Reopening a preview uses the same immutable saved content.
 
 The report adapter consumes `visibleInspectionNights`, preserving the selected sleep source, dose-pattern/work/context filters and exact stable identities. Missing filter evaluation or incomplete local dose/context/work reads fail preparation; a valid retained filter with no matching nights is an ordinary empty night selection. Independent daytime assessments and events retain their own actual occurrence-time membership and are not removed by night filters.
 
