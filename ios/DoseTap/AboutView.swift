@@ -37,7 +37,7 @@ struct AboutView: View {
                     Text("DoseTap")
                         .font(.title.bold())
 
-                    Text("XYWAV Dose Timer")
+                    Text("Nighttime dose and sleep diary")
                         .font(.subheadline)
                         .foregroundColor(.secondary)
 
@@ -63,10 +63,11 @@ struct AboutView: View {
             }
 
             Section("Privacy") {
-                Label("All data stored locally by default", systemImage: "lock.shield.fill")
-                Label("No account required", systemImage: "person.badge.minus")
-                Label("DoseTap does not send health data to its own servers", systemImage: "hand.raised.fill")
-                Label("HealthKit access is read-only", systemImage: "heart.slash")
+                Label(AppPrivacySummaryCopy.privacyHighlights[0], systemImage: "lock.shield.fill")
+                Label(AppPrivacySummaryCopy.privacyHighlights[1], systemImage: "person.badge.minus")
+                Label(AppPrivacySummaryCopy.privacyHighlights[2], systemImage: "heart.slash")
+                Label(AppPrivacySummaryCopy.privacyHighlights[3], systemImage: "ipad.and.iphone")
+                Label(AppPrivacySummaryCopy.privacyHighlights[4], systemImage: "hand.raised.fill")
             }
 
             Section("Medical Use") {
@@ -92,30 +93,97 @@ struct AboutView: View {
     }
 }
 
+enum AppPrivacySummaryCopy {
+    struct Section: Equatable {
+        let title: String
+        let items: [String]
+    }
+
+    static let privacyHighlights: [String] = [
+        "Local-first records stored on your device",
+        "No DoseTap account or DoseTap server uploads",
+        "Apple Health access is optional and read-only",
+        "Paired Apple Watch and Nearby iPad transfers stay device-to-device",
+        "On-device usage and session diagnostics are off by default",
+    ]
+
+    static func sections(whoopAvailable: Bool = WHOOPService.isAvailableInBuild) -> [Section] {
+        var result: [Section] = [
+            Section(
+                title: "Summary",
+                items: [
+                    "DoseTap stores your dose logs, sleep events, questionnaires, schedules, and settings locally on your device.",
+                    "DoseTap does not require an account and does not transmit health records to DoseTap-operated servers.",
+                    "DoseTap reads Apple Health data only on demand after you grant permission, never writes to Apple Health, and does not use HealthKit background delivery.",
+                ]
+            ),
+            Section(
+                title: "Apple Health (Optional, Read-Only)",
+                items: [
+                    "If you enable Apple Health, DoseTap can read eight categories on demand: sleep analysis, heart rate, respiratory rate, heart rate variability (SDNN), resting heart rate, blood oxygen, sleeping wrist temperature (iOS 16+), and breathing disturbances (iOS 18+).",
+                    "Apple Health data is read for sleep and review context only. It does not automatically adjust medication windows or dose amounts.",
+                    "You can turn off Apple Health use in DoseTap Settings or change permissions in iOS Settings > Privacy & Security > Health.",
+                ]
+            ),
+            Section(
+                title: "Paired Device Transfers",
+                items: [
+                    "Apple Watch companion (DoseTapWatch): when installed on a paired Apple Watch, iPhone sends local snapshots of current night status, dose times and unknown-time flags, alarm state, snooze counts, recent sleep events, and acknowledgments over Apple WatchConnectivity. The Watch caches the latest snapshot and pending sleep-event queue locally with device protection. Medication commands require a live reachable iPhone and are never queued offline. To stop paired Watch transfers, remove DoseTap from your Apple Watch in the Apple Watch app; Apple manages Watch unpairing backups separately.",
+                    "Nearby iPad Dashboard: optional, foreground-only transfer over your local network after you accept the connection and confirm a matching six-digit code on both devices. The iPad receives a read-only report and cannot change phone records or alarms. Optional 30-day Apple Health sleep evidence is off by default for each connection.",
+                ]
+            ),
+            Section(
+                title: "Optional On-Device Diagnostics",
+                items: [
+                    "On-Device Usage Diagnostics and Diagnostic Logging are both off by default. Turning on the setup toggle enables both, including Tier 1 safety/lifecycle events and Tier 2 session context (sleep-event types and check-in timing).",
+                    "Settings > Privacy & Diagnostics lets you control them separately, turn off Tier 2 while keeping Tier 1, or delete diagnostic session folders at any time.",
+                    "Usage diagnostics stay local in Documents/analytics_events.json (up to 1,000 entries). Diagnostic session folders stay local in Documents/diagnostics/sessions/, prune entries older than 14 days on launch, exclude free-text diary notes and medication mg amounts, and are shared only when you explicitly export a diagnostic ZIP.",
+                ]
+            ),
+            Section(
+                title: "Storage, Exports & Deletion",
+                items: [
+                    "Manual exports (Excel, Studio bundle, physician reports, encrypted local backups, and diagnostic ZIPs) are created only when you initiate them and shared only to destinations you choose.",
+                    "Optional Scheduled Export writes local Studio ZIP subsets to Documents/DoseTap Exports during iOS background processing without external uploads or provider fetches.",
+                    "Clear All Data in Settings deletes local diary history and resets app preferences, while retaining diagnostic files, local usage diagnostic files, exported files, and Apple Health records.",
+                    "Deleting the app removes its local app sandbox. iOS system device backups and files saved outside the app are managed separately by iOS and your device settings.",
+                    "DoseTap does not sell health data or include third-party advertising or analytics SDKs.",
+                ]
+            ),
+        ]
+
+        if whoopAvailable {
+            result.append(
+                Section(
+                    title: "WHOOP (Development Builds Only)",
+                    items: [
+                        "WHOOP integration is disabled in shipping Release builds. In Debug development builds, optional WHOOP OAuth reads sleep, recovery, cycles, and basic profile data only after explicit authorization, stores tokens in Keychain, and stops when you disconnect.",
+                    ]
+                )
+            )
+        }
+
+        result.append(
+            Section(
+                title: "Contact",
+                items: [
+                    "Support and privacy questions: support@dosetap.app",
+                ]
+            )
+        )
+        return result
+    }
+}
+
 private struct PrivacyPolicyView: View {
     var body: some View {
         List {
-            Section("Summary") {
-                Text("DoseTap stores your logged dose history and settings on your device.")
-                Text("DoseTap reads Apple Health sleep and biometric data only after you grant permission.")
-                Text("DoseTap does not write to Apple Health.")
-                Text("DoseTap does not require an account.")
-            }
-
-            Section("Collected Data") {
-                Text("If you enable Apple Health, DoseTap can read sleep analysis, heart rate, respiratory rate, heart rate variability, and resting heart rate.")
-                Text("If you enable WHOOP, DoseTap can read WHOOP sleep and recovery data using the account you authorize.")
-                Text("If you enable on-device analytics, event logs stay on your device and are used for diagnostics and exports only.")
-            }
-
-            Section("Storage") {
-                Text("Your dose logs, settings, and exported files are stored locally on-device.")
-                Text("Deleting the app removes its local sandbox data.")
-                Text("DoseTap does not sell or share health data with advertisers or data brokers.")
-            }
-
-            Section("Contact") {
-                Text("Support: support@dosetap.app")
+            ForEach(AppPrivacySummaryCopy.sections(), id: \.title) { section in
+                Section(section.title) {
+                    ForEach(section.items, id: \.self) { item in
+                        Text(item)
+                    }
+                }
             }
         }
         .navigationTitle("Privacy Policy")

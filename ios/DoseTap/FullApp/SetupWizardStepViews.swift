@@ -7,7 +7,7 @@ struct SleepScheduleStepView: View {
         VStack(alignment: .leading, spacing: 20) {
             StepHeaderView(
                 title: "Sleep Schedule",
-                subtitle: "Help us understand your typical sleep pattern for optimal dose timing"
+                subtitle: "Set your usual sleep and wake times for reminders."
             )
 
             VStack(spacing: 16) {
@@ -32,7 +32,7 @@ struct SleepScheduleStepView: View {
                         .font(.subheadline)
 
                     if config.varyBedtime {
-                        Text("We'll provide flexible timing recommendations")
+                        Text("You can change your reminder times later.")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
@@ -59,7 +59,7 @@ struct SleepScheduleStepView: View {
             }
 
             InfoBoxView(
-                message: "Your sleep schedule helps determine safe dosing windows. XYWAV should only be taken when you can remain in bed for at least 4 hours.",
+                message: "DoseTap records your routine. It cannot tell you whether it is safe to take a dose. Follow your prescriber's instructions and Medication Guide.",
                 type: .info
             )
         }
@@ -154,7 +154,7 @@ struct DoseWindowStepView: View {
         VStack(alignment: .leading, spacing: 20) {
             StepHeaderView(
                 title: "Dose Timing",
-                subtitle: "Customize your dose window preferences within safe medical limits"
+                subtitle: "Choose when you want a reminder for Dose 2."
             )
 
             VStack(spacing: 16) {
@@ -228,7 +228,7 @@ struct DoseWindowStepView: View {
             }
 
             InfoBoxView(
-                message: "DoseTap tracks the 150–240 minute second-dose window used by standard twice-nightly regimens. Follow your prescriber's instructions; your reminder target can be set within 165–225 minutes.",
+                message: "DoseTap tracks a window of 150 to 240 minutes after Dose 1. Choose a reminder between 165 and 225 minutes. Follow your prescriber's instructions for when to take your medication.",
                 type: .warning
             )
         }
@@ -243,7 +243,7 @@ struct NotificationStepView: View {
         VStack(alignment: .leading, spacing: 20) {
             StepHeaderView(
                 title: "Notifications",
-                subtitle: "Configure alerts and reminders for safe medication timing"
+                subtitle: "Choose how you want to receive reminders."
             )
 
             VStack(spacing: 16) {
@@ -315,6 +315,21 @@ struct NotificationStepView: View {
 struct PrivacyStepView: View {
     @Binding var config: PrivacyConfig
 
+    static let diagnosticsConsentDescription = "Optional and off by default. Turning this on during setup enables both On-Device Usage Diagnostics and local Diagnostic Logging (Tier 1 safety/lifecycle events plus Tier 2 sleep-event and check-in timing context). Logs record session IDs, dose and alarm timestamps, window phases, and timezone info on this device with no automatic upload. You can turn them off separately or delete diagnostic logs anytime in Settings > Privacy & Diagnostics."
+
+    static func storageNotice(
+        cloudSyncAvailable: Bool,
+        whoopAvailable: Bool = WHOOPService.isAvailableInBuild
+    ) -> String {
+        let sourceText = whoopAvailable
+            ? "Apple Health and Debug WHOOP data stay on your device."
+            : "Apple Health data is optional, read-only, and stays on your device."
+        if cloudSyncAvailable {
+            return sourceText + " This build can sync DoseTap records through your private iCloud account when you use the manual sync controls."
+        }
+        return sourceText + " DoseTap does not require an account or upload health data to DoseTap servers. Paired Apple Watch snapshots transfer directly between your paired devices when the Watch app is installed, and Nearby iPad sharing is optional and user-initiated."
+    }
+
     private var cloudSyncAvailable: Bool {
         Bundle.main.object(forInfoDictionaryKey: "DoseTapCloudSyncEnabled") as? Bool ?? false
     }
@@ -343,11 +358,11 @@ struct PrivacyStepView: View {
                 .background(Color(UIColor.secondarySystemGroupedBackground))
                 .cornerRadius(12)
 
-                VStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 12) {
                     Toggle("On-Device Usage Diagnostics", isOn: $config.analyticsEnabled)
                         .font(.subheadline)
 
-                    Text("Keep local diagnostic event logs on this device to help with exports and troubleshooting.")
+                    Text(Self.diagnosticsConsentDescription)
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -357,9 +372,7 @@ struct PrivacyStepView: View {
             }
 
             InfoBoxView(
-                message: cloudSyncAvailable
-                    ? "HealthKit and WHOOP data stay on your device. This build can sync DoseTap records through your private iCloud account when you use the manual sync controls."
-                    : "HealthKit and WHOOP data stay on your device. DoseTap does not require an account or transmit health data to third parties.",
+                message: Self.storageNotice(cloudSyncAvailable: cloudSyncAvailable),
                 type: .info
             )
         }

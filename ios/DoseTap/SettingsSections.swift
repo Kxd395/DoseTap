@@ -26,7 +26,7 @@ extension SettingsView {
                     HStack {
                         Image(systemName: "info.circle.fill")
                             .foregroundColor(.blue)
-                        Text("XYWAV Dose Window")
+                        Text("Dose 2 window")
                             .font(.subheadline.bold())
                     }
                     Text("• Window opens at 150 min after Dose 1")
@@ -47,7 +47,7 @@ extension SettingsView {
                 Label("Dose & Timing", systemImage: "timer")
                     .font(.headline)
             } footer: {
-                Text("Configure when you'll be reminded to take Dose 2, and how long you have to undo actions.")
+                Text("Set your Dose 2 reminder and how long Undo stays available.")
             }
 
             Section {
@@ -310,7 +310,7 @@ extension SettingsView {
                     clearAllData()
                 }
             } message: {
-                Text("This permanently deletes local dose history, sleep events, and settings. Diagnostic files, exported files, connected-service credentials, and Apple Health/WHOOP records are retained. This action cannot be undone.")
+                Text(SettingsPrivacyCopy.clearAllDataMessage())
             }
             .alert("Reset Status", isPresented: $showingResetError) {
                 Button("OK", role: .cancel) {}
@@ -457,7 +457,7 @@ extension SettingsView {
         } header: {
             Label("Privacy & Diagnostics", systemImage: "hand.raised.fill")
         } footer: {
-            Text("DoseTap stores your records locally on this device and does not upload health data to DoseTap servers. Exports, physician reports, encrypted backups, and Nearby iPad snapshots are shared only when you initiate them.")
+            Text(SettingsPrivacyCopy.privacyAndDiagnosticsFooter())
         }
     }
 
@@ -615,6 +615,19 @@ extension SettingsView {
         default:
             return "Very Slow (10s)"
         }
+    }
+}
+
+enum SettingsPrivacyCopy {
+    static func clearAllDataMessage(whoopAvailable: Bool = WHOOPService.isAvailableInBuild) -> String {
+        if whoopAvailable {
+            return "This permanently deletes local dose history, sleep events, and settings. Diagnostic session files, local usage diagnostic files, exported files, connected-service credentials, and Apple Health/WHOOP records are retained. This action cannot be undone."
+        }
+        return "This permanently deletes local dose history, sleep events, and settings. Diagnostic session files, local usage diagnostic files, exported files, and Apple Health records are retained. This action cannot be undone."
+    }
+
+    static func privacyAndDiagnosticsFooter() -> String {
+        "On-Device Usage Diagnostics (off by default) stores up to 1,000 local app, dose, and sleep timing events in analytics_events.json on this device. Turning it off stops new entries immediately. Diagnostic Logging is controlled and deleted separately above. DoseTap does not upload health data to DoseTap servers. Paired Apple Watch snapshots transfer directly between your paired devices while the Watch app is installed (remove the Watch app to stop). Exports, physician reports, encrypted backups, and Nearby iPad snapshots are shared only when you initiate them, and Clear All Data retains existing diagnostic files and exports."
     }
 }
 
