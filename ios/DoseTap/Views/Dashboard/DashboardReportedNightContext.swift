@@ -6,6 +6,10 @@ struct DashboardReportedNightContext: Codable, Equatable {
     let recordID: String
     let reportedAt: Date
     var label: String { type.displayText + (firstOff ? " · First day or night off after work block" : "") }
+    static func reportLabel(_ report: Self?) -> String {
+        // The rest of a check-in can be valid even when a day/night type wasn't reported.
+        "Morning report: " + (report?.label ?? "No reported day/night type")
+    }
     static func project(night: DashboardNightAggregate, asOf: Date) -> Self? {
         guard !night.identityNeedsReview, let session = night.sessionID, !session.isEmpty,
               let morning = night.morningCheckIn, !morning.id.isEmpty,
@@ -30,7 +34,7 @@ extension ReplayComparisonRow {
         return presentation.timingWorkFilter == nil || workBeforeSleep == presentation.timingWorkFilter
     }
     func timingContextLabel(_ basis: DashboardTimingContextBasis) -> String {
-        basis == .reported ? "Morning report: " + (reportedNight?.label ?? "Unknown · no usable check-in for this session")
+        basis == .reported ? DashboardReportedNightContext.reportLabel(reportedNight)
             : "Reviewed work before sleep: " + workBeforeSleep.rawValue
     }
 }

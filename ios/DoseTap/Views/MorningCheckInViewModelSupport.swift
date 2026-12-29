@@ -14,8 +14,20 @@ extension MorningCheckInViewModel {
     }
 
     var usingWorkPlan: Bool {
-        guard let plan = morningWorkPlan, !didOverrideWorkPlan else { return false }
+        matchesPlannedDay && !didOverrideWorkPlan
+    }
+
+    private var matchesPlannedDay: Bool {
+        guard let plan = morningWorkPlan else { return false }
         return nightType == NightType(phase: plan.phase) && firstNightOffAfterWorkBlock == (plan.phase == .after)
+    }
+
+    var workPlanCaption: String {
+        guard let plan = morningWorkPlan, matchesPlannedDay, !didOverrideDemand, oneTimeShiftHours == nil else {
+            return "For this check-in only"
+        }
+        if didOverrideWorkPlan { return "Confirmed for this check-in" }
+        return plan.usesException ? "Based on your dated work schedule" : "From Weekly Schedule"
     }
 
     func applyWorkPlan() {

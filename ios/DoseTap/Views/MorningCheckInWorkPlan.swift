@@ -84,9 +84,7 @@ struct MorningCheckInNightContextSection: View {
             if viewModel.nextDayDemand != .unsure && viewModel.nextDayDemand.displayText != viewModel.nightType.displayText {
                 Text(viewModel.nextDayDemand.displayText).font(.subheadline)
             }
-            Text(viewModel.usingWorkPlan && !viewModel.didOverrideDemand && viewModel.oneTimeShiftHours == nil
-                 ? (plan.usesException ? "Based on your dated work schedule" : "From Weekly Schedule")
-                 : "Changed for this check-in only")
+            Text(viewModel.workPlanCaption)
                 .font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -179,19 +177,18 @@ private extension MorningWorkPlan {
     var dateLabel: String {
         guard let day = wakeDay,
               let zone = TimeZone(identifier: timeZoneIdentifier) else { return wakeDate }
-        let formatter = DateFormatter()
-        formatter.timeZone = zone
-        formatter.setLocalizedDateFormatFromTemplate("EEEEMMMd")
-        return formatter.string(from: day) + (zone == .current ? "" : " · \(timeZoneIdentifier)")
+        var style = Date.FormatStyle().weekday(.wide).month(.abbreviated).day()
+        style.timeZone = zone
+        return day.formatted(style) + (zone == .current ? "" : " · \(timeZoneIdentifier)")
     }
 
     var hoursLabel: String? {
         guard let hours else { return nil }
-        guard let interval = shiftInterval else { return "Check shift times for the clock change." }
-        let formatter = DateFormatter()
-        formatter.timeZone = TimeZone(identifier: timeZoneIdentifier)
-        formatter.timeStyle = .short
-        let times = "\(formatter.string(from: interval.start)) to \(formatter.string(from: interval.end))"
+        guard let interval = shiftInterval, let zone = TimeZone(identifier: timeZoneIdentifier) else {
+            return "Check shift times for the clock change."
+        }
+        let style = Date.FormatStyle(date: .omitted, time: .shortened, timeZone: zone)
+        let times = "\(interval.start.formatted(style)) to \(interval.end.formatted(style))"
         return hours.endsNextDay ? "\(times) next day" : times
     }
 }

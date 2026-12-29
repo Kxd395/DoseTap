@@ -13,7 +13,7 @@ struct SleepIntervalChartPoint: Identifiable, Equatable {
         // Interpolation keeps type checking linear on older compilers.
         let spacing: String = single ? "Single dose" : "Spacing \(Self.number(x)) min"
         let context: String = usesReported
-            ? "Morning report: \(reported?.label ?? "Unknown · no usable check-in")"
+            ? DashboardReportedNightContext.reportLabel(reported)
             : "Reviewed work: \(work.rawValue)"
         return "\(date) · \(spacing) · Sleep \(Self.number(sleep)) min · \(context) · \(source)"
     }

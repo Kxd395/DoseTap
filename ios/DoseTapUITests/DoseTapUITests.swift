@@ -17,8 +17,7 @@ final class DoseTapUITests: XCTestCase {
                                     "-healthkit_enabled", "NO", "-whoop_enabled", "NO"]
             app.launchEnvironment["DOSETAP_DAYTIME_TEST_ID"] = UUID().uuidString
             if name.contains("LargeText") {
-                let size = name.contains("ShiftHours") ? "UICTContentSizeCategoryAccessibilityL" : "UICTContentSizeCategoryAccessibilityXXXL"
-                app.launchArguments += ["-UIPreferredContentSizeCategoryName", size]
+                app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
             }
         }
         if name.contains("testMissingDiaryRecovery") {
@@ -4298,8 +4297,23 @@ extension DoseTapUITests {
             let weekday = calendar.component(.weekday, from: Date())
             enable("weekly-phase-\(weekday)")
             XCTAssertTrue(app.switches["weekly-phase-\(weekday)"].label.contains("Into Work Block"))
+            let next = weekday % 7 + 1
+            if !name.contains("LargeText") {
+                goToWeeklyDay(calendar.weekdaySymbols[next - 1])
+                enable("weekly-work-\(next)")
+                let copied = app.switches["weekly-hours-\(next)"]
+                reveal(copied)
+                XCTAssertEqual(copied.value as? String, "0")
+            }
             goToWeeklyDay(calendar.weekdaySymbols[weekday - 1])
             enable("weekly-hours-\(weekday)")
+            if !name.contains("LargeText") {
+                press("weekly-copy-\(weekday)")
+                goToWeeklyDay(calendar.weekdaySymbols[next - 1])
+                let copied = app.switches["weekly-hours-\(next)"]
+                reveal(copied)
+                XCTAssertEqual(copied.value as? String, "1")
+            }
         }
         captureDashboard("Morning work schedule opt-in")
         app.buttons["weekly-save"].tap()
@@ -4320,6 +4334,7 @@ extension DoseTapUITests {
         if working {
             press("morning-edit-work-hours")
             XCTAssertTrue(app.navigationBars["Planned shift"].waitForExistence(timeout: 5))
+            captureDashboard("Planned shift hours for this check-in")
             app.buttons["Apply"].tap()
             XCTAssertTrue(app.navigationBars["Planned shift"].waitForNonExistence(timeout: 5))
             press("morning-restore-work-plan")
@@ -4329,9 +4344,18 @@ extension DoseTapUITests {
         XCTAssertEqual(work.label, "Work Day/Night")
         work.tap()
         XCTAssertTrue(work.isSelected)
+        if !working && !name.contains("LargeText") {
+            XCTAssertFalse(app.staticTexts["morning-work-hours"].exists)
+            press("morning-edit-work-hours")
+            XCTAssertTrue(app.navigationBars["Planned shift"].waitForExistence(timeout: 5))
+            app.buttons["Apply"].tap()
+            XCTAssertTrue(app.navigationBars["Planned shift"].waitForNonExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["morning-work-hours"].waitForExistence(timeout: 4))
+        }
         captureDashboard("One-time work day or night")
         press("morning-restore-work-plan")
         XCTAssertEqual(type.label, expected)
+        if !working { XCTAssertFalse(app.staticTexts["morning-work-hours"].exists) }
         press("morning-skip-work-plan")
         XCTAssertEqual(type.label, "No work details")
         press("morning-restore-work-plan")

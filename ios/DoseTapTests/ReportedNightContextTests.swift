@@ -188,17 +188,22 @@ final class MorningWorkPlanTests: XCTestCase {
         XCTAssertTrue(repo.saveWorkWakeSchedule(makePlan()).isCommitted)
         let model = MorningCheckInViewModel(sessionId: id, sessionDate: date, repository: repo)
         XCTAssertFalse(try XCTUnwrap(model.toStoredCheckIn().timingContextJson).contains("\"nightType\""))
+        XCTAssertEqual(model.workPlanCaption, "From Weekly Schedule")
         model.selectDayType(.transitionIntoWorkBlock)
+        XCTAssertEqual(model.workPlanCaption, "Confirmed for this check-in")
         XCTAssertTrue(repo.saveMorningCheckIn(model.toStoredCheckIn(), sessionDateOverride: date))
         let saved = try XCTUnwrap(storage.fetchStoredMorningCheckIn(sessionKey: id))
         XCTAssertEqual(saved.resolvedTimingContext?.nightType, NightType.transitionIntoWorkBlock.rawValue)
         let reopened = MorningCheckInViewModel(sessionId: id, sessionDate: date, existing: saved, repository: repo)
         XCTAssertFalse(reopened.usingWorkPlan)
+        XCTAssertEqual(reopened.workPlanCaption, "Confirmed for this check-in")
         XCTAssertEqual(reopened.shiftForCheckIn?.hours, makePlan().shiftHours?[3])
         XCTAssertEqual(reopened.nextDayDemand, .shift12h)
         XCTAssertFalse(reopened.hasWorkSafetyContext)
         reopened.applyWorkPlan()
         XCTAssertFalse(try XCTUnwrap(reopened.toStoredCheckIn().timingContextJson).contains("\"nightType\""))
+        reopened.selectDayType(.offNight)
+        XCTAssertEqual(reopened.workPlanCaption, "For this check-in only")
     }
 
     func testExplicitUnsureDoesNotDiscardFirstOffFlag() throws {
@@ -265,6 +270,10 @@ final class ReportedNightContextTests: XCTestCase {
         XCTAssertNil(DashboardReportedNightContext.project(night: row, asOf: now))
     }
     func testMalformedMissingAndInvalidCutoffStayUnknown() {
+        let plannedOnly = night(json: #"{"checkInWorkPlan":{"wakeDate":"2026-12-29"}}"#)
+        let report = DashboardReportedNightContext.project(night: plannedOnly, asOf: now)
+        XCTAssertNil(report)
+        XCTAssertEqual(DashboardReportedNightContext.reportLabel(report), "Morning report: No reported day/night type")
         for json in ["not JSON", "{}", "{\"nightType\":false}", "{\"nightType\":\"\"}"] {
             let row = night(json: json)
             XCTAssertNil(DashboardReportedNightContext.project(night: row, asOf: now))
