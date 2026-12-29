@@ -51,6 +51,33 @@ if [[ ! -f "$SSOT" ]]; then
   exit 1
 fi
 
+# Default JSON loaders silently replace earlier definitions of duplicate keys.
+if python3 - docs/SSOT/constants.json <<'PYTHON'
+import json
+import sys
+
+def unique(entries):
+    obj = {}
+    for key, value in entries:
+        if key in obj:
+            raise ValueError(f"Duplicate SSOT key: {key}")
+        obj[key] = value
+    return obj
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    constants = json.load(source, object_pairs_hook=unique)
+required = {"deferMinutes", "notificationQueueCeiling", "anchorRuleVersion",
+            "defaultQuietStartMinute", "defaultQuietEndMinute"}
+missing = required.difference(constants["daytimePrompts"])
+if missing:
+    raise ValueError(f"Missing daytime prompt keys: {sorted(missing)}")
+PYTHON
+then
+  pass "SSOT constants use unique keys and retain daytime prompt settings"
+else
+  fail "invalid SSOT constants or daytime prompt settings"
+fi
+
 REQUIRED_SECTIONS=(
   "## Canonical References"
   "## Domain Entities and Invariants"
