@@ -179,27 +179,29 @@ class MorningCheckInViewModel: ObservableObject {
     @Published var reconcileDose1Time: Date? {
         didSet { if reconcileDose1Time != oldValue { outsideWindowEstimateConfirmed = false } }
     }
-    @Published var reconcileDose1AmountMg: Int? = nil {
-        didSet {
-            if reconcileDose1AmountMg != oldValue {
-                didConfirmDose1Amount = reconcileDose1AmountMg != nil
-            }
-        }
+    @Published var dose1AmountEntry = DoseAmountEntry()
+    var reconcileDose1AmountMg: Int? {
+        get { dose1AmountEntry.amountMg }
+        set { dose1AmountEntry = DoseAmountEntry(amountMg: newValue) }
     }
-    @Published var didConfirmDose1Amount = false
+    var didConfirmDose1Amount: Bool {
+        get { dose1AmountEntry.enabled }
+        set { dose1AmountEntry.setEnabled(newValue) }
+    }
     @Published var dose2Reconciliation: Dose2ReconciliationChoice = .leaveAsIs
     @Published var reconcileDose2Time: Date? {
         didSet { if reconcileDose2Time != oldValue { outsideWindowEstimateConfirmed = false } }
     }
     @Published var outsideWindowEstimateConfirmed = false
-    @Published var reconcileDose2AmountMg: Int? = nil {
-        didSet {
-            if reconcileDose2AmountMg != oldValue {
-                didConfirmDose2Amount = reconcileDose2AmountMg != nil
-            }
-        }
+    @Published var dose2AmountEntry = DoseAmountEntry()
+    var reconcileDose2AmountMg: Int? {
+        get { dose2AmountEntry.amountMg }
+        set { dose2AmountEntry = DoseAmountEntry(amountMg: newValue) }
     }
-    @Published var didConfirmDose2Amount = false
+    var didConfirmDose2Amount: Bool {
+        get { dose2AmountEntry.enabled }
+        set { dose2AmountEntry.setEnabled(newValue) }
+    }
 
     private static let rememberSettingsKey = "morningCheckIn.rememberSettings"
     private static let savedSettingsKey = "morningCheckIn.savedSettings"

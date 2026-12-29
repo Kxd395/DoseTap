@@ -46,14 +46,12 @@ struct NightDosesEditorSheet: View {
     @State private var dose1Mode: Dose1Mode = .unrecorded
     @State private var dose1Time: Date = Date()
     @State private var dose1Approximate = false
-    @State private var dose1ConfirmAmount = false
-    @State private var dose1AmountMg: Int? = nil
+    @State private var dose1AmountEntry = DoseAmountEntry()
 
     @State private var dose2Mode: Dose2Mode = .unrecorded
     @State private var dose2Time: Date = Date()
     @State private var dose2Approximate = false
-    @State private var dose2ConfirmAmount = false
-    @State private var dose2AmountMg: Int? = nil
+    @State private var dose2AmountEntry = DoseAmountEntry()
 
     @State private var reason = ""
     @State private var outsideWindowConfirmed = false
@@ -82,10 +80,10 @@ struct NightDosesEditorSheet: View {
             d1 = .taken(
                 at: roundedToMinute(dose1Time),
                 approximate: dose1Approximate,
-                amountMg: dose1ConfirmAmount ? dose1AmountMg : nil
+                amountMg: dose1AmountEntry.confirmedAmountMg
             )
         case .unknownTime:
-            d1 = .takenUnknownTime(amountMg: dose1ConfirmAmount ? dose1AmountMg : nil)
+            d1 = .takenUnknownTime(amountMg: dose1AmountEntry.confirmedAmountMg)
         }
 
         let d2: NightDose2State
@@ -101,10 +99,10 @@ struct NightDosesEditorSheet: View {
                 d2 = .taken(
                     at: roundedToMinute(dose2Time),
                     approximate: dose2Approximate,
-                    amountMg: dose2ConfirmAmount ? dose2AmountMg : nil
+                    amountMg: dose2AmountEntry.confirmedAmountMg
                 )
             case .unknownTime:
-                d2 = .takenUnknownTime(amountMg: dose2ConfirmAmount ? dose2AmountMg : nil)
+                d2 = .takenUnknownTime(amountMg: dose2AmountEntry.confirmedAmountMg)
             }
         }
 
@@ -118,6 +116,13 @@ struct NightDosesEditorSheet: View {
 
     private var validationError: String? {
         guard let review else { return loadError ?? "Loading night records…" }
+        if [.taken, .unknownTime].contains(dose1Mode), dose1AmountEntry.hasInvalidText {
+            return "Dose 1. " + DoseAmountEntry.correction
+        }
+        if [.taken, .unknownTime].contains(dose1Mode),
+           [.taken, .unknownTime].contains(dose2Mode), dose2AmountEntry.hasInvalidText {
+            return "Dose 2. " + DoseAmountEntry.correction
+        }
         return nightPlan.validationError(existing: review.events, bounds: bounds, now: now)
     }
 
@@ -273,8 +278,7 @@ struct NightDosesEditorSheet: View {
                     .font(.subheadline)
                 amountRow(
                     label: "Dose 1 amount",
-                    enabled: $dose1ConfirmAmount,
-                    amountMg: $dose1AmountMg
+                    entry: $dose1AmountEntry
                 )
             case .unknownTime:
                 Text("Counted for dose count and bottle supply; excluded from measured interval charts.")
@@ -282,8 +286,7 @@ struct NightDosesEditorSheet: View {
                     .foregroundStyle(.secondary)
                 amountRow(
                     label: "Dose 1 amount",
-                    enabled: $dose1ConfirmAmount,
-                    amountMg: $dose1AmountMg
+                    entry: $dose1AmountEntry
                 )
             case .skipped:
                 Text("Records an explicit “No medication tonight” outcome and deducts 0 g from bottle supply.")
@@ -326,8 +329,7 @@ struct NightDosesEditorSheet: View {
                     .font(.subheadline)
                 amountRow(
                     label: "Dose 2 amount",
-                    enabled: $dose2ConfirmAmount,
-                    amountMg: $dose2AmountMg
+                    entry: $dose2AmountEntry
                 )
             case .unknownTime:
                 Text("Counted for dose count and bottle supply; excluded from measured interval charts.")
@@ -335,8 +337,7 @@ struct NightDosesEditorSheet: View {
                     .foregroundStyle(.secondary)
                 amountRow(
                     label: "Dose 2 amount",
-                    enabled: $dose2ConfirmAmount,
-                    amountMg: $dose2AmountMg
+                    entry: $dose2AmountEntry
                 )
             case .skipped:
                 Text("Records that Dose 2 was explicitly skipped (0 g deducted for Dose 2).")
@@ -486,11 +487,10 @@ struct NightDosesEditorSheet: View {
     }
 
     @ViewBuilder
-    private func amountRow(label: String, enabled: Binding<Bool>, amountMg: Binding<Int?>) -> some View {
+    private func amountRow(label: String, entry: Binding<DoseAmountEntry>) -> some View {
         OptionalDoseAmountEditor(
             label: label,
-            confirmed: enabled,
-            amountMg: amountMg,
+            entry: entry,
             warningThresholdMg: 9_000,
             accessibilityPrefix: label.lowercased().replacingOccurrences(of: " ", with: "-")
         )
@@ -556,20 +556,17 @@ struct NightDosesEditorSheet: View {
     private func moveDose1ToDose2() {
         let movedTime = dose1Time
         let movedApprox = dose1Approximate
-        let movedConfirmAmt = dose1ConfirmAmount
-        let movedAmt = dose1AmountMg
+        let movedAmount = dose1AmountEntry
 
         dose2Mode = .taken
         dose2Time = movedTime
         dose2Approximate = movedApprox
-        dose2ConfirmAmount = movedConfirmAmt
-        dose2AmountMg = movedAmt
+        dose2AmountEntry = movedAmount
 
         let target = Double(container.sessionRepository.activeDoseTargetMinutes) * 60
         dose1Time = clampToBounds(movedTime.addingTimeInterval(-target))
         dose1Approximate = true
-        dose1ConfirmAmount = false
-        dose1AmountMg = nil
+        dose1AmountEntry = DoseAmountEntry()
         if reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             reason = "Logged Dose 2 as Dose 1"
         }
@@ -577,16 +574,14 @@ struct NightDosesEditorSheet: View {
     }
 
     private func swapDoses() {
-        let (t1, a1, c1, m1) = (dose1Time, dose1Approximate, dose1ConfirmAmount, dose1AmountMg)
+        let (t1, a1, entry1) = (dose1Time, dose1Approximate, dose1AmountEntry)
         dose1Time = dose2Time
         dose1Approximate = dose2Approximate
-        dose1ConfirmAmount = dose2ConfirmAmount
-        dose1AmountMg = dose2AmountMg
+        dose1AmountEntry = dose2AmountEntry
 
         dose2Time = t1
         dose2Approximate = a1
-        dose2ConfirmAmount = c1
-        dose2AmountMg = m1
+        dose2AmountEntry = entry1
 
         if reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             reason = "Swapped Dose 1 & Dose 2"
@@ -600,10 +595,8 @@ struct NightDosesEditorSheet: View {
             review = snapshot
             loadError = nil
 
-            dose1ConfirmAmount = false
-            dose1AmountMg = nil
-            dose2ConfirmAmount = false
-            dose2AmountMg = nil
+            dose1AmountEntry = DoseAmountEntry()
+            dose2AmountEntry = DoseAmountEntry()
             let defaultD1 = clampToBounds(bounds.lowerBound.addingTimeInterval(6 * 3600)) // 22:00
             let defaultTarget = Double(container.sessionRepository.activeDoseTargetMinutes) * 60
             let defaultD2 = clampToBounds(defaultD1.addingTimeInterval(defaultTarget))
@@ -618,8 +611,7 @@ struct NightDosesEditorSheet: View {
                     dose1Approximate = d1.hasApproximateOccurrence
                 }
                 if let amt = MorningCheckInViewModel.parseDoseAmount(from: snapshot.events, eventType: "dose1") {
-                    dose1ConfirmAmount = true
-                    dose1AmountMg = amt
+                    dose1AmountEntry = DoseAmountEntry(amountMg: amt)
                 }
             } else if snapshot.events.contains(where: { $0.eventType == "dose1_skipped" }) {
                 dose1Mode = .skipped
@@ -639,8 +631,7 @@ struct NightDosesEditorSheet: View {
                     dose2Approximate = d2.hasApproximateOccurrence
                 }
                 if let amt = MorningCheckInViewModel.parseDoseAmount(from: snapshot.events, eventType: "dose2") {
-                    dose2ConfirmAmount = true
-                    dose2AmountMg = amt
+                    dose2AmountEntry = DoseAmountEntry(amountMg: amt)
                 }
             } else if snapshot.events.contains(where: { $0.eventType == "dose2_skipped" }) {
                 dose2Mode = .skipped

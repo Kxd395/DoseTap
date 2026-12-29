@@ -1221,6 +1221,60 @@ final class Dose2ReviewRequestTests: XCTestCase {
 
 @MainActor
 final class RecordedVsPlannedAmountTests: XCTestCase {
+    func testOptionalAmountRequiresWholeDigitsAndNeverShiftsDecimalPlaces() throws {
+        for invalid in ["450,0", "4,50", ",4500", "4,500", "3,750", "1,000", "3.750",
+                        "3 750", "4,5,0,0", "+4500", "-4500", ".4500", "4500mg", "2e3",
+                        "2_500", "４５００", "4500\n1", "249", "20001", String(repeating: "9", count: 64)] {
+            XCTAssertNil(DoseAmountEntry.parse(invalid), invalid)
+        }
+        for amount in [250, 450, 3750, 4500, 20000] {
+            XCTAssertEqual(DoseAmountEntry.parse("  \(amount)\n"), amount)
+        }
+    }
+
+    func testInvalidAmountDraftDoesNotBecomeZeroOrReplaceEitherDose() throws {
+        let first = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-11T22:00:00Z"))
+        let second = first.addingTimeInterval(165 * 60)
+        let morning = first.addingTimeInterval(8 * 3600)
+        let repo = SessionRepository(storage: .inMemory(), notificationScheduler: FakeNotificationScheduler(),
+            clock: { morning }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+        XCTAssertTrue(repo.setDose1Time(first).isCommitted)
+        let id = try XCTUnwrap(repo.activeSessionId)
+        let date = try XCTUnwrap(repo.activeSessionDate)
+        let vm = MorningCheckInViewModel(sessionId: id, sessionDate: date, loadRememberedSettings: false)
+        vm.configureDoseReconciliationState(using: repo)
+        vm.dose2Reconciliation = .taken
+        vm.reconcileDose2Time = second
+        vm.reconcileDose2AmountMg = 4250
+        XCTAssertTrue(vm.didConfirmDose2Amount)
+        vm.dose2AmountEntry.text = "450,0"
+        XCTAssertTrue(vm.dose2AmountEntry.hasInvalidText)
+        XCTAssertNil(vm.reconcileDose2AmountMg)
+        XCTAssertTrue(vm.didConfirmDose2Amount, "An edit must not silently close the field")
+        XCTAssertEqual(vm.applyDoseReconciliation(using: repo)?.isCommitted, false)
+        XCTAssertNil(repo.dose2Time)
+        XCTAssertEqual(repo.fetchDoseEventsForActiveSession().map(\.eventType), ["dose1"])
+        vm.dose2AmountEntry.text = "450"
+        XCTAssertFalse(vm.dose2AmountEntry.hasInvalidText)
+        XCTAssertEqual(vm.applyDoseReconciliation(using: repo)?.isCommitted, true)
+        XCTAssertEqual(MorningCheckInViewModel.parseDoseAmount(from: repo.fetchDoseEventsForActiveSession(), eventType: "dose2"), 450)
+    }
+
+    func testInvalidOptionalAmountSurvivesDraftMoveUntilExplicitlyCleared() {
+        var draft = DoseAmountEntry(amountMg: 3750)
+        draft.text = "450,0"
+        let moved = draft
+        XCTAssertNil(moved.confirmedAmountMg)
+        XCTAssertTrue(moved.hasInvalidText)
+        draft.setEnabled(false)
+        XCTAssertFalse(draft.hasInvalidText)
+        XCTAssertEqual(draft.text, "")
+        XCTAssertNil(draft.confirmedAmountMg)
+        draft.setEnabled(true)
+        XCTAssertFalse(draft.hasInvalidText)
+        XCTAssertNil(draft.confirmedAmountMg)
+    }
+
     func testTimeOnlyDoseWithSavedPlanNeverImpliesPlannedAmountThroughRestartCorrectionReportAndExport() async throws {
         let settings = UserSettingsManager.shared
         let previousSchedule = (settings.prepTimeMinutes, settings.wakeTimeMinutes)
@@ -1281,6 +1335,11 @@ final class RecordedVsPlannedAmountTests: XCTestCase {
         XCTAssertNil(MorningCheckInViewModel.parseDoseAmount(from: events, eventType: "dose1"))
         XCTAssertNil(MorningCheckInViewModel.parseDoseAmount(from: events, eventType: "dose2"))
 
+        for rawAmount in ["1e100", "3750.5"] {
+            let event = StoredDoseEvent(id: "ambiguous", eventType: "dose1", timestamp: dose1Time,
+                sessionDate: sessionDate, metadata: "{\"amount_mg\":\(rawAmount)}")
+            XCTAssertNil(MorningCheckInViewModel.parseDoseAmount(from: [event], eventType: "dose1"))
+        }
         // Malformed / boolean / non-positive metadata must never decode as an actual mg amount.
         for badMeta in [#"{"amount_mg":true}"#, #"{"amount_mg":0}"#, #"{"amount_mg":-500}"#, "not-json"] {
             let badEvent = StoredDoseEvent(id: "bad", eventType: "dose1", timestamp: dose1Time, sessionDate: sessionDate, metadata: badMeta)
@@ -1295,11 +1354,11 @@ final class RecordedVsPlannedAmountTests: XCTestCase {
         XCTAssertNil(morningVM.reconcileDose2AmountMg)
         XCTAssertFalse(morningVM.didConfirmDose1Amount)
         XCTAssertFalse(morningVM.didConfirmDose2Amount)
-        XCTAssertNil(OptionalDoseAmountEditor.parseEnteredAmountMg(""))
-        XCTAssertNil(OptionalDoseAmountEditor.parseEnteredAmountMg("0"))
-        XCTAssertNil(OptionalDoseAmountEditor.parseEnteredAmountMg("249"))
-        XCTAssertNil(OptionalDoseAmountEditor.parseEnteredAmountMg("20001"))
-        XCTAssertEqual(OptionalDoseAmountEditor.parseEnteredAmountMg("3,750"), 3750)
+        XCTAssertNil(DoseAmountEntry.parse(""))
+        XCTAssertNil(DoseAmountEntry.parse("0"))
+        XCTAssertNil(DoseAmountEntry.parse("249"))
+        XCTAssertNil(DoseAmountEntry.parse("20001"))
+        XCTAssertEqual(DoseAmountEntry.parse("3750"), 3750)
 
         // Toggling optional amount on without entering a number must never write amount_mg.
         let freshStorage = EventStorage.inMemory()

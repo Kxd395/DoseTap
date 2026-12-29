@@ -196,9 +196,7 @@ struct MorningDoseAuditCard: View {
                         )
                         amountEditor(
                             label: "Dose 1 amount",
-                            amountMg: $viewModel.reconcileDose1AmountMg,
-                            confirmed: $viewModel.didConfirmDose1Amount,
-                            needsWarning: viewModel.reconcileDose1NeedsWarning
+                            entry: $viewModel.dose1AmountEntry
                         )
                     case .takenUnknownTime:
                         MorningCheckInDoseStatusRow(
@@ -207,9 +205,7 @@ struct MorningDoseAuditCard: View {
                         )
                         amountEditor(
                             label: "Dose 1 amount",
-                            amountMg: $viewModel.reconcileDose1AmountMg,
-                            confirmed: $viewModel.didConfirmDose1Amount,
-                            needsWarning: viewModel.reconcileDose1NeedsWarning
+                            entry: $viewModel.dose1AmountEntry
                         )
                     case .skipped:
                         MorningCheckInDoseStatusRow(
@@ -311,9 +307,7 @@ struct MorningDoseAuditCard: View {
                         }
                         amountEditor(
                             label: "Dose 2 amount",
-                            amountMg: $viewModel.reconcileDose2AmountMg,
-                            confirmed: $viewModel.didConfirmDose2Amount,
-                            needsWarning: viewModel.reconcileDose2NeedsWarning
+                            entry: $viewModel.dose2AmountEntry
                         )
                     case .skipped:
                         MorningCheckInDoseStatusRow(
@@ -367,73 +361,64 @@ struct MorningDoseAuditCard: View {
     }
 
     @ViewBuilder
-    private func amountEditor(
-        label: String,
-        amountMg: Binding<Int?>,
-        confirmed: Binding<Bool>,
-        needsWarning _: Bool
-    ) -> some View {
+    private func amountEditor(label: String, entry: Binding<DoseAmountEntry>) -> some View {
         OptionalDoseAmountEditor(
-            label: label,
-            confirmed: confirmed,
-            amountMg: amountMg,
-            warningThresholdMg: 9_000,
+            label: label, entry: entry,
             accessibilityPrefix: label.lowercased().replacingOccurrences(of: " ", with: "-")
         )
     }
 }
 
-/// Explicit optional mg entry. Never prefills a planned dose or default amount;
-/// leaving the field blank keeps the recorded amount unknown (`nil`).
-struct OptionalDoseAmountEditor: View {
-    static let minDoseAmountMg = 250
-    static let maxDoseAmountMg = 20_000
+/// The draft is owned by the form, including any temporarily invalid paste.
+/// Grouping belongs only in formatted output. A comma can also be a decimal mark.
+struct DoseAmountEntry: Equatable {
+    static let bounds = 250...20_000
+    private(set) var enabled: Bool
+    var text: String
 
-    let label: String
-    @Binding var confirmed: Bool
-    @Binding var amountMg: Int?
-    var warningThresholdMg: Int? = 9_000
-    var accessibilityPrefix: String = "dose"
-    @State private var rawText = ""
+    init(amountMg: Int? = nil, confirmed: Bool = true) {
+        enabled = confirmed && amountMg != nil
+        text = amountMg.map(String.init) ?? ""
+    }
 
-    static func parseEnteredAmountMg(_ text: String) -> Int? {
+    static func parse(_ text: String) -> Int? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: ",", with: "")
-        guard !trimmed.isEmpty, trimmed.allSatisfy(\.isNumber), let value = Int(trimmed),
-              (minDoseAmountMg...maxDoseAmountMg).contains(value) else {
-            return nil
-        }
+        guard !trimmed.isEmpty, trimmed.utf8.allSatisfy({ (48...57).contains($0) }),
+              let value = Int(trimmed), bounds.contains(value) else { return nil }
         return value
     }
+
+    var amountMg: Int? { Self.parse(text) }
+    var confirmedAmountMg: Int? { enabled ? amountMg : nil }
+    var hasInvalidText: Bool {
+        enabled && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && amountMg == nil
+    }
+    static let correction = "Enter whole milligrams using digits only, without commas or decimal points. Leave blank if unknown."
+    mutating func setEnabled(_ value: Bool) {
+        enabled = value
+        if !value { text = "" }
+    }
+}
+
+struct OptionalDoseAmountEditor: View {
+    let label: String
+    @Binding var entry: DoseAmountEntry
+    var warningThresholdMg: Int? = 9_000
+    var accessibilityPrefix: String = "dose"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Toggle("Record specific dose amount (optional)", isOn: Binding(
-                get: { confirmed },
-                set: { enabled in
-                    confirmed = enabled
-                    if !enabled {
-                        amountMg = nil
-                        rawText = ""
-                    } else if let existing = amountMg {
-                        rawText = "\(existing)"
-                    }
-                }
+                get: { entry.enabled }, set: { entry.setEnabled($0) }
             ))
             .font(.subheadline)
             .accessibilityIdentifier("\(accessibilityPrefix)-amount-toggle")
 
-            if confirmed {
+            if entry.enabled {
                 HStack(spacing: 8) {
                     Text(label)
                     Spacer()
-                    TextField("mg taken", text: Binding(
-                        get: { rawText },
-                        set: { newValue in
-                            rawText = newValue
-                            amountMg = Self.parseEnteredAmountMg(newValue)
-                        }
-                    ))
+                    TextField("mg taken", text: $entry.text)
                     .keyboardType(.numberPad)
                     .multilineTextAlignment(.trailing)
                     .frame(maxWidth: 120)
@@ -444,14 +429,13 @@ struct OptionalDoseAmountEditor: View {
                         .foregroundStyle(.secondary)
                 }
 
-                if let value = amountMg {
+                if let value = entry.confirmedAmountMg {
                     Stepper(value: Binding(
                         get: { value },
                         set: { updated in
-                            amountMg = updated
-                            rawText = "\(updated)"
+                            entry.text = "\(updated)"
                         }
-                    ), in: Self.minDoseAmountMg...Self.maxDoseAmountMg, step: 250) {
+                    ), in: DoseAmountEntry.bounds, step: 250) {
                         Text("Confirmed: \(value.formatted(.number.grouping(.automatic))) mg")
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -461,28 +445,16 @@ struct OptionalDoseAmountEditor: View {
                             .font(.caption)
                             .foregroundStyle(.orange)
                     }
-                } else if rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                } else if !entry.hasInvalidText {
                     Text("Amount stays unknown until you enter a value.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
-                    Text("Enter a whole number from \(Self.minDoseAmountMg) to \(Self.maxDoseAmountMg.formatted(.number.grouping(.automatic))) mg.")
+                    Text("Enter 250 to 20000 mg using digits only. Clear the field if unknown.")
+                        .accessibilityIdentifier("\(accessibilityPrefix)-amount-error")
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
-            }
-        }
-        .onAppear {
-            if let existing = amountMg {
-                rawText = "\(existing)"
-            }
-        }
-        .onChange(of: amountMg) { newValue in
-            let expected = newValue.map(String.init) ?? ""
-            if newValue != nil && rawText != expected {
-                rawText = expected
-            } else if newValue == nil && Self.parseEnteredAmountMg(rawText) != nil {
-                rawText = ""
             }
         }
     }

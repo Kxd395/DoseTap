@@ -72,8 +72,8 @@ extension MorningCheckInViewModel {
         let doseEvents = sessionRepo.fetchDoseEvents(forSessionDate: sessionDate)
 
         // Never prefill planned or default mg into unconfirmed dose reconciliation fields.
-        let recordedDose1 = Self.parseDoseAmount(from: doseEvents, eventType: "dose1").map(Self.normalizedDoseAmount)
-        let recordedDose2 = Self.parseDoseAmount(from: doseEvents, eventType: "dose2").map(Self.normalizedDoseAmount)
+        let recordedDose1 = Self.parseDoseAmount(from: doseEvents, eventType: "dose1")
+        let recordedDose2 = Self.parseDoseAmount(from: doseEvents, eventType: "dose2")
 
         loggedDose1Time = doseLog?.dose1Time
         loggedDose2Time = doseLog?.dose2Time
@@ -94,10 +94,8 @@ extension MorningCheckInViewModel {
         reconcileDose2Time = nil
         hasUnconfirmedDose1Draft = false
         hasUnconfirmedDose2Draft = false
-        reconcileDose1AmountMg = recordedDose1
-        reconcileDose2AmountMg = recordedDose2
-        didConfirmDose1Amount = false
-        didConfirmDose2Amount = false
+        dose1AmountEntry = DoseAmountEntry(amountMg: recordedDose1, confirmed: false)
+        dose2AmountEntry = DoseAmountEntry(amountMg: recordedDose2, confirmed: false)
         dose2Reconciliation = .leaveAsIs
     }
 
@@ -124,6 +122,11 @@ extension MorningCheckInViewModel {
         let firstSkipped = loggedDose1Time == nil && !loggedDose1Skipped && dose1Reconciliation == .skipped
         let second = !firstSkipped && !loggedDose1Skipped && loggedDose2Time == nil && !loggedDose2Skipped && dose2Reconciliation == .taken ? reconcileDose2Time : nil
         let secondUnknown = !firstSkipped && !loggedDose1Skipped && loggedDose2Time == nil && !loggedDose2Skipped && dose2Reconciliation == .takenUnknownTime
+        if ((first != nil || firstUnknown) && dose1AmountEntry.hasInvalidText)
+            || ((second != nil || secondUnknown) && dose2AmountEntry.hasInvalidText) {
+            return .failed(.init(operation: .reconcileDoseState, code: .precondition, stage: .preflight,
+                                 detail: DoseAmountEntry.correction))
+        }
         let availableFirst = loggedDose1Time ?? first
         if [first, second].compactMap({ $0 }).contains(where: { !$0.timeIntervalSince1970.isFinite || $0 > now }) {
             return .failed(.init(operation: .reconcileDoseState, code: .precondition, stage: .preflight,
@@ -149,8 +152,8 @@ extension MorningCheckInViewModel {
         }
 
         // M4: Only persist amount_mg if the user explicitly confirmed/entered an amount.
-        let confirmedDose1Amount = didConfirmDose1Amount ? reconcileDose1AmountMg.map(Self.normalizedDoseAmount) : nil
-        let confirmedDose2Amount = didConfirmDose2Amount ? reconcileDose2AmountMg.map(Self.normalizedDoseAmount) : nil
+        let confirmedDose1Amount = dose1AmountEntry.confirmedAmountMg
+        let confirmedDose2Amount = dose2AmountEntry.confirmedAmountMg
 
         var lastMutation: MedicationMutationResult?
         if firstSkipped {
@@ -241,11 +244,7 @@ extension MorningCheckInViewModel {
         let amount = DosePatternPresentation.recordedAmountMg(event) else {
             return nil
         }
-        return Int(amount.rounded())
-    }
-
-    static func normalizedDoseAmount(_ value: Int) -> Int {
-        max(250, min(maxDoseAmountMg, value))
+        return Int(exactly: amount)
     }
 
     var normalizedDose2ReasonNotes: String? {
