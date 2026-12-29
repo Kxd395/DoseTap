@@ -90,11 +90,11 @@ public enum SupplyEstimateEngine {
         timeZone: TimeZone = .current
     ) -> SupplyEstimate {
         let clampedLead = max(0, min(365, leadDays))
-        let currentPlan = supply.activeDosePlan(on: todayDay) ?? supply.currentDosePlan
-        let planD1 = currentPlan?.dose1Mg ?? SupplyQuantity.referenceDoseMg
-        let planD2 = currentPlan?.dose2Mg ?? SupplyQuantity.referenceDoseMg
-        let usesDefaultPlan = (currentPlan == nil)
-        let nightlyCurrent = max(250, planD1 + planD2)
+        let currentPlan = supply.activeDosePlan(on: todayDay)
+        // Nonoptional result fields stay zero for .needsCheck and never drive a forecast.
+        let planD1 = currentPlan?.dose1Mg ?? 0
+        let planD2 = currentPlan?.dose2Mg ?? 0
+        let usesDefaultPlan = false
 
         let isDeliveryLate: Bool = {
             guard let wf = supply.refillWorkflow, wf.phase == .deliveryExpected,
@@ -133,7 +133,7 @@ public enum SupplyEstimateEngine {
             return nil
         }()
 
-        guard let anchor else {
+        func needsCheck(_ reason: String) -> SupplyEstimate {
             return SupplyEstimate(
                 status: .needsCheck,
                 estimatedOpenBottleMg: nil,
@@ -141,8 +141,8 @@ public enum SupplyEstimateEngine {
                 estimatedTotalMg: 0,
                 nightsLeft: 0,
                 openBottleNightsLeft: nil,
-                firstShortDay: todayDay,
-                callByDay: todayDay,
+                firstShortDay: "",
+                callByDay: "",
                 leadDays: clampedLead,
                 isCallDueToday: false,
                 isAtLeast: true,
@@ -154,13 +154,17 @@ public enum SupplyEstimateEngine {
                 lossesSubtractedMg: 0,
                 anchorDay: nil,
                 anchorDate: nil,
-                anchorDescription: "No supply check or confirmed bottle balance recorded yet.",
-                missingNotes: ["Check your supply to start an estimate"],
+                anchorDescription: reason,
+                missingNotes: [reason],
                 planDose1Mg: planD1,
                 planDose2Mg: planD2,
                 usesDefaultPlan: usesDefaultPlan
             )
         }
+
+        guard let currentPlan, currentPlan.isValid else { return needsCheck("Enter your prescribed amounts to estimate supply.") }
+        guard let anchor else { return needsCheck("Check your supply to start an estimate.") }
+        let nightlyCurrent = currentPlan.nightlyTotalMg
 
         var anchorDay: String
         var anchorDate: Date
@@ -225,9 +229,9 @@ public enum SupplyEstimateEngine {
                     openIsNotSure = (level == .notSure)
                 } else {
                     let balance = supply.remainingBottleMg(newerOpening.id)
-                    openMg = balance ?? SupplyQuantity.xywavBottleMg
+                    openMg = balance
                     if balance != nil { balanceBottleID = newerOpening.id }
-                    openIsNotSure = false
+                    openIsNotSure = balance == nil
                 }
                 anchorDay = SupplyCivilDay.dosingNightDay(for: newerOpening.openedAt, in: timeZone)
                 anchorDate = newerOpening.openedAt
@@ -240,16 +244,16 @@ public enum SupplyEstimateEngine {
         if openIsNotSure { missingNotes.append("Open bottle amount not sure (excluded from call-by)") }
         if sealedCount == nil { missingNotes.append("Sealed bottle count not sure (excluded from call-by)") }
 
-        if sealedCount == nil && openMg == nil {
+        if (sealedCount == nil || openIsNotSure) && (sealedCount ?? 0) == 0 && (openMg ?? 0) == 0 {
             return SupplyEstimate(
                 status: .needsCheck,
                 estimatedOpenBottleMg: nil,
-                estimatedSealedBottles: nil,
+                estimatedSealedBottles: sealedCount,
                 estimatedTotalMg: 0,
                 nightsLeft: 0,
                 openBottleNightsLeft: nil,
-                firstShortDay: todayDay,
-                callByDay: todayDay,
+                firstShortDay: "",
+                callByDay: "",
                 leadDays: clampedLead,
                 isCallDueToday: false,
                 isAtLeast: true,
@@ -314,9 +318,11 @@ public enum SupplyEstimateEngine {
 
         for offset in 0...elapsedDays {
             guard let day = SupplyCivilDay.addDays(offset, to: anchorDay) else { break }
-            let dayPlan = supply.activeDosePlan(on: day)
-            let d1Plan = dayPlan?.dose1Mg ?? planD1
-            let d2Plan = dayPlan?.dose2Mg ?? planD2
+            guard let dayPlan = supply.activeDosePlan(on: day), dayPlan.isValid else {
+                return needsCheck("Check supply again. The plan does not cover every night since the last check.")
+            }
+            let d1Plan = dayPlan.dose1Mg
+            let d2Plan = dayPlan.dose2Mg
 
             var nightUsageMg = 0
             if let record = recordsByDay[day], record.hasAnyRecord {
@@ -330,7 +336,10 @@ public enum SupplyEstimateEngine {
                 }
                 if record.dose2Taken {
                     let countsForAnchor = !isAnchorDay || record.dose2OccurredAt.map { $0 >= anchorDate } ?? true
-                    if countsForAnchor { nightUsageMg += record.dose2AmountMg ?? d2Plan }
+                    if countsForAnchor {
+                        guard record.dose2AmountMg != nil || d2Plan > 0 else { return needsCheck("Dose 2 amount unknown.") }
+                        nightUsageMg += record.dose2AmountMg ?? d2Plan
+                    }
                 } else if !record.dose2Skipped && !record.dose1Skipped && day < todayDay && d2Plan > 0 {
                     // S3: completed past night with Dose 1 logged and Dose 2 unresolved -> assume Dose 2 used (errs early).
                     nightUsageMg += d2Plan
@@ -338,7 +347,8 @@ public enum SupplyEstimateEngine {
                 }
                 // Explicit dose1Skipped / dose2Skipped subtracts 0 mg.
                 for extra in record.extraDosesMg {
-                    nightUsageMg += extra ?? d1Plan
+                    guard let extra else { return needsCheck("Extra dose amount unknown.") }
+                    nightUsageMg += extra
                 }
             } else if day < todayDay {
                 // D1: completed night with no record at all -> assume planned doses used (errs early).

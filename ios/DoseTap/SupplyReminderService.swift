@@ -141,9 +141,8 @@ final class SupplyReminderService: ObservableObject {
             calendar.timeZone = zone
             let receivedDay = min(calendar.startOfDay(for: receivedAt), currentNow)
             try value.recordDeliveryArrived(count: count, receivedAt: receivedDay, recordedAt: currentNow, now: currentNow)
-            if updateReminderToSuggested {
-                let today = SupplyCivilDay.dayString(for: currentNow, in: zone)
-                let nights = (try? repository.supplyNightDoseRecords()) ?? []
+            if updateReminderToSuggested, let nights = try? repository.supplyNightDoseRecords() {
+                let today = SupplyCivilDay.dosingNightDay(for: currentNow, in: zone)
                 let lead = value.reminder?.current.leadDays ?? SupplyEstimateEngine.defaultLeadDays
                 let updatedEst = SupplyEstimateEngine.estimate(supply: value, nightRecords: nights, todayDay: today, now: currentNow, leadDays: lead, timeZone: zone)
                 if updatedEst.status == .available, let parts = SupplyCivilDay.dateComponents(from: updatedEst.callByDay) {
@@ -319,6 +318,13 @@ final class SupplyReminderService: ObservableObject {
                     generation: generation,
                     requestPermission: requestPermission
                 )
+                return
+            }
+            if entry.mode == .beforeRunningOut && estimate?.status != .available {
+                cancelPending()
+                status = "Needs attention. Check your supply and prescribed amounts to estimate a reminder date."
+                await reconcileFollowUp(backup: loaded, primaryFireDate: nil, hour: entry.hour, minute: entry.minute,
+                                        zone: zone, generation: generation, requestPermission: requestPermission)
                 return
             }
             guard let resolved = resolveFireDate(for: entry, estimate: estimate, zone: zone) else {

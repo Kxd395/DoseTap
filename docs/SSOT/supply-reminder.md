@@ -50,7 +50,7 @@ recovery, accessibility and owner acceptance remain distinct from automated test
 ## Bottle tracking extension (DOSETAP-77)
 
 See [local bottle tracking](bottle-tracking.md) for the complete contract.
-Reported receipts default to three unopened bottles, editable from 1–100. Receipt
+Reported receipts require an explicit count from 1 to 100. Receipt
 entry opens nothing. An explicit tracked opening reduces unopened stock and replaces
 the displayed active opening without claiming the previous bottle was empty.
 Undo retains source history and restores stock; legacy openings are never assigned
@@ -72,7 +72,9 @@ receipts, openings and void history. Export's `supplyStateJSON` uses
   and **Tomorrow** actions.
 - **Before running out mode & timezone pinning (D2):** `SupplyReminderDateMode.beforeRunningOut`
   computes the reminder date as `firstShortDay - leadDays` (default 7 days at 9:00 AM,
-  editable) from `SupplyEstimateEngine` and pins `timeZonePolicy = entered-time-zone-v1` so
+  editable). The preview uses the edited lead time. Without a forecast the user
+  can choose a calendar reminder. The calculation takes its first short day from
+  `SupplyEstimateEngine` and pins `timeZonePolicy = entered-time-zone-v1` so
   travel does not shift the call-by reminder. Manually entered dates are never moved later;
   when the current estimate suggests an earlier call-by date, Settings offers **Use earlier
   date**.

@@ -52,6 +52,35 @@ final class SupplyReminderServiceTests: XCTestCase {
         SupplyReminderEntry(year: 2035, month: 10, day: 4, hour: 9, minute: 0)
     }
 
+    func testDeferredSupplyPlanDoesNotSchedulePlaceholderDate() async throws {
+        let client = Client(), repo = SessionRepository(storage: EventStorage.inMemory())
+        let service = SupplyReminderService(repository: repo, client: client)
+        var reminder = entry()
+        reminder.mode = .beforeRunningOut
+        _ = await service.save(reminder)
+        _ = await service.recordDeliveryArrived(count: 2, receivedAt: Date(), updateReminderToSuggested: true)
+        XCTAssertEqual(try repo.loadSupply().effectiveSealedBottleCount, 2)
+        XCTAssertEqual(service.estimate?.status, .needsCheck)
+        XCTAssertNil(service.scheduledFireDate)
+        XCTAssertTrue(client.requests.isEmpty)
+        XCTAssertFalse(service.isReminderDue)
+    }
+
+    func testSupplyPlanRequiresBothAmountsOrExplicitSingleDose() {
+        var plan = SupplyPlanDraft()
+        XCTAssertTrue(plan.isDeferred)
+        plan.first = "3.125"
+        XCTAssertFalse(plan.isDeferred)
+        XCTAssertNil(plan.amounts)
+        plan.second = "2.0001"
+        XCTAssertNil(plan.amounts)
+        plan.second = "2,25"
+        XCTAssertEqual(plan.amounts?.first, 3125)
+        XCTAssertEqual(plan.amounts?.second, 2250)
+        plan.singleDose = true
+        XCTAssertEqual(plan.amounts?.second, 0)
+    }
+
     func testReplaceRetryHandledAndDisableOnlyTouchSupplyRole() async throws {
         let client = Client()
         client.requests["dosetap_dose2_alarm"] = UNNotificationRequest(identifier: "dosetap_dose2_alarm",

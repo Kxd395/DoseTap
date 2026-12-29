@@ -5,6 +5,28 @@ final class SupplyEstimatorTests: XCTestCase {
     private let utc = TimeZone(secondsFromGMT: 0)!
     private let iso = ISO8601DateFormatter()
 
+    func testEstimateRequiresEffectivePlanAndKnownStock() throws {
+        let now = try XCTUnwrap(iso.date(from: "2026-07-01T14:00:00Z"))
+        var supply = SupplyBackup()
+        func estimate(_ day: String) -> SupplyEstimate {
+            SupplyEstimateEngine.estimate(supply: supply, nightRecords: [], todayDay: day, now: now, timeZone: utc)
+        }
+        try supply.startFullXYWAVBottle(id: UUID(), receiptID: nil, openedAt: now, recordedAt: now, now: now)
+        let noPlan = estimate("2026-07-01")
+        XCTAssertEqual(noPlan.status, .needsCheck)
+        XCTAssertFalse(noPlan.isCallDueToday)
+        XCTAssertNil(noPlan.openBottleNightsLeft)
+        XCTAssertEqual(noPlan.nightlyPlanMg, 0)
+        try supply.recordDosePlan(.init(dose1Mg: 3_125, dose2Mg: 0, effectiveDay: "2026-07-02", recordedAt: now), now: now)
+        XCTAssertNil(supply.activeDosePlan(on: "2026-07-01"))
+        XCTAssertEqual(estimate("2026-07-01").status, .needsCheck)
+        XCTAssertEqual(estimate("2026-07-02").status, .needsCheck, "Do not backfill the missing first night")
+        try supply.recordShelfCheck(.init(checkedAt: now, checkedDay: "2026-07-01", recordedAt: now,
+            sealedBottleCount: 0, openBottle: .notSure),
+            plan: .init(dose1Mg: 3_125, dose2Mg: 0, effectiveDay: "2026-07-01", recordedAt: now), now: now)
+        XCTAssertEqual(estimate("2026-07-01").status, .needsCheck)
+    }
+
     func testOpeningDoesNotChargeBothPreparationAndOverlappingNightlyUse() throws {
         let start = try XCTUnwrap(iso.date(from: "2026-07-01T22:00:00Z"))
         let prepTime = start.addingTimeInterval(60), doseTime = start.addingTimeInterval(120)
@@ -12,6 +34,7 @@ final class SupplyEstimatorTests: XCTestCase {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = utc
         var supply = SupplyBackup()
+        try supply.recordDosePlan(.init(dose1Mg: 4_500, dose2Mg: 4_500, effectiveDay: "2026-07-01", recordedAt: start), now: start)
         try supply.receiveBottles(id: receipt, count: 1, receivedAt: start, recordedAt: start, now: start)
         try supply.startFullXYWAVBottle(id: bottle, receiptID: receipt, openedAt: start,
             recordedAt: start, now: start, calendar: calendar)
@@ -54,6 +77,7 @@ final class SupplyEstimatorTests: XCTestCase {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = utc
         var supply = SupplyBackup()
+        try supply.recordDosePlan(.init(dose1Mg: 4_500, dose2Mg: 4_500, effectiveDay: "2026-07-01", recordedAt: start), now: start)
         try supply.receiveBottles(id: receipt, count: 1, receivedAt: start, recordedAt: start, now: start)
         try supply.startFullXYWAVBottle(id: bottle, receiptID: receipt, openedAt: start,
             recordedAt: start, now: start, calendar: calendar)
@@ -266,6 +290,7 @@ final class SupplyEstimatorTests: XCTestCase {
         let dose1Time = iso.date(from: "2026-07-01T22:00:00Z")!
         let dose2Time = iso.date(from: "2026-07-02T02:35:00Z")!
         var supply = SupplyBackup()
+        try supply.recordDosePlan(.init(dose1Mg: 4_500, dose2Mg: 4_500, effectiveDay: "2026-07-01", recordedAt: dose1Time), now: dose2Time)
         try supply.startFullXYWAVBottle(id: UUID(), receiptID: nil, openedAt: openedAt230, recordedAt: openedAt230, now: dose2Time)
         let records = [
             SupplyNightDoseRecord(sessionDay: "2026-07-01", dose1Taken: true, dose1OccurredAt: dose1Time, dose2Taken: true, dose2OccurredAt: dose2Time)

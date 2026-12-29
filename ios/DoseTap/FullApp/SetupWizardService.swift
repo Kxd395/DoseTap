@@ -29,10 +29,11 @@ struct SleepScheduleConfig: Codable {
 
 struct WizardMedicationConfig: Codable {
     var medicationName: String = "XYWAV"
-    var doseMgDose1: Int = 4500
-    var doseMgDose2: Int = 4500
-    var dosesPerBottle: Int = 20
-    var bottleMgTotal: Int = 90000
+    // Retain legacy values on decode. New setup stores supply separately, only after confirmation.
+    var doseMgDose1: Int?
+    var doseMgDose2: Int?
+    var dosesPerBottle: Int?
+    var bottleMgTotal: Int?
 }
 
 struct DoseWindowConfig: Codable {
@@ -178,6 +179,13 @@ class SetupWizardService: ObservableObject {
         validateCurrentStep()
     }
     
+    private func saveLegacyConfiguration() throws {
+        #if !DOSETAP_IPHONE_ONLY
+        let data = try JSONEncoder().encode(userConfig)
+        UserDefaults.standard.set(data, forKey: "DoseTapUserConfig")
+        #endif
+    }
+
     func completeSetup() {
         isLoading = true
         
@@ -187,9 +195,8 @@ class SetupWizardService: ObservableObject {
                 userConfig.setupCompleted = true
                 userConfig.setupCompletedAt = Date()
                 
-                // Persist to UserDefaults (later syncs with SQLite EventStorage)
-                let data = try JSONEncoder().encode(userConfig)
-                UserDefaults.standard.set(data, forKey: "DoseTapUserConfig")
+                // Apply the live settings below. Only the developer edition retains the legacy wizard blob.
+                try saveLegacyConfiguration()
                 UserDefaults.standard.set(true, forKey: Self.setupCompletedKey)
                 UserDefaults.standard.set(userConfig.setupCompletedAt, forKey: "setup_completed_at")
 
