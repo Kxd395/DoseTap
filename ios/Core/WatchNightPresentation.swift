@@ -37,7 +37,7 @@ public enum WatchDoseControl: Equatable, Sendable {
     case waitingBeforeWindow(opensAt: Date, remaining: TimeInterval)
     case dose2Available(closesAt: Date, remaining: TimeInterval, isNearClose: Bool)
     case requiresPhone(WatchHandoffReason, closedAt: Date? = nil, elapsedPastClose: TimeInterval? = nil)
-    case completedTaken(dose2At: Date, intervalSeconds: TimeInterval?)
+    case completedTaken(dose2At: Date?, intervalSeconds: TimeInterval?)
     case completedSkipped
     case completedCheckIn
     case finalizing
@@ -224,41 +224,26 @@ public struct WatchNightPresentation: Equatable, Sendable {
             )
         }
 
-        // Handle recorded Dose 1 with unknown time before phase calculation.
-        if snapshot.dose1Recorded && snapshot.dose1TimeUnknown
-            && snapshot.dose2Time == nil && !snapshot.dose2Skipped && !snapshot.checkInCompleted {
-            return WatchNightPresentation(
-                syncState: syncState,
-                canSendMedication: false,
-                phase: nil,
-                canonicalContext: nil,
-                phaseTitle: "Dose 1 time needs review",
-                countdownTarget: nil,
-                countdownRemainingSeconds: nil,
-                opensAt: nil,
-                closesAt: nil,
-                doseControl: .requiresPhone(.dose1TimeUnknown),
-                snoozeControl: .hidden,
-                skipControl: .hidden,
-                showSkipButtonInUI: false,
-                bathroomTile: bathroomTile,
-                isDeepNight: snapshot.nightModeActive
-            )
-        }
+        let dose1TimeUnknown = snapshot.dose1TimeUnknown || (snapshot.dose1Recorded && snapshot.dose1Time == nil)
+        let dose2TimeUnknown = snapshot.dose2TimeUnknown || (snapshot.dose2Recorded && snapshot.dose2Time == nil)
+        let measurableDose1 = dose1TimeUnknown ? nil : snapshot.dose1Time
+        let measurableDose2 = dose2TimeUnknown ? nil : snapshot.dose2Time
 
         let config = DoseWindowConfig(maxSnoozes: snapshot.maxSnoozes)
         let calculator = DoseWindowCalculator(config: config, now: { now })
         let context = calculator.context(
-            dose1At: snapshot.dose1Time,
-            dose2TakenAt: snapshot.dose2Time,
+            dose1At: measurableDose1,
+            dose2TakenAt: measurableDose2,
             dose2Skipped: snapshot.dose2Skipped,
             snoozeCount: snapshot.snoozeCount,
             wakeFinalAt: snapshot.wakeFinalTime,
-            checkInCompleted: snapshot.checkInCompleted
+            checkInCompleted: snapshot.checkInCompleted,
+            dose1TimeUnknown: dose1TimeUnknown,
+            dose2TimeUnknown: dose2TimeUnknown
         )
 
-        let opensAt = snapshot.dose1Time?.addingTimeInterval(Double(config.minIntervalMin) * 60)
-        let closesAt = snapshot.dose1Time?.addingTimeInterval(Double(config.maxIntervalMin) * 60)
+        let opensAt = measurableDose1?.addingTimeInterval(Double(config.minIntervalMin) * 60)
+        let closesAt = measurableDose1?.addingTimeInterval(Double(config.maxIntervalMin) * 60)
 
         let phaseTitle: String
         let countdownTarget: Date?
@@ -267,6 +252,10 @@ public struct WatchNightPresentation: Equatable, Sendable {
         switch context.phase {
         case .noDose1:
             phaseTitle = "Ready for Dose 1"
+            countdownTarget = nil
+            countdownRemaining = nil
+        case .dose1TimeUnknown:
+            phaseTitle = "Dose 1 time needs review"
             countdownTarget = nil
             countdownRemaining = nil
         case .beforeWindow:
@@ -310,7 +299,9 @@ public struct WatchNightPresentation: Equatable, Sendable {
         let canonicalSkipState = context.skip
         let canonicalSnoozeState = context.snooze
 
-        if !canSendMedication {
+        let effectiveCanSendMedication = canSendMedication && context.phase != .dose1TimeUnknown
+
+        if !effectiveCanSendMedication {
             let blockedMessage: String
             switch syncState {
             case .checking:
@@ -319,16 +310,20 @@ public struct WatchNightPresentation: Equatable, Sendable {
                 doseControl = .phoneRequired(message: "Time zone changed — syncing with iPhone.")
             default:
                 blockedMessage = "iPhone required · Nothing can be recorded from the watch right now."
-                // Keep completed/finalizing informational states visible even offline.
+                // Keep completed/finalizing/unknown informational states visible even offline.
                 switch context.phase {
+                case .dose1TimeUnknown:
+                    doseControl = .requiresPhone(.dose1TimeUnknown)
                 case .completed:
                     if snapshot.checkInCompleted {
                         doseControl = .completedCheckIn
                     } else if snapshot.dose2Skipped {
                         doseControl = .completedSkipped
-                    } else if let d2 = snapshot.dose2Time {
-                        let interval = snapshot.dose1Time.map { d2.timeIntervalSince($0) }
-                        doseControl = .completedTaken(dose2At: d2, intervalSeconds: interval)
+                    } else if snapshot.dose2Recorded || measurableDose2 != nil {
+                        let interval: TimeInterval? = (measurableDose1 != nil && measurableDose2 != nil)
+                            ? measurableDose2!.timeIntervalSince(measurableDose1!)
+                            : nil
+                        doseControl = .completedTaken(dose2At: measurableDose2, intervalSeconds: interval)
                     } else {
                         doseControl = .phoneRequired(message: blockedMessage)
                     }
@@ -351,6 +346,12 @@ public struct WatchNightPresentation: Equatable, Sendable {
                 }
                 snoozeControl = .hidden
                 skipControl = mapSkip(canonicalSkipState, isClosed: false)
+                showSkipButtonInUI = false
+
+            case .dose1TimeUnknown:
+                doseControl = .requiresPhone(.dose1TimeUnknown)
+                snoozeControl = .hidden
+                skipControl = .hidden
                 showSkipButtonInUI = false
 
             case .beforeWindow:
@@ -414,9 +415,11 @@ public struct WatchNightPresentation: Equatable, Sendable {
                     doseControl = .completedCheckIn
                 } else if snapshot.dose2Skipped {
                     doseControl = .completedSkipped
-                } else if let d2 = snapshot.dose2Time {
-                    let interval = snapshot.dose1Time.map { d2.timeIntervalSince($0) }
-                    doseControl = .completedTaken(dose2At: d2, intervalSeconds: interval)
+                } else if snapshot.dose2Recorded || measurableDose2 != nil {
+                    let interval: TimeInterval? = (measurableDose1 != nil && measurableDose2 != nil)
+                        ? measurableDose2!.timeIntervalSince(measurableDose1!)
+                        : nil
+                    doseControl = .completedTaken(dose2At: measurableDose2, intervalSeconds: interval)
                 } else {
                     doseControl = .completedCheckIn
                 }
@@ -434,7 +437,7 @@ public struct WatchNightPresentation: Equatable, Sendable {
 
         return WatchNightPresentation(
             syncState: syncState,
-            canSendMedication: canSendMedication,
+            canSendMedication: effectiveCanSendMedication,
             phase: context.phase,
             canonicalContext: context,
             phaseTitle: phaseTitle,

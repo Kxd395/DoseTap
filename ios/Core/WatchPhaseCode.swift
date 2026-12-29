@@ -2,6 +2,7 @@ import Foundation
 
 public enum WatchPhaseCode: String, Codable, Equatable, Sendable, CaseIterable {
     case noDose1
+    case dose1TimeUnknown
     case beforeWindow
     case active
     case nearClose
@@ -12,6 +13,7 @@ public enum WatchPhaseCode: String, Codable, Equatable, Sendable, CaseIterable {
     public init(_ phase: DoseWindowPhase) {
         switch phase {
         case .noDose1: self = .noDose1
+        case .dose1TimeUnknown: self = .dose1TimeUnknown
         case .beforeWindow: self = .beforeWindow
         case .active: self = .active
         case .nearClose: self = .nearClose
@@ -24,6 +26,7 @@ public enum WatchPhaseCode: String, Codable, Equatable, Sendable, CaseIterable {
     public var phase: DoseWindowPhase {
         switch self {
         case .noDose1: return .noDose1
+        case .dose1TimeUnknown: return .dose1TimeUnknown
         case .beforeWindow: return .beforeWindow
         case .active: return .active
         case .nearClose: return .nearClose

@@ -56,13 +56,17 @@ public struct HistoryDoseChange: Equatable, Sendable {
             guard let dose1 = first.first, dose1.eventType == "dose1" else {
                 return "Record the actual Dose 1 first; its time cannot be inferred."
             }
-            guard second.allSatisfy({ $0.timestamp >= dose1.timestamp }) else { return "Dose 2 cannot precede Dose 1." }
+            if !Self.hasUnknownTime(dose1) {
+                guard second.allSatisfy({ Self.hasUnknownTime($0) || $0.timestamp >= dose1.timestamp }) else { return "Dose 2 cannot precede Dose 1." }
+            }
         }
         if !extras.isEmpty {
             guard let dose2 = second.first, dose2.eventType == "dose2" else {
                 return "Extra doses require a recorded Dose 1 and Dose 2. Correct dependent records first."
             }
-            guard extras.allSatisfy({ $0.timestamp >= dose2.timestamp }) else { return "An extra dose cannot precede Dose 2." }
+            if !Self.hasUnknownTime(dose2) {
+                guard extras.allSatisfy({ Self.hasUnknownTime($0) || $0.timestamp >= dose2.timestamp }) else { return "An extra dose cannot precede Dose 2." }
+            }
         }
         return nil
     }
@@ -71,10 +75,18 @@ public struct HistoryDoseChange: Equatable, Sendable {
         guard !remove else { return false }
         if eventType == "extra_dose" { return true }
         if eventType == "dose1_skipped" || eventType == "dose2_skipped" { return false }
-        let first = eventType == "dose1" ? timestamp : existing.first(where: { $0.eventType == "dose1" })?.timestamp
-        let second = eventType == "dose2" ? timestamp : existing.first(where: { $0.eventType == "dose2" })?.timestamp
+        let existingFirst = existing.first(where: { $0.eventType == "dose1" })
+        let existingSecond = existing.first(where: { $0.eventType == "dose2" })
+        let first: Date? = eventType == "dose1" ? timestamp : (existingFirst.flatMap { Self.hasUnknownTime($0) ? nil : $0.timestamp })
+        let second: Date? = eventType == "dose2" ? timestamp : (existingSecond.flatMap { Self.hasUnknownTime($0) ? nil : $0.timestamp })
         guard let first, let second else { return false }
         return MedicationTiming.classify(dose1: first, dose2: second) != .inWindow
+    }
+
+    private static func hasUnknownTime(_ event: StoredDoseEvent) -> Bool {
+        guard let metadata = event.metadata,
+              let object = try? JSONSerialization.jsonObject(with: Data(metadata.utf8)) as? [String: Any] else { return false }
+        return (object["time_precision"] as? String) == "unknown"
     }
 }
 
