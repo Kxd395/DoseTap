@@ -300,7 +300,7 @@ struct StatusCard: View {
 
     private var statusTitle: String {
         switch status {
-        case .noDose1: return "Ready for Dose 1"
+        case .noDose1: return "Dose 1 Not Recorded"
         case .dose1TimeUnknown: return "Dose 1 Time Unconfirmed"
         case .beforeWindow: return "Waiting for Window"
         case .active: return "Window Open"
@@ -313,12 +313,12 @@ struct StatusCard: View {
 
     private var statusDescription: String {
         switch status {
-        case .noDose1: return "Take Dose 1 to start your session"
+        case .noDose1: return "Record Dose 1 after it has been taken"
         case .dose1TimeUnknown: return "Confirm Dose 1 time or record Dose 2 in Edit tonight's doses"
         case .beforeWindow: return "Dose 2 window opens in \(TimeIntervalMath.formatMinutes(150))"
-        case .active: return "Take Dose 2 now"
+        case .active: return "Planned Dose 2 window is open"
         case .nearClose: return "Less than \(TimeIntervalMath.formatMinutes(15)) remaining!"
-        case .closed: return "Window ended — record what actually happened"
+        case .closed: return "Window ended. Record what actually happened."
         case .completed: return "Dose 2 outcome recorded"
         case .finalizing: return "Complete morning check-in"
         }
@@ -356,7 +356,7 @@ struct TimeUntilWindowCard: View {
                 .foregroundColor(.orange)
                 .monospacedDigit()
 
-            Text("Take Dose 2 after \(formatWindowOpenTime)")
+            Text("Dose 2 window opens at \(formatWindowOpenTime)")
                 .font(.caption)
                 .foregroundColor(.secondary)
         }

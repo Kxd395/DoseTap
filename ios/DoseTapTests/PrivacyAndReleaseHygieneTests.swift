@@ -27,7 +27,31 @@ final class PrivacyAndReleaseHygieneTests: XCTestCase {
         )
     }
 
+    func testTimelineAndSpokenStatusDescribeRecordsWithoutInstructingAdministration() {
+        let first = Date(timeIntervalSince1970: 1_800_000_000)
+        for status in [DoseStatus.noDose1, .beforeWindow, .active, .nearClose, .closed, .dose1TimeUnknown] {
+            for preDose in [false, true] {
+                let copy = LiveNextActionCard.copy(status: status, isFinalizing: false,
+                    isPreDoseLogging: preDose, wakeLoggedAt: nil, eventCount: 1,
+                    awaitingRolloverMessage: nil, measurableDose1Time: status == .noDose1 ? nil : first)
+                let spoken = CompactStatusCard.accessibilityLabel(for: status, isSkipped: false, hasDose2: false)
+                let hint = CompactStatusCard.accessibilityHint(for: status)
+                for text in [copy.headline, copy.detail, spoken, hint] {
+                    XCTAssertFalse(text.localizedCaseInsensitiveContains("take dose"), text)
+                    XCTAssertFalse(text.localizedCaseInsensitiveContains("take your"), text)
+                    XCTAssertFalse(text.localizedCaseInsensitiveContains("double tap"), text)
+                    XCTAssertFalse(text.localizedCaseInsensitiveContains("sleep window"), text)
+                }
+            }
+        }
+        XCTAssertFalse(Card2BodySubstances.plannedAmountHelp.localizedCaseInsensitiveContains("prefill"))
+        XCTAssertTrue(Card2BodySubstances.plannedAmountHelp.contains("Morning Check-In"))
+    }
+
     func testReleaseModeOmitsUnsupportedWHOOPPromptsWhilePreservingDebugScope() {
+        XCTAssertFalse(LiveSleepTimelineView.sourcePrompt(whoopAvailable: false).contains("WHOOP"))
+        XCTAssertTrue(LiveSleepTimelineView.sourcePrompt(whoopAvailable: false).contains("Apple Health"))
+        XCTAssertTrue(LiveSleepTimelineView.sourcePrompt(whoopAvailable: true).contains("WHOOP"))
         let model = makeModel()
 
         let releaseStates = model.buildIntegrationStates(healthMatches: 0, whoopMatches: 0, whoopAvailable: false)

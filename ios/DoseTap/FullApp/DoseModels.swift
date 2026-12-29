@@ -48,8 +48,8 @@ import DoseCore
 extension DoseWindowContext {
     public var primaryCTA: String {
         switch primary {
-        case .takeNow: return "Take Dose 2"
-        case .takeBeforeWindowEnds(let rem): return "Take Dose 2 (\(Int(rem/60))m left)"
+        case .takeNow: return "Record Dose 2"
+        case .takeBeforeWindowEnds(let rem): return "Record Dose 2 (\(Int(rem/60))m left)"
         case .waitingUntilEarliest(let rem): return "Wait (\(Int(rem/60))m left)"
         case .resolveExpiredRecord: return "Complete Dose 2 Record"
         case .disabled(let reason): return reason

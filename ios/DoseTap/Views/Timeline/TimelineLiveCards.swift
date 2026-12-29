@@ -49,14 +49,14 @@ struct LiveNextActionCard: View {
             let countLabel = eventCount > 0 ? "\(eventCount) logged event\(eventCount == 1 ? "" : "s")" : "pre-dose logging"
             return Copy(
                 headline: "Pre-Dose Tracking Active",
-                detail: "You already have \(countLabel). Take Dose 1 to unlock dose-window guidance while keeping those events attached to tonight."
+                detail: "Tonight includes \(countLabel). Recording Dose 1 keeps those events with this night."
             )
         }
         switch status {
         case .noDose1:
             return Copy(
-                headline: "Next Action: Take Dose 1",
-                detail: "Take Dose 1 when you're ready to begin. Pre-dose events can still be logged before the session formally starts."
+                headline: "Record Dose 1",
+                detail: "Log Dose 1 after you have taken it. You can record events before Dose 1."
             )
         case .dose1TimeUnknown:
             return Copy(
@@ -71,17 +71,17 @@ struct LiveNextActionCard: View {
             } else {
                 detail = "Confirm Dose 1 time in Edit tonight's doses to calculate the Dose 2 window."
             }
-            return Copy(headline: "Next Action: Wait for Dose 2 Window", detail: detail)
+            return Copy(headline: "Before the Dose 2 Window", detail: detail)
         case .active, .nearClose:
             let detail: String
             if let dose1 = measurableDose1Time {
                 let windowOpen = dose1.addingTimeInterval(150 * 60)
                 let windowClose = dose1.addingTimeInterval(240 * 60)
-                detail = "Sleep window: \(windowOpen.formatted(date: .omitted, time: .shortened)) - \(windowClose.formatted(date: .omitted, time: .shortened))."
+                detail = "Planned Dose 2 window: \(windowOpen.formatted(date: .omitted, time: .shortened)) - \(windowClose.formatted(date: .omitted, time: .shortened))."
             } else {
                 detail = "Confirm Dose 1 time in Edit tonight's doses to calculate the Dose 2 window."
             }
-            return Copy(headline: "Next Action: Take Dose 2", detail: detail)
+            return Copy(headline: "Dose 2 Window", detail: detail)
         case .closed:
             let detail: String
             if let dose1 = measurableDose1Time {
@@ -92,7 +92,7 @@ struct LiveNextActionCard: View {
             }
             return Copy(headline: "Next Action: Complete Dose 2 Record", detail: detail)
         case .completed, .finalizing:
-            return Copy(headline: "Session Complete", detail: "Review last night for tonight's adjustments.")
+            return Copy(headline: "Session Complete", detail: "Review this night in History.")
         }
     }
 

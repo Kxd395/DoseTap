@@ -146,7 +146,7 @@ public enum DoseRegistrationPolicy {
 
         // Rule: Dose 1 must exist
         guard input.hasDose1 else {
-            return .blocked(reason: "Take Dose 1 first")
+            return .blocked(reason: "No Dose 1 is recorded for this session.")
         }
 
         // Rule D: If Dose 2 already taken, this is an extra dose (3rd+)
@@ -174,7 +174,7 @@ public enum DoseRegistrationPolicy {
         // Phase-based routing
         switch input.windowPhase {
         case .noDose1:
-            return .blocked(reason: "Take Dose 1 first")
+            return .blocked(reason: "No Dose 1 is recorded for this session.")
 
         case .dose1TimeUnknown:
             return .blocked(
@@ -288,7 +288,7 @@ public enum DoseRegistrationPolicy {
         config: DoseWindowConfig = DoseWindowConfig()
     ) -> RegistrationDecision {
         guard input.hasDose1 else {
-            return .blocked(reason: "Take Dose 1 first")
+            return .blocked(reason: "No Dose 1 is recorded for this session.")
         }
         guard !input.hasDose2, !input.dose2Skipped else {
             return .blocked(reason: "Dose 2 already taken or skipped")
@@ -341,7 +341,7 @@ public enum DoseRegistrationPolicy {
         let hasDose1 = dose1Time != nil || dose1TimeUnknown || windowPhase == .dose1TimeUnknown
         let hasDose2 = dose2Time != nil || dose2TimeUnknown
         guard hasDose1 else {
-            return .blocked(reason: "Take Dose 1 first")
+            return .blocked(reason: "No Dose 1 is recorded for this session.")
         }
         if hasDose2 {
             return .blocked(reason: "Dose 2 already taken")
@@ -361,7 +361,7 @@ public enum DoseRegistrationPolicy {
         case .beforeWindow:
             return .blocked(reason: "Dose 2 window has not opened")
         case .noDose1:
-            return .blocked(reason: "Take Dose 1 first")
+            return .blocked(reason: "No Dose 1 is recorded for this session.")
         case .completed, .finalizing:
             return .blocked(reason: "Session already complete")
         }

@@ -1416,7 +1416,7 @@ extension EventStorage {
                 throw Self.prefixedMedicationFailure(
                     MedicationStorageInjectedFailure(
                         code: .precondition,
-                        detail: "Take Dose 1 before skipping Dose 2."
+                        detail: "Marking Dose 2 missed requires a Dose 1 record."
                     ),
                     point: .preflight
                 )
@@ -1487,7 +1487,7 @@ extension EventStorage {
                 throw Self.prefixedMedicationFailure(
                     MedicationStorageInjectedFailure(
                         code: .precondition,
-                        detail: "Take Dose 1 before snoozing."
+                        detail: "Snoozing requires a Dose 1 record."
                     ),
                     point: .preflight
                 )

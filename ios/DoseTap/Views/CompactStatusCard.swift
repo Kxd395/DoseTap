@@ -240,7 +240,7 @@ struct CompactStatusCard: View {
     ) -> String {
         switch status {
         case .noDose1:
-            return "Ready for Dose 1. Tap the button below to take your first dose."
+            return "Dose 1 has not been recorded."
         case .dose1TimeUnknown:
             return "Dose 1 time unconfirmed. Dose 2 window timing cannot be calculated until a Dose 1 time is confirmed."
         case .beforeWindow:
@@ -264,10 +264,10 @@ struct CompactStatusCard: View {
 
     static func accessibilityHint(for status: DoseStatus) -> String {
         switch status {
-        case .noDose1: return "Double tap to take Dose 1"
+        case .noDose1: return "Use Record Dose 1 to log a dose already taken."
         case .dose1TimeUnknown: return "Use Edit tonight's doses to confirm Dose 1 time or record Dose 2"
-        case .beforeWindow: return "Wait for the countdown to finish"
-        case .active, .nearClose: return "Double tap to take Dose 2"
+        case .beforeWindow: return "Time remaining until the planned Dose 2 window."
+        case .active, .nearClose: return "Use Record Dose 2 to log a dose already taken."
         case .closed: return "Complete the unresolved Dose 2 record"
         case .completed, .finalizing: return ""
         }
@@ -308,7 +308,7 @@ struct CompactStatusCard: View {
     
     private var statusTitle: String {
         switch core.currentStatus {
-        case .noDose1: return "Ready for Dose 1"
+        case .noDose1: return "Dose 1 Not Recorded"
         case .dose1TimeUnknown: return "Dose 1 Time Unconfirmed"
         case .beforeWindow: return "Waiting for Window"
         case .active: return "Window Open"
@@ -321,13 +321,13 @@ struct CompactStatusCard: View {
     
     private var statusDescription: String {
         switch core.currentStatus {
-        case .noDose1: return "Tap below to start"
+        case .noDose1: return "Use Record Dose 1 after it has been taken"
         case .dose1TimeUnknown: return "Dose 1 was logged without a time. Use Edit tonight's doses to confirm a time or record Dose 2."
-        case .beforeWindow: return "Wait for optimal timing"
+        case .beforeWindow: return "Before the planned Dose 2 window"
         case .active:
             return Self.openWindowDescription(target: plannedTargetTime, closesAt: windowCloseTime)
         case .nearClose: return "Less than \(TimeIntervalMath.formatMinutes(15)) left"
-        case .closed: return "Window ended — record what happened"
+        case .closed: return "Window ended. Record what happened."
         case .completed:
             if core.isSkipped && core.dose2Time == nil && !core.isDose2TimeUnknown {
                 return "Marked missed / not taken"

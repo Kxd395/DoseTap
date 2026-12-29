@@ -73,6 +73,7 @@ struct AboutView: View {
             Section("Medical Use") {
                 Label("Use DoseTap as a reminder and log, not as a substitute for medical advice", systemImage: "cross.case")
                 Label("Always follow your prescriber's instructions for dose timing and safety", systemImage: "stethoscope")
+                Label("DoseTap is an independent diary. It is not affiliated with Jazz Pharmaceuticals.", systemImage: "info.circle")
             }
 
             Section("Help") {

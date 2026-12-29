@@ -776,7 +776,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
               doseEvents.filter({ CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 }).count == 1 else {
             return failedMedicationMutation(
                 operation: .dose2,
-                detail: "Take Dose 1 before recording Dose 2.",
+                detail: "Recording Dose 2 requires a Dose 1 record.",
                 sessionId: session.sessionId
             )
         }

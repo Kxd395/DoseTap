@@ -461,7 +461,7 @@ final class DoseActionCoordinator: ObservableObject {
         observeSessionChanges()
     }
 
-    // MARK: - Take Dose 1
+    // MARK: - Record Dose 1
 
     func takeDose1(surface: RegistrationSurface = .tonightButton) async -> ActionResult {
         guard let review = prepareDose1Review(surface: surface) else {
@@ -587,7 +587,7 @@ final class DoseActionCoordinator: ObservableObject {
         return .success(message: "✓ Dose 1 logged")
     }
 
-    // MARK: - Take Dose 2
+    // MARK: - Record Dose 2
 
     /// Historical writes are not live-dose commands. Only a matching active
     /// night's existing alarm state is reconciled after the record commits.
@@ -1301,7 +1301,7 @@ final class DoseActionCoordinator: ObservableObject {
         guard let dose1Time = sessionRepo.dose1TimeForReminders else {
             return .blocked(
                 reason: sessionRepo.dose1Time == nil
-                    ? "Take Dose 1 first"
+                    ? "No Dose 1 is recorded for this session."
                     : "Review the Dose 1 time before snoozing reminders."
             )
         }

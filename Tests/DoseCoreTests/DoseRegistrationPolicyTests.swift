@@ -73,7 +73,7 @@ final class DoseRegistrationPolicyTests: XCTestCase {
         let input = makeInput(windowPhase: .noDose1)
         XCTAssertEqual(
             DoseRegistrationPolicy.evaluateDose2(input: input, at: decisionTime),
-            .blocked(reason: "Take Dose 1 first")
+            .blocked(reason: "No Dose 1 is recorded for this session.")
         )
     }
 
@@ -331,7 +331,7 @@ final class DoseRegistrationPolicyTests: XCTestCase {
         let input = makeInput(windowPhase: .noDose1)
         XCTAssertEqual(
             DoseRegistrationPolicy.evaluateSnooze(input: input, at: decisionTime),
-            .blocked(reason: "Take Dose 1 first")
+            .blocked(reason: "No Dose 1 is recorded for this session.")
         )
     }
 
@@ -406,7 +406,7 @@ final class DoseRegistrationPolicyTests: XCTestCase {
         let input = makeInput(windowPhase: .noDose1)
         XCTAssertEqual(
             DoseRegistrationPolicy.evaluateSkip(input: input, at: decisionTime),
-            .blocked(reason: "Take Dose 1 first")
+            .blocked(reason: "No Dose 1 is recorded for this session.")
         )
     }
 
@@ -430,7 +430,7 @@ final class DoseRegistrationPolicyTests: XCTestCase {
     func testSkip_allSurfaces_sameDecisionAndReason_forEveryPhase() {
         let surfaces = RegistrationSurface.allTestSurfaces
         let phaseCases: [(DoseWindowPhase, Date?, RegistrationDecision)] = [
-            (.noDose1, nil, .blocked(reason: "Take Dose 1 first")),
+            (.noDose1, nil, .blocked(reason: "No Dose 1 is recorded for this session.")),
             (.beforeWindow, d1, .blocked(reason: "Dose 2 window has not opened")),
             (.active, d1, .allowed),
             (.nearClose, d1, .allowed),
