@@ -3665,7 +3665,11 @@ final class AlarmReadabilityUITests: XCTestCase {
     func testDarkLargestText() { verifyAlarm(theme: "Dark", largestText: true) }
     func testNightLargestText() { verifyAlarm(theme: "Night Mode", largestText: true) }
 
-    private func verifyAlarm(theme: String, largestText: Bool = false) {
+    func testNightLargestTextCancelReview() {
+        verifyAlarm(theme: "Night Mode", largestText: true, cancelReview: true)
+    }
+
+    private func verifyAlarm(theme: String, largestText: Bool = false, cancelReview: Bool = false) {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
@@ -3699,31 +3703,78 @@ final class AlarmReadabilityUITests: XCTestCase {
         XCTAssertTrue(heading.waitForExistence(timeout: 10))
         let warning = app.staticTexts["Stopping this alarm does not record Dose 2. Review your medication record in Tonight."]
         let stop = app.buttons["Stop Alarm"]
-        let screen = app.frame
+        let record = app.buttons["alarm-record-dose2"]
+        let snooze = app.buttons["alarm-snooze"]
+        let scroll = app.scrollViews.containing(.button, identifier: "alarm-record-dose2").firstMatch
+        XCTAssertTrue(scroll.waitForExistence(timeout: 5))
         func capture(_ part: String) {
             let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
             image.name = "Alarm \(theme) \(category) \(part)"
             image.lifetime = .keepAlways
             add(image)
         }
-        capture("reminder")
-        for control in [heading, warning, app.buttons["alarm-record-dose2"], app.buttons["alarm-snooze"], stop] {
-            XCTAssertTrue(control.exists)
-            for _ in 0..<4 {
-                if screen.contains(control.frame) && control.isHittable { break }
-                app.swipeUp(velocity: .slow)
-            }
-            XCTAssertTrue(screen.contains(control.frame), "\(control.label) must fit in the visible area")
-            XCTAssertTrue(control.isHittable, "\(control.label) must be reachable")
+        if !cancelReview { capture("reminder") }
+        for control in [heading, warning, record, snooze, stop] {
+            reveal(control, in: scroll)
         }
-        if largestText { capture("actions") }
-        stop.tap()
+        if largestText && !cancelReview { capture("actions") }
+        if cancelReview {
+            reveal(record, in: scroll)
+            record.tap()
+            let confirm = app.buttons["dose2-confirm-record"]
+            XCTAssertTrue(confirm.waitForExistence(timeout: 10))
+            app.buttons["dose2-cancel-record"].tap()
+            XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+        } else {
+            if theme == "Night Mode" {
+                // The simulated reminder has no scheduled alarm to reschedule.
+                reveal(snooze, in: scroll)
+                snooze.tap()
+                let message = app.staticTexts["alarm-snooze-message"]
+                XCTAssertTrue(message.waitForExistence(timeout: 5))
+                XCTAssertTrue(message.label.hasPrefix("Snooze unavailable:"))
+                reveal(message, in: scroll)
+                capture("blocked snooze")
+                reveal(stop, in: scroll)
+            }
+            stop.tap()
+        }
         XCTAssertTrue(stop.waitForNonExistence(timeout: 5))
         assertPending()
         app.terminate()
         app.launchArguments.removeAll { $0 == "--uitesting-dose2-confirmation" || $0 == "--uitesting-alarm-ringing" }
         app.launch()
         assertPending()
+    }
+
+    private func reveal(_ element: XCUIElement, in scroll: XCUIElement) {
+        XCTAssertTrue(element.exists)
+        // XCTest can report a full-screen scroll frame. Keep controls clear of the
+        // status bar and home indicator even when they overlap the scroll surface.
+        let bounds = scroll.frame
+        let viewport = bounds.inset(by: UIEdgeInsets(top: bounds.height * 0.08, left: 0,
+                                                    bottom: bounds.height * 0.05, right: 0))
+        let center = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        // A paragraph may span more than one screen. Check its first and last lines separately.
+        let tallText = element.elementType == .staticText && element.frame.height > viewport.height
+        for bottom in (tallText ? [false, true] : [false]) {
+            func targetFrame() -> CGRect {
+                let frame = element.frame
+                guard tallText else { return frame }
+                return frame.divided(atDistance: 44, from: bottom ? .maxYEdge : .minYEdge).slice
+            }
+            for _ in 0..<10 {
+                let frame = targetFrame()
+                if viewport.contains(frame) { break }
+                let delta = frame.minY < viewport.minY ? viewport.minY - frame.minY : viewport.maxY - frame.maxY
+                // Allow for the initial drag distance before the scroll view starts moving.
+                let step = min(viewport.height * 0.28, abs(delta) + 32)
+                let target = center.withOffset(CGVector(dx: 0, dy: delta > 0 ? step : -step))
+                center.press(forDuration: 0.05, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.2)
+            }
+            XCTAssertTrue(viewport.contains(targetFrame()), "\(element.label) must fit in the alarm viewport")
+            XCTAssertTrue(element.isHittable, "\(element.label) must be reachable")
+        }
     }
 }
 
