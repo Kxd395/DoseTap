@@ -413,7 +413,15 @@ public actor DiagnosticLogger {
     
     private func ensureDiagnosticsRootExists() -> Bool {
         do {
-            try fileManager.createDirectory(at: diagnosticsRoot, withIntermediateDirectories: true)
+            var directory = diagnosticsRoot
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            #if os(iOS)
+            if try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup != true {
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try directory.setResourceValues(values)
+            }
+            #endif
             return true
         } catch {
             #if canImport(OSLog)

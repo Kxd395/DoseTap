@@ -4,10 +4,11 @@ import SwiftUI
 
 // MARK: - Card 2: Body + Substances
 struct Card2BodySubstances: View {
-    static let plannedAmountHelp = "This is a plan. Record the amounts you actually took separately in Morning Check-In or Edit Night Doses."
+    static let plannedAmountHelp = "Copy only what your prescriber specified. Leave either amount blank if unsure. Record the amounts you actually took separately in Morning Check-In or Edit Night Doses."
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Binding var answers: PreSleepLogAnswers
+    @Binding var prescription: PrescribedAmountsDraft
     let medicationSessionKey: String
     var historyReferenceTime: Date? = nil
     private var referenceTime: Date { historyReferenceTime ?? Date() }
@@ -44,113 +45,36 @@ struct Card2BodySubstances: View {
             .sorted { $0.takenAtUTC > $1.takenAtUTC }
     }
 
-    private var plannedTotalNightlyBinding: Binding<Int> {
-        Binding(
-            get: { answers.resolvedPlannedTotalNightlyMg ?? defaultNightDoseTotalMg() },
-            set: { newValue in
-                answers.plannedTotalNightlyMg = normalizedTotalNightlyDoseAmount(newValue)
-                synchronizeDosePlan()
-            }
-        )
-    }
-
-    private var plannedSplitRatioBinding: Binding<[Double]> {
-        Binding(
-            get: { answers.resolvedPlannedDoseSplitRatio },
-            set: { newValue in
-                answers.plannedDoseSplitRatio = normalizedDoseSplitRatio(
-                    newValue,
-                    totalMg: answers.resolvedPlannedTotalNightlyMg ?? defaultNightDoseTotalMg()
-                )
-                synchronizeDosePlan()
-            }
-        )
-    }
-
-    private var dosePlanPercentages: [Int] {
-        answers.plannedDosePercentages ?? [50, 50]
-    }
-
-    private var plannedDose1Amount: Int {
-        if let explicit = answers.plannedDose1Mg {
-            return explicit
+    private func amountField(_ number: Int, text: Binding<String>) -> some View {
+        VStack(alignment: .leading) {
+            Text("Dose \(number) (mg)")
+            TextField("Optional", text: text)
+                .keyboardType(.numberPad)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Prescribed Dose \(number) in milligrams")
+                .accessibilityIdentifier("pre-prescribed-dose\(number)")
         }
-        if let total = answers.resolvedPlannedTotalNightlyMg {
-            return Int((Double(total) * answers.resolvedPlannedDoseSplitRatio[0]).rounded())
-        }
-        return defaultNightDoseAmountMg()
-    }
-
-    private var plannedDose2Amount: Int {
-        if let explicit = answers.plannedDose2Mg {
-            return explicit
-        }
-        if let total = answers.resolvedPlannedTotalNightlyMg {
-            return Int((Double(total) * answers.resolvedPlannedDoseSplitRatio[1]).rounded())
-        }
-        return defaultNightDoseAmountMg()
-    }
-
-    private var hasOffLabelSingleDose: Bool {
-        max(plannedDose1Amount, plannedDose2Amount) > 4500
-    }
-
-    private var hasHighNightlyDoseTotal: Bool {
-        (answers.plannedTotalNightlyMg ?? answers.resolvedPlannedTotalNightlyMg ?? defaultNightDoseTotalMg()) > PreSleepLogView.nightlyDoseWarningThresholdMg
     }
 
     private var dosePlanSection: some View {
-        QuestionSection(title: "Tonight's dose plan", icon: "drop.fill") {
-            SubstanceDetailCard(title: "Planned oxybate amounts") {
-                SubstanceIntStepperRow(
-                    label: "Total nightly plan",
-                    unit: "mg",
-                    range: 500...PreSleepLogView.maxDoseAmountMg,
-                    step: 250,
-                    value: plannedTotalNightlyBinding
-                )
-
-                VStack(spacing: 8) {
-                    DosePlanPreviewRow(
-                        label: "Dose 1 plan",
-                        amountMg: plannedDose1Amount,
-                        percentage: dosePlanPercentages[0]
-                    )
-                    DosePlanPreviewRow(
-                        label: "Dose 2 plan",
-                        amountMg: plannedDose2Amount,
-                        percentage: dosePlanPercentages[1]
-                    )
-                }
-
-                PreSleepDoseSplitRatioSelector(splitRatio: plannedSplitRatioBinding)
-
-                if hasOffLabelSingleDose {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundColor(.orange)
-                        Text("One planned dose is above 4,500 mg. Review carefully before saving.")
-                            .font(.caption)
-                            .foregroundColor(.orange)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                if hasHighNightlyDoseTotal {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundColor(.orange)
-                        Text("Nightly total is above 9,000 mg. Double-check this plan before saving.")
-                            .font(.caption)
-                            .foregroundColor(.orange)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
+        QuestionSection(title: "Prescribed amounts (optional)", icon: "drop.fill") {
+            SubstanceDetailCard(title: "Oxybate prescription") {
                 Text(Self.plannedAmountHelp)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                if answers.plannedTotalNightlyMg != nil || answers.plannedDoseSplitRatio != nil {
+                    Text("An earlier version may have calculated this plan. Check it against your prescription. Editing an amount replaces the saved plan.")
+                        .font(.footnote)
+                }
+                amountField(1, text: $prescription.first)
+                amountField(2, text: $prescription.second)
+                if !prescription.isValid {
+                    Label(PrescribedAmountsDraft.invalidMessage, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                } else if prescription.needsVerification {
+                    Label("Double-check these entries against your prescription.", systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                }
             }
         }
     }
@@ -497,7 +421,6 @@ struct Card2BodySubstances: View {
         .onAppear {
             bootstrapLegacyPainEntriesIfNeeded()
             bootstrapSubstanceDetailsIfNeeded()
-            bootstrapDosePlanIfNeeded()
         }
     }
 
@@ -711,64 +634,6 @@ struct Card2BodySubstances: View {
             if answers.alcoholDailyTotalDrinks == nil { answers.alcoholDailyTotalDrinks = max(defaultAlcoholAmountDrinks(), answers.alcoholLastAmountDrinks ?? 0) }
             normalizeAlcoholDetails()
         }
-    }
-
-    private func defaultNightDoseAmountMg() -> Int {
-        DoseCore.MedicationConfig.nightMedications.first(where: { $0.id != "lumryz" })?.defaultDoseMg
-            ?? DoseCore.MedicationConfig.nightMedications.first?.defaultDoseMg
-            ?? 4500
-    }
-
-    private func defaultNightDoseTotalMg() -> Int {
-        max(500, min(PreSleepLogView.maxDoseAmountMg, defaultNightDoseAmountMg() * 2))
-    }
-
-    private func normalizedDoseAmount(_ value: Int) -> Int {
-        max(250, min(PreSleepLogView.maxDoseAmountMg, value))
-    }
-
-    private func normalizedTotalNightlyDoseAmount(_ value: Int) -> Int {
-        let clamped = max(500, min(PreSleepLogView.maxDoseAmountMg, value))
-        let step = 250
-        return Int((Double(clamped) / Double(step)).rounded()) * step
-    }
-
-    private func normalizedDoseSplitRatio(_ ratio: [Double], totalMg: Int) -> [Double] {
-        let sanitized = PreSleepLogAnswers.sanitizedDoseSplitRatio(ratio) ?? PreSleepLogAnswers.defaultDoseSplitRatio
-        let minComponent = min(0.5, max(250.0 / Double(max(totalMg, 1)), 0.0))
-        let clampedFirst = min(max(sanitized[0], minComponent), 1.0 - minComponent)
-        let roundedFirst = (clampedFirst * 100).rounded() / 100
-        return [roundedFirst, max(0, 1 - roundedFirst)]
-    }
-
-    private func synchronizeDosePlan() {
-        let total = normalizedTotalNightlyDoseAmount(answers.plannedTotalNightlyMg ?? answers.resolvedPlannedTotalNightlyMg ?? defaultNightDoseTotalMg())
-        let splitRatio = normalizedDoseSplitRatio(
-            answers.plannedDoseSplitRatio ?? answers.resolvedPlannedDoseSplitRatio,
-            totalMg: total
-        )
-        let dose1 = normalizedDoseAmount(Int((Double(total) * splitRatio[0]).rounded()))
-        let dose2 = normalizedDoseAmount(max(250, total - dose1))
-
-        answers.plannedTotalNightlyMg = total
-        answers.plannedDose1Mg = dose1
-        answers.plannedDose2Mg = dose2
-        answers.plannedDoseSplitRatio = [Double(dose1) / Double(total), Double(dose2) / Double(total)]
-    }
-
-    private func bootstrapDosePlanIfNeeded() {
-        if answers.plannedTotalNightlyMg == nil {
-            answers.plannedTotalNightlyMg = normalizedTotalNightlyDoseAmount(
-                answers.resolvedPlannedTotalNightlyMg ?? defaultNightDoseTotalMg()
-            )
-        }
-        if answers.plannedDoseSplitRatio == nil {
-            answers.plannedDoseSplitRatio = normalizedDoseSplitRatio(
-                answers.resolvedPlannedDoseSplitRatio,
-                totalMg: answers.plannedTotalNightlyMg ?? defaultNightDoseTotalMg()
-            )
-        }
-        synchronizeDosePlan()
     }
 
     private func formatMedicationDose(_ entry: MedicationEntry) -> String {

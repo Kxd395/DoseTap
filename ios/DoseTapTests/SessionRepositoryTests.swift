@@ -1669,12 +1669,64 @@ final class SessionRepositoryTests: XCTestCase {
         XCTAssertEqual(stored?.answers?.napTotalMinutes, 70)
     }
 
+    func test_prescribedAmountsPreserveBlanksAndExactMilligrams() throws {
+        let amounts: [(Int?, Int?)] = [(nil, nil), (nil, 2381), (2123, nil), (2123, 2381)]
+        for (first, second) in amounts {
+            storage.clearAllData()
+            let empty = DoseTap.PreSleepLogAnswers()
+            var draft = PrescribedAmountsDraft(empty)
+            XCTAssertEqual(draft.first, "")
+            XCTAssertEqual(draft.second, "")
+            draft.first = first.map(String.init) ?? ""
+            draft.second = second.map(String.init) ?? ""
+            let answers = try XCTUnwrap(draft.applying(to: empty))
+            let log = try repo.savePreSleepLog(answers: answers, completionState: "complete")
+            let session = try XCTUnwrap(log.sessionId)
+            let saved = try XCTUnwrap(storage.fetchMostRecentPreSleepLog(sessionId: session)?.answers)
+            XCTAssertEqual(PrescribedAmountsDraft(saved), draft)
+            XCTAssertNil(saved.plannedTotalNightlyMg)
+            XCTAssertNil(saved.plannedDoseSplitRatio)
+            let row = try XCTUnwrap(storage.fetchCheckInSubmissions(checkInType: .preNight).first)
+            let responses = decodeJSONDictionary(row.responsesJson)
+            XCTAssertEqual(responses["pre.dose_plan.dose1_mg"] as? Int, first)
+            XCTAssertEqual(responses["pre.dose_plan.dose2_mg"] as? Int, second)
+            for key in ["total_mg", "split_ratio", "split_percentages", "off_label_single_dose"] {
+                XCTAssertNil(responses["pre.dose_plan." + key])
+            }
+        }
+    }
+
+    func test_prescribedAmountsRejectInvalidInputAndOnlyReplaceEditedPlan() throws {
+        var legacy = DoseTap.PreSleepLogAnswers()
+        legacy.plannedTotalNightlyMg = 9000
+        legacy.plannedDoseSplitRatio = [0.6, 0.4]
+        var draft = PrescribedAmountsDraft(legacy)
+        XCTAssertEqual(draft.first, "")
+        XCTAssertEqual(draft.second, "")
+        XCTAssertEqual(draft.applying(to: legacy)?.plannedDoseSplitRatio, [0.6, 0.4])
+        for invalid in ["0", "-1", "2.5", "1,000", "2g", " ", "20001", String(repeating: "9", count: 40)] {
+            draft.first = invalid
+            XCTAssertNil(draft.applying(to: legacy))
+        }
+        draft.first = "4501"
+        XCTAssertTrue(draft.needsVerification)
+        let edited = try XCTUnwrap(draft.applying(to: legacy))
+        XCTAssertNil(edited.plannedDoseSplitRatio)
+        XCTAssertNil(edited.plannedTotalNightlyMg)
+        XCTAssertEqual(edited.plannedDose1Mg, 4501)
+        XCTAssertNil(edited.plannedDose2Mg)
+        draft.first = ""
+        XCTAssertNil(draft.applying(to: edited)?.plannedDose1Mg)
+    }
+
     func test_addPreSleepLog_persistsNightlyDoseTotalAndSplit_andFlagsOffLabelSingleDose() async throws {
         storage.clearAllData()
 
         var answers = DoseTap.PreSleepLogAnswers()
         answers.plannedTotalNightlyMg = 9000
         answers.plannedDoseSplitRatio = [0.6, 0.4]
+        answers.plannedDose1Mg = 5400
+        answers.plannedDose2Mg = 3600
 
         let log = try repo.savePreSleepLog(answers: answers, completionState: "complete")
         let rows = storage.fetchCheckInSubmissions(checkInType: .preNight)
@@ -1701,7 +1753,7 @@ final class SessionRepositoryTests: XCTestCase {
         XCTAssertEqual(stored?.answers?.plannedDosePercentages ?? [], [60, 40])
     }
 
-    func test_addPreSleepLog_allowsNightlyDoseTotalAboveNineThousandMg() async throws {
+    func test_addPreSleepLog_preservesLegacyMetadataWithoutInferringAmounts() async throws {
         storage.clearAllData()
 
         var answers = DoseTap.PreSleepLogAnswers()
@@ -1716,10 +1768,10 @@ final class SessionRepositoryTests: XCTestCase {
 
         let responses = decodeJSONDictionary(row.responsesJson)
         XCTAssertEqual(responses["pre.dose_plan.total_mg"] as? Int, 10_000)
-        XCTAssertEqual(responses["pre.dose_plan.dose1_mg"] as? Int, 5_500)
-        XCTAssertEqual(responses["pre.dose_plan.dose2_mg"] as? Int, 4_500)
+        XCTAssertNil(responses["pre.dose_plan.dose1_mg"])
+        XCTAssertNil(responses["pre.dose_plan.dose2_mg"])
         XCTAssertEqual(responses["pre.dose_plan.split_percentages"] as? [Int], [55, 45])
-        XCTAssertEqual(responses["pre.dose_plan.off_label_single_dose"] as? Bool, true)
+        XCTAssertNil(responses["pre.dose_plan.off_label_single_dose"])
 
         guard let sessionId = log.sessionId else {
             XCTFail("Expected pre-sleep log session id")
@@ -1727,8 +1779,8 @@ final class SessionRepositoryTests: XCTestCase {
         }
         let stored = storage.fetchMostRecentPreSleepLog(sessionId: sessionId)
         XCTAssertEqual(stored?.answers?.plannedTotalNightlyMg, 10_000)
-        XCTAssertEqual(stored?.answers?.plannedDose1Mg, 5_500)
-        XCTAssertEqual(stored?.answers?.plannedDose2Mg, 4_500)
+        XCTAssertNil(stored?.answers?.plannedDose1Mg)
+        XCTAssertNil(stored?.answers?.plannedDose2Mg)
         XCTAssertEqual(stored?.answers?.plannedDosePercentages ?? [], [55, 45])
     }
 

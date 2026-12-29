@@ -701,10 +701,6 @@ public struct PreSleepLogAnswers: Codable {
         }
     }
 
-    public static var defaultDoseSplitRatio: [Double] {
-        [0.5, 0.5]
-    }
-
     public static func sanitizedDoseSplitRatio(_ ratio: [Double]?) -> [Double]? {
         guard let ratio, ratio.count == 2 else { return nil }
         let safeValues = ratio.map { value -> Double in
@@ -720,33 +716,11 @@ public struct PreSleepLogAnswers: Codable {
         return [roundedFirst, roundedSecond]
     }
 
-    public var resolvedPlannedTotalNightlyMg: Int? {
-        if let plannedTotalNightlyMg, plannedTotalNightlyMg > 0 {
-            return plannedTotalNightlyMg
-        }
-        if let plannedDose1Mg, let plannedDose2Mg {
-            return max(0, plannedDose1Mg + plannedDose2Mg)
-        }
-        return nil
-    }
-
-    public var resolvedPlannedDoseSplitRatio: [Double] {
-        if let explicit = Self.sanitizedDoseSplitRatio(plannedDoseSplitRatio) {
-            return explicit
-        }
-        if let plannedDose1Mg, let plannedDose2Mg {
-            let total = Double(plannedDose1Mg + plannedDose2Mg)
-            if total > 0 {
-                return [Double(plannedDose1Mg) / total, Double(plannedDose2Mg) / total]
-            }
-        }
-        return Self.defaultDoseSplitRatio
-    }
-
+    /// For reporting previously saved split metadata only.
     public var plannedDosePercentages: [Int]? {
-        guard let total = resolvedPlannedTotalNightlyMg, total > 0 else { return nil }
-        let first = Int((resolvedPlannedDoseSplitRatio[0] * 100).rounded())
-        return [first, max(0, 100 - first)]
+        guard let ratio = Self.sanitizedDoseSplitRatio(plannedDoseSplitRatio) else { return nil }
+        let first = Int((ratio[0] * 100).rounded())
+        return [first, 100 - first]
     }
 
     public var resolvedSleepAidSelections: [SleepAid] {

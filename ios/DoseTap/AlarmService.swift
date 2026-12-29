@@ -426,7 +426,7 @@ public class AlarmService: NSObject, ObservableObject {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.duckOthers])
             try AVAudioSession.sharedInstance().setActive(true)
         } catch {
-            alarmLog.error("Failed to configure audio session: \(error.localizedDescription, privacy: .public)")
+            alarmLog.error("Failed to configure audio session: \(error.localizedDescription, privacy: .private)")
         }
     }
     
@@ -441,7 +441,7 @@ public class AlarmService: NSObject, ObservableObject {
             alarmLog.info("Notification permission \(granted ? "granted" : "denied", privacy: .public)")
             return granted
         } catch {
-            alarmLog.error("Permission request failed: \(error.localizedDescription, privacy: .public)")
+            alarmLog.error("Permission request failed: \(error.localizedDescription, privacy: .private)")
             return false
         }
     }
@@ -831,7 +831,7 @@ public class AlarmService: NSObject, ObservableObject {
         savePersistedSchedule()
         pruneExpiredReminderRequests(dose1Time: d1, now: decisionTime)
         
-        alarmLog.info("Alarm snoozed +\(snoozeMinutes, privacy: .public)m to \(self.formatTime(newTarget), privacy: .private) (snooze \(self.snoozeCount, privacy: .public)/\(maxSnoozes, privacy: .public))")
+        alarmLog.info("Alarm snoozed +\(snoozeMinutes, privacy: .private)m to \(self.formatTime(newTarget), privacy: .private) (snooze \(self.snoozeCount, privacy: .private)/\(maxSnoozes, privacy: .private))")
         
         return newTarget
     }
@@ -1578,7 +1578,7 @@ public class AlarmService: NSObject, ObservableObject {
                 }
             }
         } catch {
-            alarmLog.error("Notification rollback failed: \(error.localizedDescription, privacy: .public)")
+            alarmLog.error("Notification rollback failed: \(error.localizedDescription, privacy: .private)")
             notificationClient.removePendingRequests(withIdentifiers: allIdentifiers)
             return false
         }
@@ -1672,7 +1672,7 @@ public class AlarmService: NSObject, ObservableObject {
         let sessionId = SessionRepository.shared.currentSessionIdString()
         for request in requests {
             let date = (request.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate()
-            alarmLog.info("Verified notification \(request.identifier, privacy: .public)")
+            alarmLog.info("Verified notification \(request.identifier, privacy: .private)")
             await DiagnosticLogger.shared.logAlarm(
                 .alarmScheduled,
                 sessionId: sessionId,
@@ -1683,7 +1683,7 @@ public class AlarmService: NSObject, ObservableObject {
     }
 
     private func logSchedulingError(identifier: String?, detail: String) async {
-        alarmLog.error("Failed to schedule notification \(identifier ?? "unknown", privacy: .public): \(detail, privacy: .public)")
+        alarmLog.error("Failed to schedule notification \(identifier ?? "unknown", privacy: .private): \(detail, privacy: .private)")
         let sessionId = SessionRepository.shared.currentSessionIdString()
         await DiagnosticLogger.shared.logError(
             .errorNotification,
@@ -2423,7 +2423,7 @@ public class AlarmService: NSObject, ObservableObject {
             defaults.removeObject(forKey: Self.legacyTargetWakeTimeKey)
             return defaults.data(forKey: Self.persistedScheduleKey) == data
         } catch {
-            alarmLog.error("Failed to persist alarm reconstruction metadata: \(error.localizedDescription, privacy: .public)")
+            alarmLog.error("Failed to persist alarm reconstruction metadata: \(error.localizedDescription, privacy: .private)")
             return false
         }
     }

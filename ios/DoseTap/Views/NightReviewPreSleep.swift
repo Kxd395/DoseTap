@@ -90,16 +90,14 @@ struct PreSleepLogCard: View {
                     if let value = answers.alcoholDailyTotalDrinks {
                         PreSleepRow(label: "Alcohol Daily Total", value: formatDrinks(value), icon: "sum", highlight: true)
                     }
-                    if let total = answers.resolvedPlannedTotalNightlyMg {
-                        PreSleepRow(label: "Night Dose Total", value: "\(total.formatted(.number.grouping(.automatic))) mg", icon: "sum")
+                    if let total = answers.plannedTotalNightlyMg {
+                        PreSleepRow(label: "Saved plan total", value: "\(total.formatted()) mg", icon: "sum")
                     }
-                    if let percentages = answers.plannedDosePercentages, percentages.count == 2 {
-                        PreSleepRow(
-                            label: "Dose Split",
-                            value: "Dose 1 \(plannedDoseValueText(answers.plannedDose1Mg)) (\(percentages[0])%), Dose 2 \(plannedDoseValueText(answers.plannedDose2Mg)) (\(percentages[1])%)",
-                            icon: "drop.fill",
-                            highlight: max(answers.plannedDose1Mg ?? 0, answers.plannedDose2Mg ?? 0) > 4500
-                        )
+                    if let first = answers.plannedDose1Mg {
+                        PreSleepRow(label: "Planned Dose 1", value: plannedDoseValueText(first), icon: "drop.fill")
+                    }
+                    if let second = answers.plannedDose2Mg {
+                        PreSleepRow(label: "Planned Dose 2", value: plannedDoseValueText(second), icon: "drop.fill")
                     }
                     if let food = answers.lastFood {
                         PreSleepRow(label: "Last food finished", value: food.finishedAt.formatted(date: .abbreviated, time: .shortened), icon: "fork.knife")

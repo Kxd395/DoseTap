@@ -75,7 +75,7 @@ public extension SessionRepository {
                 reason: "missed_checkin_cutoff.\(reason)"
             )
             #if canImport(OSLog)
-            logger.info("SessionRepo: Auto-closed session \(sessionDate, privacy: .public) (cutoff reached)")
+            logger.info("SessionRepo: Auto-closed session \(sessionDate, privacy: .private) (cutoff reached)")
             #endif
             return
         }
@@ -87,7 +87,7 @@ public extension SessionRepository {
                 reason: "prep_time.\(reason)"
             )
             #if canImport(OSLog)
-            logger.info("SessionRepo: Soft rollover at prep time for session \(sessionDate, privacy: .public)")
+            logger.info("SessionRepo: Soft rollover at prep time for session \(sessionDate, privacy: .private)")
             #endif
         }
     }

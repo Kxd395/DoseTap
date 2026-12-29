@@ -353,9 +353,15 @@ class LocalFileAnalyticsProvider: AnalyticsProvider {
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
     
-    init() {
-        let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        fileURL = documentsPath.appendingPathComponent("analytics_events.json")
+    init(directory: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]) {
+        fileURL = directory.appendingPathComponent("analytics_events.json")
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            do {
+                try excludeFromBackup()
+            } catch {
+                analyticsLog.error("Could not apply usage diagnostics backup exclusion")
+            }
+        }
         encoder.dateEncodingStrategy = .iso8601
         decoder.dateDecodingStrategy = .iso8601
     }
@@ -383,10 +389,19 @@ class LocalFileAnalyticsProvider: AnalyticsProvider {
         return events
     }
     
+    private func excludeFromBackup() throws {
+        var url = fileURL
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try url.setResourceValues(values)
+    }
+
     private func saveEvents(_ events: [AnalyticsService.AnalyticsEvent]) {
         do {
             let data = try encoder.encode(events)
-            try data.write(to: fileURL)
+            try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            // Atomic writes replace the inode and may drop its previous backup attribute.
+            try excludeFromBackup()
         } catch {
             analyticsLog.error("Failed to save events: \(error.localizedDescription, privacy: .public)")
         }

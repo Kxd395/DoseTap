@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 0.5.3 (121) iPhone review candidate
+
+- Enter each prescribed amount independently in Pre-Sleep. Both fields start empty. DoseTap retains saved plans and keeps them separate from actual amounts.
+- Prepare an iPhone-only archive without the Watch companion or its connectivity bridge. The regular development build retains the paired Watch configuration.
+
 ### 0.5.2 (120) Wave 2D candidate
 
 - Keep the in-app Dose 2 alarm readable in Night Mode and let the warning and controls scroll at large text sizes.

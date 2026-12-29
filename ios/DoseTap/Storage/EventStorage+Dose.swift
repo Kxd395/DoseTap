@@ -2227,7 +2227,7 @@ extension EventStorage {
         }
 
         if sqlite3_step(stmt) == SQLITE_DONE {
-            storageLog.debug("Dose event saved: \(eventType.rawValue, privacy: .public)")
+            storageLog.debug("Dose event saved: \(eventType.rawValue, privacy: .private)")
             return true
         }
         return false
@@ -2237,7 +2237,7 @@ extension EventStorage {
     /// Returns true if successful, false if duplicate (unless force=true)
     public func saveDoseEvent(type: String, timestamp: Date, isHazard: Bool = false) -> Bool {
         guard let eventType = CanonicalDoseEventType(canonicalizing: type), eventType.countsAsTakenDose else {
-            storageLog.warning("Rejected non-canonical dose event type: \(type, privacy: .public)")
+            storageLog.warning("Rejected non-canonical dose event type: \(type, privacy: .private)")
             return false
         }
 
@@ -2246,14 +2246,14 @@ extension EventStorage {
 
         // Check for existing dose of this type in this session
         if !isHazard && hasDose(type: eventType.rawValue, sessionDate: sessionDate) {
-            storageLog.warning("Dose \(eventType.rawValue, privacy: .public) already exists for \(sessionDate). Use isHazard=true to force log.")
+            storageLog.warning("Dose \(eventType.rawValue, privacy: .private) already exists for \(sessionDate). Use isHazard=true to force log.")
             return false
         }
 
         let metadata = isHazard ? #"{"is_hazard":true}"# : nil
         let timestampStr = isoFormatter.string(from: timestamp)
         let saved = insertDoseEventInternal(eventType: eventType, timestamp: timestamp, sessionDate: sessionDate, sessionId: resolvedSessionId, metadata: metadata)
-        storageLog.debug("Dose event save requested: \(eventType.rawValue, privacy: .public) at \(timestampStr, privacy: .public) hazard=\(isHazard)")
+        storageLog.debug("Dose event save requested: \(eventType.rawValue, privacy: .private) at \(timestampStr, privacy: .private) hazard=\(isHazard)")
         return saved
     }
 
