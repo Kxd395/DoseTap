@@ -1,4 +1,5 @@
 import Foundation
+import DoseCore
 import os.log
 import UserNotifications
 #if canImport(UIKit)
@@ -67,6 +68,13 @@ extension SettingsView {
             UserDefaults.standard.synchronize()
         }
 
+        do { try DiaryPreferences.store().clearPrivateFiles() }
+        catch {
+            resetErrorMessage = "Your diary was cleared. Some saved preferences could not be deleted. Please retry Clear All Data."
+            showingResetError = true
+        }
+        _ = SettingsStagedExportStorage.cleanupStaleStagedExports()
+        Task { _ = await DiagnosticLogger.shared.cleanupStaleExportedArchives() }
         settings.resetToDefaults()
         // Default settings are not evidence of a completed legacy setup.
         UserDefaults.standard.set(false, forKey: SetupWizardService.setupCompletedKey)

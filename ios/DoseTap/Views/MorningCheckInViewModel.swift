@@ -309,7 +309,7 @@ class MorningCheckInViewModel: ObservableObject {
 
     private func loadSavedSettings(using repository: SessionRepository? = nil) {
         rememberSettings = Self.rememberSettingsDefault()
-        if rememberSettings, let data = UserDefaults.standard.data(forKey: Self.savedSettingsKey),
+        if rememberSettings, let data = DiaryPreferences.store().data(forKey: Self.savedSettingsKey),
            let saved = try? JSONDecoder().decode(SavedCheckInSettings.self, from: data) {
             applySavedSettings(saved)
         } else if rememberSettings,
@@ -344,10 +344,10 @@ class MorningCheckInViewModel: ObservableObject {
                 sleepEnvironmentSleepAid: sleepEnvironmentSleepAid.rawValue
             )
             if let data = try? JSONEncoder().encode(settings) {
-                UserDefaults.standard.set(data, forKey: Self.savedSettingsKey)
+                DiaryPreferences.store().set(data, forKey: Self.savedSettingsKey)
             }
         } else {
-            UserDefaults.standard.removeObject(forKey: Self.savedSettingsKey)
+            DiaryPreferences.store().removeObject(forKey: Self.savedSettingsKey)
         }
     }
 
@@ -355,7 +355,7 @@ class MorningCheckInViewModel: ObservableObject {
         rememberSettings = enabled
         UserDefaults.standard.set(enabled, forKey: Self.rememberSettingsKey)
         if !enabled {
-            UserDefaults.standard.removeObject(forKey: Self.savedSettingsKey)
+            DiaryPreferences.store().removeObject(forKey: Self.savedSettingsKey)
         }
     }
 

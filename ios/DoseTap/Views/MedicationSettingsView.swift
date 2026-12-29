@@ -3,7 +3,7 @@
 //  DoseTap
 //
 //  Settings screen for configuring which medications the user takes
-//  and their default doses.
+//  with no preselected medication.
 //
 
 import SwiftUI
@@ -17,6 +17,10 @@ struct MedicationSettingsView: View {
         List {
             // MARK: - Medication Selection
             Section {
+                if settings.medicationSelectionFailed {
+                    Text("The selection could not be saved. Please try again.")
+                        .foregroundStyle(.red)
+                }
                 ForEach(MedicationConfig.types) { med in
                     MedicationToggleRow(
                         medication: med,

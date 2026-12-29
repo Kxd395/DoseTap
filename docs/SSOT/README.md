@@ -2,19 +2,22 @@
 
 Status: Current behavior authority
 Last verified: 2026-12-29
-SSOT revision: 0.5.3
-App version defined in this revision's Xcode project: 0.5.3 (121)
+SSOT revision: 0.5.4
+App version defined in this revision's Xcode project: 0.5.4 (122)
 
-The iPhone review candidate follows Wave 2D 0.5.2 (120). The iPhone-only archive excludes the embedded Watch app and connectivity bridge. Development installs retain the companion for upgrade continuity. The physical-device predecessor is 0.4.24 (119) from the Watch line at `dd1cac08`. The separate hardening line used 0.5.1 (119). A build number alone cannot identify the upgrade baseline. The original build 117 source is pinned at `dd1c5afe` with subsequent integration on [PR #91](https://github.com/Kxd395/DoseTap/pull/91).
+The iPhone TestFlight candidate follows 0.5.3 (121). The development app keeps the paired Watch path and its existing diary backup settings. The separately packaged Store app uses the same bundle ID. Installing one over the other changes the active build and recovery policy.
+
 Integration and acceptance evidence: [Quick-log availability](../review/2026-09-24-quick-log-availability.md), [Excel contrast delivery](../review/2026-09-22-excel-contrast-delivery.md), [export delivery record](../review/2026-09-17-export-failure-diagnosis.md) and the DOSETAP-72 and DOSETAP-13 Plane workpads. The project version alone does not establish acceptance.
 
 This document is the authoritative specification for current DoseTap behavior. It describes the intended shipping contract and is checked against the implementation. A code/spec mismatch is a defect to reconcile explicitly; changing this file must not be used to hide an unsafe implementation change.
 
 ## iPhone review scope and recovery
 
-Use the [iPhone archive procedure](../../tools/iphone_release.md) for phone-only distribution. It omits the Watch transport, Health-derived Weekly Planner and scheduled ZIP processing. Manual exports and encrypted backup remain available. Development builds retain their existing companion, planner and scheduled export behavior.
+Use the [iPhone archive procedure](../../tools/iphone_release.md) for phone-only distribution. It omits the Watch transport, Nearby iPad publishing and discovery, DoseTap server clients, CloudKit, Health-derived Weekly Planner and scheduled ZIP processing. Manual reports and encrypted backup remain available. Normal network-enabled Release builds continue to require validated pins.
 
-Settings > Manage History separates creating or restoring an encrypted diary file from Apple’s device backup settings. Either recovery route can be considered independently. The app cannot confirm iOS backup coverage. Dismissing a share sheet does not establish that a durable backup exists. The SQLite diary and restore paths retain their existing backup eligibility. Usage diagnostics, session diagnostics and newly scheduled export directories request backup exclusion.
+The Store edition requests exclusion of the live diary and associated SQLite files from system device backup on each open and replacement. Saved health preferences and temporary recovery files also request exclusion. Settings > Manage History explains how to save an encrypted diary file off the phone. Restoring on a replacement phone needs the file and passphrase. Dismissing the share sheet does not establish that a durable backup exists. iOS controls actual backup behavior. The developer edition keeps the existing diary backup policy.
+
+Medication selection starts empty. Record only confirmed amounts. Stock, prescriptions and preparation amounts do not replace a dose log. An automatic call-by estimate requires a currently effective confirmed plan and known usable stock. An unavailable estimate cannot schedule a placeholder reminder. A separately chosen calendar reminder remains available.
 
 ## No alarm reminder choice
 

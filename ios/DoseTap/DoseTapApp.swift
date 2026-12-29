@@ -58,6 +58,9 @@ struct DoseTapApp: App {
         appLifecycleLog.debug("App initialized (simplified)")
         #endif
         Self.migrateSetupStateIfNeeded()
+        DiaryPreferences.store().protectLegacyData()
+        _ = SettingsStagedExportStorage.cleanupStaleStagedExports()
+        Task { _ = await DiagnosticLogger.shared.cleanupStaleExportedArchives() }
         #if DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--uitesting-reset-cleanup-warning") {
             UserDefaults.standard.set(true, forKey: SetupWizardService.setupCompletedKey)

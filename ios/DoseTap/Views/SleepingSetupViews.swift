@@ -63,7 +63,7 @@ enum UsualSleepingSetupStore {
         return defaults.bool(forKey: automaticKey) == enabled
     }
     static func forget(from defaults: UserDefaults = .standard) {
-        defaults.removeObject(forKey: key)
+        DiaryPreferences.store(defaults).removeObject(forKey: key)
         defaults.removeObject(forKey: automaticKey)
     }
     static func preparing(_ answers: PreSleepLogAnswers, isNew: Bool, from defaults: UserDefaults = .standard) -> PreSleepLogAnswers {
@@ -73,14 +73,14 @@ enum UsualSleepingSetupStore {
         return result
     }
     static func load(from defaults: UserDefaults = .standard) -> SleepingSetup? {
-        guard let data = defaults.data(forKey: key), let setup = try? JSONDecoder().decode(SleepingSetup.self, from: data),
+        guard let data = DiaryPreferences.store(defaults).data(forKey: key), let setup = try? JSONDecoder().decode(SleepingSetup.self, from: data),
               setup.version == 1, !setup.isEmpty else { return nil }
         return setup.normalized
     }
     @discardableResult static func save(_ setup: SleepingSetup, to defaults: UserDefaults = .standard) -> Bool {
         guard setup.version == 1, !setup.normalized.isEmpty,
               let data = try? JSONEncoder().encode(setup.normalized) else { return false }
-        defaults.set(data, forKey: key)
+        DiaryPreferences.store(defaults).set(data, forKey: key)
         return load(from: defaults) == setup.normalized
     }
 }
@@ -101,7 +101,7 @@ enum UsualRoomSetupStore {
         }
     }
     static func load(from defaults: UserDefaults = .standard) -> PreSleepLogAnswers? {
-        guard let data = defaults.data(forKey: key), let room = try? JSONDecoder().decode(Room.self, from: data) else { return nil }
+        guard let data = DiaryPreferences.store(defaults).data(forKey: key), let room = try? JSONDecoder().decode(Room.self, from: data) else { return nil }
         return room.answers
     }
     static func remember(_ answers: PreSleepLogAnswers, defaults: UserDefaults = .standard) {
@@ -109,7 +109,7 @@ enum UsualRoomSetupStore {
         let room = Room(roomTemp: merged.roomTemp, noiseLevel: merged.noiseLevel,
                         sleepAids: merged.sleepAids, sleepAidSelections: merged.sleepAidSelections)
         guard let data = try? JSONEncoder().encode(room) else { return }
-        defaults.set(data, forKey: key)
+        DiaryPreferences.store(defaults).set(data, forKey: key)
     }
 }
 
@@ -141,6 +141,7 @@ struct PreSleepSleepingSetupSection: View {
                     } label: {
                         Label("Use usual setup every night", systemImage: automatic ? "checkmark.square.fill" : "square")
                             .multilineTextAlignment(.leading).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).foregroundStyle(.tint)
                     .disabled(!automatic && setup.wrappedValue.isEmpty && usual == nil)
