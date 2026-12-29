@@ -718,7 +718,7 @@ public class AlarmService: NSObject, ObservableObject {
 
     // MARK: - Snooze
     
-    /// Snooze the alarm by adding 10 minutes to current target time
+    /// Extend a future target, or use the action time when a follow-up is already ringing.
     /// - Parameter dose1Time: Original Dose 1 time for window recalculation
     /// - Returns: New target time, or nil if snooze not allowed
     public func snoozeAlarm(dose1Time: Date?) async -> Date? {
@@ -768,7 +768,7 @@ public class AlarmService: NSObject, ObservableObject {
         // Check if snooze is allowed (not within 15 min of window close)
         let snoozeMinutes = configuredSnoozeDurationMinutes
         let windowClose = d1.addingTimeInterval(240 * 60)
-        let newTarget = currentTarget.addingTimeInterval(TimeInterval(snoozeMinutes * 60))
+        let newTarget = max(currentTarget, decisionTime).addingTimeInterval(TimeInterval(snoozeMinutes * 60))
         let nearCloseThreshold = windowClose.addingTimeInterval(-15 * 60)
         
         if newTarget > nearCloseThreshold {
@@ -824,11 +824,12 @@ public class AlarmService: NSObject, ObservableObject {
 
     // MARK: - Ringing Control
 
-    public func checkForDueAlarm(now: Date = Date()) {
-        guard let target = targetWakeTime else { return }
-        let repository = SessionRepository.shared
+    public func checkForDueAlarm(now: Date = Date(), repository supplied: SessionRepository? = nil) {
+        guard !restorePending, let target = targetWakeTime else { return }
+        let repository = supplied ?? SessionRepository.shared
         guard repository.verifyMedicationForAction() else { return }
-        if repository.dose2Time != nil || repository.dose2Skipped {
+        if repository.dose1TimeForReminders == nil || repository.activeSessionEnd != nil ||
+            repository.checkInCompleted || repository.dose2Time != nil || repository.dose2Skipped {
             clearDose2AlarmState()
             cancelAllAlarms()
             return
@@ -2209,45 +2210,51 @@ extension AlarmService: UNUserNotificationCenterDelegate {
             }
             return
         }
-        // Diagnostic logging: notification tapped
-        let notificationId = response.notification.request.identifier
-        let actionId = response.actionIdentifier
-        
+        let request = response.notification.request
+        let identifier = request.identifier
+        let category = request.content.categoryIdentifier
+        let action = response.actionIdentifier
         Task { @MainActor in
-            let sessionId = SessionRepository.shared.currentSessionIdString()
-            
-            if actionId == UNNotificationDismissActionIdentifier {
-                await DiagnosticLogger.shared.logNotificationDismissed(
-                    sessionId: sessionId,
-                    notificationId: notificationId,
-                    category: response.notification.request.content.categoryIdentifier,
-                    actionId: actionId
-                )
-            } else {
-                await DiagnosticLogger.shared.logNotificationTapped(
-                    sessionId: sessionId,
-                    notificationId: notificationId,
-                    category: response.notification.request.content.categoryIdentifier,
-                    actionId: actionId
-                )
-            }
+            await self.respondToAlarmNotification(notificationId: identifier, category: category,
+                                                  actionId: action, completion: completionHandler)
+        }
+    }
 
-            if actionId == NotificationAction.snooze {
-                await self.handleNotificationSnoozeAction()
-            } else if actionId == NotificationAction.stop {
-                // Opening the app is not a medication record. Keep the alarm
-                // active until the user explicitly logs Dose 2 or a skip.
+    /// Keep the notification response alive through the scheduler's final readback.
+    func respondToAlarmNotification(notificationId: String, category: String, actionId: String,
+                                    completion: () -> Void) async {
+        defer { completion() }
+        let sessionId = SessionRepository.shared.currentSessionIdString()
+
+        if actionId == UNNotificationDismissActionIdentifier {
+            await DiagnosticLogger.shared.logNotificationDismissed(
+                sessionId: sessionId,
+                notificationId: notificationId,
+                category: category,
+                actionId: actionId
+            )
+        } else {
+            await DiagnosticLogger.shared.logNotificationTapped(
+                sessionId: sessionId,
+                notificationId: notificationId,
+                category: category,
+                actionId: actionId
+            )
+        }
+
+        if actionId == NotificationAction.snooze {
+            await self.handleNotificationSnoozeAction()
+        } else if actionId == NotificationAction.stop {
+            // Opening the app is not a medication record. Keep the alarm
+            // active until the user explicitly logs Dose 2 or a skip.
+            self.startRinging()
+        } else if actionId == UNNotificationDefaultActionIdentifier {
+            if SupplyReminderService.owns(notificationId) {
+                URLRouter.shared.showingSupplyReminder = true
+            }
+            if notificationId == NotificationID.dose2Alarm || notificationId.hasPrefix(NotificationID.followUp) {
                 self.startRinging()
-            } else if actionId == UNNotificationDefaultActionIdentifier {
-                if SupplyReminderService.owns(notificationId) {
-                    URLRouter.shared.showingSupplyReminder = true
-                }
-                if notificationId == NotificationID.dose2Alarm || notificationId.hasPrefix(NotificationID.followUp) {
-                    self.startRinging()
-                }
             }
         }
-        
-        completionHandler()
     }
 }

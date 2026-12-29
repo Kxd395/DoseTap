@@ -1133,6 +1133,47 @@ final class AlarmSchedulingTests: XCTestCase {
         }
     }
 
+    func testBackgroundSnoozeFinishesAfterTheAsynchronousActionExactlyOnce() async {
+        for accepted in [false, true] {
+            let service = makeService(client: FakeNotificationCenter(), environment: makeEnvironment())
+            var order: [String] = []
+            service.configureNotificationSnoozeHandler {
+                order.append("began")
+                await Task.yield()
+                order.append("finished")
+                return accepted
+            }
+            await service.respondToAlarmNotification(
+                notificationId: AlarmService.NotificationID.dose2Alarm,
+                category: "dosetap_alarm", actionId: "dosetap_alarm_snooze"
+            ) { order.append("completed") }
+            XCTAssertEqual(order, ["began", "finished", "completed"])
+        }
+    }
+
+    func testLateFollowupSnoozesFromActionTimeWithinFinalBoundary() async throws {
+        for minutes in [5, 10] {
+            let client = FakeNotificationCenter(), env = makeEnvironment()
+            let alarm = makeService(client: client, environment: env, snoozeMinutes: minutes)
+            let first = env.now.addingTimeInterval(-160 * 60)
+            let target = first.addingTimeInterval(165 * 60)
+            guard case .scheduled = await alarm.scheduleDose2Alarm(at: target, dose1Time: first) else {
+                return XCTFail("Initial alarm")
+            }
+            env.now = target.addingTimeInterval(Double(minutes + 1) * 60)
+            let desired = env.now.addingTimeInterval(Double(minutes) * 60)
+            let actual = await alarm.snoozeAlarm(dose1Time: first)
+            XCTAssertEqual(actual, desired)
+            XCTAssertEqual(alarm.snoozeCount, 1)
+            XCTAssertEqual(wakeNotificationDeadlines(client)[AlarmService.NotificationID.dose2Alarm], desired.timeIntervalSince1970)
+            env.now = first.addingTimeInterval(225 * 60 - Double(minutes) * 60 + 1)
+            let overBoundary = await alarm.snoozeAlarm(dose1Time: first)
+            XCTAssertNil(overBoundary)
+            XCTAssertEqual(alarm.snoozeCount, 1)
+            XCTAssertEqual(alarm.targetWakeTime, desired)
+        }
+    }
+
     func test_repeatedSnoozeReplacesWakeOnlyAndPreservesSafetyReminders() async throws {
         let client = FakeNotificationCenter()
         let environment = makeEnvironment()
@@ -1317,7 +1358,8 @@ final class AlarmSchedulingTests: XCTestCase {
     private func makeService(
         client: FakeNotificationCenter,
         environment: TestEnvironment,
-        defaults: UserDefaults? = nil
+        defaults: UserDefaults? = nil,
+        snoozeMinutes: Int = 10
     ) -> AlarmService {
         let configuration = AlarmConfiguration(
             notificationsEnabled: true,
@@ -1326,7 +1368,7 @@ final class AlarmSchedulingTests: XCTestCase {
             fiveMinWarning: true,
             soundEnabled: false,
             criticalAlertsEnabled: false,
-            snoozeDurationMinutes: 10,
+            snoozeDurationMinutes: snoozeMinutes,
             maxSnoozes: 3
         )
         return AlarmService(

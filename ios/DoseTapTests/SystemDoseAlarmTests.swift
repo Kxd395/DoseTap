@@ -71,6 +71,33 @@ final class SystemDoseAlarmTests: XCTestCase {
         }
         func removeDeliveredNotifications(withIdentifiers identifiers: [String]) { removed += identifiers }
     }
+    func testProductionDeletionPathCancelsTheSystemWakeAndClearsThePhoneTarget() async throws {
+        let native = Native(), notifications = Notifications()
+        let now = Date()
+        let alarm = service(native, notifications, now: now)
+        let repo = SessionRepository(storage: .inMemory(),
+            notificationScheduler: SystemNotificationScheduler(alarmService: alarm), clock: { now })
+        XCTAssertTrue(repo.setDose1Time(now).isCommitted)
+        let date = try XCTUnwrap(repo.activeSessionDate)
+        let target = now.addingTimeInterval(180 * 60)
+        guard case .scheduled = await alarm.scheduleDose2Alarm(at: target, dose1Time: now) else {
+            return XCTFail("System alarm not armed")
+        }
+        XCTAssertEqual(native.target, target)
+        notifications.removed.removeAll()
+        XCTAssertTrue(repo.deleteSession(sessionDate: date))
+        XCTAssertNil(native.target)
+        XCTAssertNil(alarm.targetWakeTime)
+        XCTAssertFalse(alarm.alarmScheduled)
+        XCTAssertTrue(Set(SessionRepository.sessionNotificationIdentifiers).isSubset(of: Set(notifications.removed)))
+        // A stale in-process projection on foreground cannot start ringing after deletion.
+        alarm.targetWakeTime = target
+        alarm.alarmScheduled = true
+        alarm.checkForDueAlarm(now: target, repository: repo)
+        XCTAssertFalse(alarm.isAlarmRinging)
+        XCTAssertNil(alarm.targetWakeTime)
+    }
+
     func testResetChecksSupplyPendingDeliveredAndNativeAlarmReadback() async {
         let native = Native(), notifications = Notifications()
         let alarm = service(native, notifications, now: Date())

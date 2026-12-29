@@ -13,17 +13,23 @@ public protocol NotificationScheduling: Sendable {
 /// Production implementation wrapping UNUserNotificationCenter
 public final class SystemNotificationScheduler: NotificationScheduling {
     public static let shared = SystemNotificationScheduler()
+    private let alarmService: AlarmService?
+
+    init(alarmService: AlarmService? = nil) {
+        self.alarmService = alarmService
+    }
 
     @MainActor public func cancelNotifications(withIdentifiers ids: [String]) {
+        let service = alarmService ?? AlarmService.shared
         if Set(ids) == Set(AlarmService.wakeNotificationIdentifiers + AlarmService.reminderNotificationIdentifiers) {
             // Only the deleted session's dose alarms and reminders use these identifiers.
-            AlarmService.shared.cancelAllAlarms()
-            AlarmService.shared.clearDose2AlarmState()
+            service.cancelAllAlarms()
+            service.clearDose2AlarmState()
             return
         }
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
         if ids.contains("dosetap_dose2_alarm") {
-            AlarmService.shared.cancelWakeAlarms()
+            service.cancelWakeAlarms()
         }
     }
 }

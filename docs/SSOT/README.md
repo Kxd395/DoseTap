@@ -924,6 +924,8 @@ Cancellation:
 - A partial add or verification mismatch rolls back the entire affected role group. Denied or undetermined authorization fails closed and is visible through `lastSchedulingError`.
 - Persisted verification flags are not treated as runtime proof after launch. App activation, significant-time changes, timezone changes, and manual retry reconcile persisted intent against actual pending requests.
 - The alarm indicator displays the absolute deadline, the last reconciled named timezone, degraded scheduling status, and a manual retry action.
+- Snooze uses the later of the current target and the action time as its base. The complete interval must fit before or at the existing final 15-minute boundary. Background notification completion follows the awaited action on both success and failure. After a verified active-night deletion, neither a stale in-app wake deadline nor a scheduled system alarm may survive (DOSETAP-133).
+- Undo of a snooze is bound to its original, still-future deadline. Persist the intended transition before changing the ledger. Never move an alarm if the ledger rejects Undo. Restart or Retry must select the schedule matching the verified active session and snooze event, without replaying a diary write.
 - Snooze replaces only wake-alarm roles. Still-future window-open/15-minute/5-minute safety reminders remain pending; reminders that have become stale are removed deterministically.
 
 A reviewed Dose 1 commits a pending alarm handoff with its SQLite event. After interruption, reconciliation uses the saved interval or explicit No alarm for the unresolved active dose.
