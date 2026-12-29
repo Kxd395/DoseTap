@@ -17,20 +17,22 @@ class UndoStateManager: ObservableObject {
     
     private(set) var registrationID = UUID()
     private var target: MedicationUndo?
+    private var priorAlarm: AlarmService.OutcomeReminder?
     private var invalidation: AnyCancellable?
     private var countdown: Task<Void, Never>?
     private var failureDismissTask: Task<Void, Never>?
     private var deadline: ContinuousClock.Instant?
 
     var onCommit: ((UndoableAction) -> Void)?
-    var onUndo: (@MainActor (UndoableAction, MedicationUndo?) async -> Bool)?
+    var onUndo: (@MainActor (UndoableAction, MedicationUndo?, AlarmService.OutcomeReminder?) async -> Bool)?
 
     func register(_ action: UndoableAction) {
         guard case .deleteEvent = action else { return }
         present(action, target: nil)
     }
 
-    func register(_ action: UndoableAction, receipt: MedicationMutationReceipt?, in repo: SessionRepository, expected: UUID?) {
+    func register(_ action: UndoableAction, receipt: MedicationMutationReceipt?, in repo: SessionRepository, expected: UUID?,
+                  priorAlarm: AlarmService.OutcomeReminder? = nil) {
         guard registrationID == expected, let target = repo.medicationUndo, target.eventID == receipt?.eventID,
               target.sessionId == receipt?.sessionId, repo.verifyMedicationForAction() else { return }
         switch (action, target.kind) {
@@ -38,6 +40,7 @@ class UndoStateManager: ObservableObject {
         default: return
         }
         present(action, target: target)
+        self.priorAlarm = priorAlarm
         // Dependent commits retire the old action immediately. The committing command
         // can still present its own receipt unless the user dismissed or replaced it.
         invalidation = repo.medicationUndoChanges.dropFirst().sink { [weak self] _ in self?.discard() }
@@ -106,9 +109,9 @@ class UndoStateManager: ObservableObject {
             handleCommit(action)
             return .expired
         }
-        let target = self.target
+        let target = self.target, priorAlarm = self.priorAlarm
         dismiss()
-        guard await onUndo?(action, target) == true else { return .noAction }
+        guard await onUndo?(action, target, priorAlarm) == true else { return .noAction }
         let sessionId = target?.sessionId ?? SessionRepository.shared.currentSessionIdString()
         let targetType = undoTargetType(for: action)
         Task {
@@ -132,6 +135,7 @@ class UndoStateManager: ObservableObject {
         countdown?.cancel()
         countdown = nil
         target = nil
+        priorAlarm = nil
         deadline = nil
         isVisible = false
         currentAction = nil

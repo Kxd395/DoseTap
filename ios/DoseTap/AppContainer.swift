@@ -119,7 +119,7 @@ final class AppContainer: ObservableObject {
             appContainerLog.info("Action committed: \(String(describing: action), privacy: .private)")
         }
 
-        undoState.onUndo = { [weak doseCoordinator, weak undoState] action, target in
+        undoState.onUndo = { [weak doseCoordinator, weak undoState] action, target, priorAlarm in
             guard let doseCoordinator, let undoState, let sessionRepository = doseCoordinator.sessionRepo else { return false }
             let alarmService = doseCoordinator.alarmService
             let generation = sessionRepository.dataResetGeneration
@@ -166,7 +166,8 @@ final class AppContainer: ObservableObject {
             switch action {
             case .takeDose1: break // Already handled by the verified review path above.
             case .takeDose2, .skipDose:
-                let reconcile = await doseCoordinator.reconcileActiveSessionRemindersAfterUndo(sessionId: target.sessionId)
+                let reconcile = await doseCoordinator.reconcileActiveSessionRemindersAfterUndo(
+                    sessionId: target.sessionId, target: target, priorAlarm: priorAlarm)
                 guard generation == sessionRepository.dataResetGeneration else { return false }
                 if case .attentionRequired(let message) = reconcile { undoState.reportFailure(message) }
             case .snooze, .deleteEvent: break

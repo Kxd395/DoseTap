@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import UserNotifications
 import AVFoundation
 import AudioToolbox
@@ -147,6 +148,16 @@ struct PersistedAlarmSchedule: Codable, Equatable {
         var pendingEventIDs: [String]?
     }
     var snoozeLink: SnoozeLink?
+    var previousSnoozeLink: SnoozeLink?
+
+    // Optional for existing schedules. A retry after an outcome reversal must
+    // still belong to this administration, even if its timestamp is reused.
+    struct UndoBinding: Codable, Equatable {
+        let sessionID: String
+        let dose1ID: String
+        var needsCleanup: Bool
+    }
+    var undoBinding: UndoBinding?
 }
 
 /// Alarm service for scheduling and managing wake alarms
@@ -210,6 +221,7 @@ public class AlarmService: NSObject, ObservableObject {
     private var vibrationTimer: Timer?
     private var usesSystemSoundFallback: Bool = false
     private var alarmAcknowledged: Bool = false
+    private var reminderDecision = UUID()
     private let criticalAlertsCapabilityFlag = "CriticalAlertsCapabilityEnabled"
     private var notificationSnoozeHandler: (@MainActor () async -> Bool)?
     private var persistedSchedule: PersistedAlarmSchedule?
@@ -435,7 +447,7 @@ public class AlarmService: NSObject, ObservableObject {
         return await scheduleWindowGroup(dose1Time: dose1Time)
     }
 
-    private func scheduleWindowGroup(dose1Time: Date) async -> AlarmScheduleResult {
+    private func scheduleWindowGroup(dose1Time: Date, createWakeMetadata: Bool = true) async -> AlarmScheduleResult {
         guard !restorePending else { return .failed(cancelledFailure()) }
         guard defaults.string(forKey: Self.noAlarmSessionKey) == nil else { return .notNeeded(reason: "No alarm selected") }
         // Stable identifiers require serialized ownership through cancellation cleanup.
@@ -451,7 +463,7 @@ public class AlarmService: NSObject, ObservableObject {
             timeZone: timeZone
         )
         let prior = persistedSchedule
-        ensureReconstructionMetadata(dose1Time: dose1Time, now: now, timeZone: timeZone)
+        if createWakeMetadata { ensureReconstructionMetadata(dose1Time: dose1Time, now: now, timeZone: timeZone) }
 
         let result = await performScheduleTransaction(
             group: .reminders,
@@ -527,6 +539,7 @@ public class AlarmService: NSObject, ObservableObject {
     ///   - dose1Time: Time of Dose 1 (for window calculations)
     @discardableResult
     public func scheduleDose2Alarm(at time: Date, dose1Time: Date) async -> AlarmScheduleResult {
+        reminderDecision = UUID()
         reconciliationID = nil
         return await scheduleWakeGroup(at: time, dose1Time: dose1Time)
     }
@@ -731,7 +744,7 @@ public class AlarmService: NSObject, ObservableObject {
     /// Extend a future target, or use the action time when a follow-up is already ringing.
     /// - Parameter dose1Time: Original Dose 1 time for window recalculation
     /// - Returns: New target time, or nil if snooze not allowed
-    public func snoozeAlarm(dose1Time: Date?, receipt: MedicationMutationReceipt? = nil) async -> Date? {
+    public func snoozeAlarm(dose1Time: Date?, receipt: MedicationMutationReceipt? = nil, dose1EventID: String? = nil) async -> Date? {
         guard !restorePending, persistedSchedule?.snoozeLink?.pendingEventIDs == nil else { return nil }
         let maxSnoozes = configuredMaxSnoozes
         guard maxSnoozes > 0 else {
@@ -786,7 +799,8 @@ public class AlarmService: NSObject, ObservableObject {
             return nil
         }
         
-        // Schedule new alarm at snoozed time
+        // The next Undo may return to an alarm that was itself snoozed.
+        let previous = persistedSchedule
         let result = await scheduleDose2Alarm(at: newTarget, dose1Time: d1)
         guard case .scheduled = result,
               targetWakeTime == newTarget,
@@ -796,6 +810,10 @@ public class AlarmService: NSObject, ObservableObject {
         }
         snoozeCount += 1
         if let receipt, let eventID = receipt.eventID {
+            persistedSchedule?.previousSnoozeLink = previous?.snoozeLink
+            persistedSchedule?.undoBinding = dose1EventID.map {
+                .init(sessionID: receipt.sessionId, dose1ID: $0, needsCleanup: false)
+            } ?? previous?.undoBinding
             persistedSchedule?.snoozeLink = .init(sessionID: receipt.sessionId, eventID: eventID, priorDeadline: currentTarget)
         }
         persistedSchedule?.snoozeCount = snoozeCount
@@ -805,6 +823,12 @@ public class AlarmService: NSObject, ObservableObject {
         alarmLog.info("Alarm snoozed +\(snoozeMinutes, privacy: .public)m to \(self.formatTime(newTarget), privacy: .private) (snooze \(self.snoozeCount, privacy: .public)/\(maxSnoozes, privacy: .public))")
         
         return newTarget
+    }
+
+    func canStartSnooze(in repo: SessionRepository) -> Bool {
+        guard !wakeScheduleInFlight, reconciliationID == nil, let schedule = persistedSchedule, schedule.undoBinding?.needsCleanup != true,
+              schedule.snoozeCount == repo.snoozeCount, snoozeCount == repo.snoozeCount else { return false }
+        return matchesUndoBinding(schedule, in: repo)
     }
 
     var canOfferSnoozeUndo: Bool {
@@ -842,7 +866,8 @@ public class AlarmService: NSObject, ObservableObject {
             schedule.snoozeLink?.pendingEventIDs = nil
         } else if current == before.filter({ $0 != link.eventID }),
                   before.contains(link.eventID), repository.snoozeCount == schedule.snoozeCount - 1 {
-            schedule.snoozeLink = nil
+            schedule.snoozeLink = schedule.previousSnoozeLink
+            schedule.previousSnoozeLink = nil
             schedule.snoozeCount = repository.snoozeCount
             schedule.absoluteWakeDeadline = link.priorDeadline
             schedule.wakeVerified = false
@@ -881,6 +906,92 @@ public class AlarmService: NSObject, ObservableObject {
         return .restored
     }
 
+    // MARK: - Dose 2 outcome Undo
+
+    struct OutcomeReminder {
+        fileprivate let decision: UUID
+        fileprivate let generation: UInt
+        fileprivate let sessionID: String
+        fileprivate let events: [DoseCore.StoredDoseEvent]
+        fileprivate let disabled: Bool
+        fileprivate let wake: PersistedAlarmSchedule?
+        var needsCleanup = false
+    }
+
+    /// Skip can clear the production scheduler synchronously inside its commit.
+    /// Capture before either write, without suspending the confirmation.
+    func captureOutcomeReminder(in repo: SessionRepository) -> OutcomeReminder? {
+        guard let id = repo.activeSessionId, let first = repo.dose1TimeForReminders else { return nil }
+        let disabled = dose2RemindersDisabled(sessionId: id) || !configurationProvider().notificationsEnabled
+        let wake = persistedSchedule.flatMap { prior -> PersistedAlarmSchedule? in
+            guard !disabled, !restorePending, !alarmAcknowledged, !wakeScheduleInFlight,
+                  alarmScheduled, prior.wakeVerified, prior.absoluteWakeDeadline == targetWakeTime,
+                  abs(prior.dose1Time.timeIntervalSince(first)) < 0.001,
+                  prior.snoozeCount == snoozeCount, prior.snoozeCount == repo.snoozeCount,
+                  prior.snoozeLink?.pendingEventIDs == nil, matchesUndoBinding(prior, in: repo) else { return nil }
+            if let systemWakeAlarm, (try? systemWakeAlarm.deadline()) != prior.absoluteWakeDeadline { return nil }
+            return prior
+        }
+        return OutcomeReminder(decision: reminderDecision, generation: repo.dataResetGeneration,
+                               sessionID: id, events: repo.checkedActiveDoseEvents, disabled: disabled, wake: wake)
+    }
+
+    private func matchesUndoBinding(_ schedule: PersistedAlarmSchedule, in repo: SessionRepository) -> Bool {
+        guard let binding = schedule.undoBinding else { return true }
+        let events = repo.checkedActiveDoseEvents
+        guard let first = repo.dose1TimeForReminders, abs(first.timeIntervalSince(schedule.dose1Time)) < 0.001 else { return false }
+        return binding.sessionID == repo.activeSessionId && schedule.snoozeCount == repo.snoozeCount &&
+            events.contains { $0.id == binding.dose1ID && $0.eventType == "dose1" } &&
+            (schedule.snoozeCount == 0 || events.contains {
+                $0.id == schedule.snoozeLink?.eventID && $0.eventType == "snooze" &&
+                    schedule.snoozeLink?.sessionID == binding.sessionID
+            })
+    }
+
+    /// The repository has just checked the full outcome revision and committed
+    /// its reversal. Only its unchanged predecessor can own the restored wake.
+    func restoreOutcomeReminder(_ prior: OutcomeReminder, for target: MedicationUndo,
+                                in repo: SessionRepository) async -> String? {
+        let warning = "The previous Dose 2 alarm could not be verified. Check Tonight."
+        guard prior.sessionID == target.sessionId, prior.generation == repo.dataResetGeneration,
+              target.kind == .dose2 || target.kind == .dose2Skipped,
+              repo.activeSessionId == target.sessionId, repo.activeSessionDate == target.sessionDate,
+              repo.verifyMedicationForAction(), repo.checkedActiveDoseEvents == prior.events,
+              repo.dose2Time == nil, !repo.dose2Skipped, !repo.checkInCompleted,
+              repo.dose1TimeForReminders != nil, !restorePending,
+              let first = target.events.first(where: { $0.eventType == "dose1" }) else { return warning }
+        if prior.disabled || dose2RemindersDisabled(sessionId: target.sessionId) || !configurationProvider().notificationsEnabled {
+            return prior.needsCleanup ? Dose2ReminderCompletion.unverified.warning : nil
+        }
+        guard reminderDecision == prior.decision, persistedSchedule == nil, targetWakeTime == nil,
+              var schedule = prior.wake, schedule.snoozeCount == repo.snoozeCount,
+              schedule.snoozeLink?.eventID == target.events.last(where: { $0.eventType == "snooze" })?.id,
+              schedule.snoozeLink == nil || schedule.snoozeLink?.sessionID == target.sessionId else { return warning }
+        guard schedule.absoluteWakeDeadline > nowProvider() else {
+            // Remaining safety reminders cannot create a replacement wake on restart.
+            if !prior.needsCleanup { _ = await scheduleWindowGroup(dose1Time: schedule.dose1Time, createWakeMetadata: false) }
+            return "The previous Dose 2 alarm time is already past. Check Tonight."
+        }
+
+        schedule.wakeVerified = false
+        schedule.remindersVerified = false
+        schedule.expectedWakeRequestIDs = []
+        schedule.expectedReminderRequestIDs = []
+        schedule.undoBinding = .init(sessionID: target.sessionId, dose1ID: first.id, needsCleanup: prior.needsCleanup)
+        persistedSchedule = schedule
+        targetWakeTime = schedule.absoluteWakeDeadline
+        snoozeCount = schedule.snoozeCount
+        guard savePersistedSchedule() else { lastSchedulingError = warning; return warning }
+
+        let report = await reconcileSession(repo, reason: .manualRetry, forceReschedule: true)
+        guard reminderDecision == prior.decision, prior.generation == repo.dataResetGeneration,
+              repo.verifyMedicationForAction(), repo.checkedActiveDoseEvents == prior.events,
+              case .scheduled = report.wakeResult, alarmScheduled, targetWakeTime == schedule.absoluteWakeDeadline,
+              snoozeCount == repo.snoozeCount, report.reminderResult.failure == nil,
+              savePersistedSchedule() else { return lastSchedulingError ?? warning }
+        return nil
+    }
+
     // MARK: - Ringing Control
 
     public func checkForDueAlarm(now: Date = Date(), repository supplied: SessionRepository? = nil) {
@@ -888,6 +999,7 @@ public class AlarmService: NSObject, ObservableObject {
         let repository = supplied ?? SessionRepository.shared
         guard repository.verifyMedicationForAction() else { return }
         if repository.dose1TimeForReminders == nil || repository.activeSessionEnd != nil ||
+            (!wakeScheduleInFlight && persistedSchedule.map { !matchesUndoBinding($0, in: repository) } == true) ||
             repository.checkInCompleted || repository.dose2Time != nil || repository.dose2Skipped {
             clearDose2AlarmState()
             cancelAllAlarms()
@@ -911,6 +1023,11 @@ public class AlarmService: NSObject, ObservableObject {
     }
 
     public func stopRinging(acknowledge: Bool = true) {
+        if acknowledge { reminderDecision = UUID() }
+        silenceAlarm(acknowledge: acknowledge)
+    }
+
+    private func silenceAlarm(acknowledge: Bool) {
         isAlarmRinging = false
         alarmAcknowledged = acknowledge
         stopAlarmSound()
@@ -925,6 +1042,7 @@ public class AlarmService: NSObject, ObservableObject {
     }
 
     public func acknowledgeAlarm() {
+        reminderDecision = UUID()
         clearDose2AlarmState()
         cancelAllAlarms()
     }
@@ -938,12 +1056,14 @@ public class AlarmService: NSObject, ObservableObject {
     }
 
     func allowDose2Reminders() {
+        reminderDecision = UUID()
         defaults.removeObject(forKey: Self.noAlarmSessionKey)
     }
 
     /// Explicit reminder preference; this never changes a medication outcome.
     func disableDose2Reminders(sessionId: String, activeSessionId: () -> String?) async -> Dose2ReminderCompletion {
         guard sessionId == activeSessionId() else { return .notApplicable }
+        reminderDecision = UUID()
         defaults.set(sessionId, forKey: Self.noAlarmSessionKey)
         let result = await cancelAndVerifyDose2Reminders(sessionId: sessionId, activeSessionId: activeSessionId)
         if result == .unverified, sessionId == activeSessionId(), dose2RemindersDisabled(sessionId: sessionId) {
@@ -1043,6 +1163,7 @@ public class AlarmService: NSObject, ObservableObject {
     /// Cancel only wake-alarm roles. Dose-window safety reminders are deliberately
     /// excluded so snooze and wake-target edits cannot erase them.
     public func cancelWakeAlarms() {
+        reminderDecision = UUID()
         invalidateScheduling(for: .wake)
         cancelSystemWakeAlarm()
         notificationClient.removePendingRequests(withIdentifiers: Self.wakeNotificationIdentifiers)
@@ -1055,7 +1176,7 @@ public class AlarmService: NSObject, ObservableObject {
 
     /// Clear in-memory and persisted wake-alarm target state.
     public func clearDose2AlarmState() {
-        stopRinging(acknowledge: true)
+        silenceAlarm(acknowledge: true)
         targetWakeTime = nil
         clearSavedTargetWakeTime()
         snoozeCount = 0
@@ -1577,6 +1698,7 @@ public class AlarmService: NSObject, ObservableObject {
               defaults.string(forKey: Self.adoptedHandoffKey) == dose.id,
               !dose2RemindersDisabled(sessionId: priorSessionID), configurationProvider().notificationsEnabled,
               let prior = persistedSchedule, prior.wakeVerified, prior.snoozeCount == repository.snoozeCount,
+              matchesUndoBinding(prior, in: repository),
               abs(prior.dose1Time.timeIntervalSince(dose.timestampUTC)) < 0.001 else { return false }
         let target = prior.absoluteWakeDeadline, now = nowProvider()
         let config = DoseCore.DoseWindowConfig()
@@ -1622,7 +1744,7 @@ public class AlarmService: NSObject, ObservableObject {
                     try repository.storage.retireAlarmHandoff(eventID: dose.id)
                     allowDose2Reminders()
                     finishRestore()
-                    return await reconcilePendingRequests(reason: reason, dose1Time: first, forceReschedule: true)
+                    return await reconcileSession(repository, reason: reason, forceReschedule: true)
                 }
                 guard scheduleGenerations == generation, id == repository.activeSessionId,
                       try repository.restoredAlarmDose()?.id == dose.id else { return superseded }
@@ -1781,6 +1903,37 @@ public class AlarmService: NSObject, ObservableObject {
                 return report(.failed(AlarmSchedulingFailure(code: .missingReconstructionMetadata, failedIdentifier: nil,
                     detail: "Check the current snooze and session before retrying the alarm.", previousScheduleRestored: false)))
             }
+            if let schedule = persistedSchedule, let binding = schedule.undoBinding {
+                guard matchesUndoBinding(schedule, in: repository) else {
+                    cancelAllAlarms()
+                    clearDose2AlarmState()
+                    throw EventStorage.AlarmHandoffError.unreadableChoice
+                }
+                // A same-session correction may reuse the exact Dose 1 instant.
+                // Invalidate suspended writes only while this schedule still owns them.
+                let changes = repository.sessionDidChange.sink { [weak self, weak repository] in
+                    guard let self, let repository, let current = self.persistedSchedule,
+                          current.undoBinding?.dose1ID == binding.dose1ID, repository.medicationProjectionIsCurrent(),
+                          !self.matchesUndoBinding(current, in: repository) || repository.dose1TimeForReminders == nil ||
+                          repository.dose2Time != nil || repository.dose2Skipped else { return }
+                    self.cancelAllAlarms()
+                    self.clearDose2AlarmState()
+                }
+                defer { changes.cancel() }
+                if binding.needsCleanup {
+                    cancelAllAlarms()
+                    let generations = scheduleGenerations
+                    let cleared = await verifyAlarmCancellation(additionalIDs: [])
+                    guard generations == scheduleGenerations, repository.verifyMedicationForAction(),
+                          matchesUndoBinding(schedule, in: repository) else { return restoreReport(reason, .failed(cancelledFailure())) }
+                    guard cleared else {
+                        return report(.failed(AlarmSchedulingFailure(code: .verificationFailed, failedIdentifier: nil,
+                            detail: "Reminder cancellation needs verification", previousScheduleRestored: false)))
+                    }
+                    persistedSchedule?.undoBinding?.needsCleanup = false
+                }
+                return await reconcileVerifiedRequests(reason: reason, dose1Time: dose1, forceReschedule: forceReschedule)
+            }
             let result = await reconcilePendingRequests(reason: reason, dose1Time: dose1, forceReschedule: forceReschedule)
             if let handoff, result.wakeResult.failure == nil, result.reminderResult.failure == nil {
                 try repository.storage.retireAlarmHandoff(eventID: handoff)
@@ -1802,6 +1955,14 @@ public class AlarmService: NSObject, ObservableObject {
         dose1Time fallbackDose1Time: Date? = nil,
         forceReschedule: Bool = false
     ) async -> AlarmReconciliationReport {
+        if persistedSchedule?.undoBinding != nil {
+            return await reconcileSession(.shared, reason: reason, forceReschedule: forceReschedule)
+        }
+        return await reconcileVerifiedRequests(reason: reason, dose1Time: fallbackDose1Time, forceReschedule: forceReschedule)
+    }
+
+    private func reconcileVerifiedRequests(reason: ReconciliationReason, dose1Time fallbackDose1Time: Date?,
+                                           forceReschedule: Bool) async -> AlarmReconciliationReport {
         guard !restorePending else { return restoreReport(reason, .failed(cancelledFailure())) }
         if let session = defaults.string(forKey: Self.noAlarmSessionKey) {
             let cancellation = await cancelAndVerifyDose2Reminders(sessionId: session,
@@ -2069,7 +2230,8 @@ public class AlarmService: NSObject, ObservableObject {
         now: Date,
         timeZone: TimeZone
     ) -> PersistedAlarmSchedule {
-        PersistedAlarmSchedule(
+        let retainingWake = prior?.dose1Time == dose1Time && prior?.absoluteWakeDeadline == targetWakeTime
+        return PersistedAlarmSchedule(
             schemaVersion: PersistedAlarmSchedule.currentSchemaVersion,
             dose1Time: dose1Time,
             absoluteWakeDeadline: targetWakeTime,
@@ -2081,7 +2243,9 @@ public class AlarmService: NSObject, ObservableObject {
             remindersVerified: prior?.remindersVerified ?? false,
             expectedWakeRequestIDs: [],
             expectedReminderRequestIDs: prior?.expectedReminderRequestIDs ?? [],
-            snoozeLink: prior?.dose1Time == dose1Time && prior?.absoluteWakeDeadline == targetWakeTime ? prior?.snoozeLink : nil
+            snoozeLink: retainingWake ? prior?.snoozeLink : nil,
+            previousSnoozeLink: retainingWake ? prior?.previousSnoozeLink : nil,
+            undoBinding: retainingWake ? prior?.undoBinding : nil
         )
     }
 

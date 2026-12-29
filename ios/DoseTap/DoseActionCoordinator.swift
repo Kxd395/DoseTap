@@ -743,44 +743,21 @@ final class DoseActionCoordinator: ObservableObject {
         return .success(message: "History saved and remaining reminders updated")
     }
 
-    /// Re-arms remaining future Dose 2 alarm and window reminders after undoing Dose 2 or Skip on the active night.
-    /// Never replays past alarms and respects a session's explicit `No alarm` choice.
-    func reconcileActiveSessionRemindersAfterUndo(sessionId: String? = nil) async -> ActionResult {
-        guard let repo = sessionRepo else { return .blocked(reason: "Session store unavailable") }
-        repo.refreshForTimeChange()
-        guard !repo.lastStorageReadFailed else {
-            return .attentionRequired(message: "Undo saved. Reload Tonight to verify your reminders.")
+    // Snooze spans a ledger write and a verified alarm change. A second command
+    // must not consume its receipt or snapshot a half-finished transition.
+    private var changingSnooze = false
+
+    func reconcileActiveSessionRemindersAfterUndo(sessionId: String? = nil, target: MedicationUndo? = nil,
+                                                   priorAlarm: AlarmService.OutcomeReminder? = nil) async -> ActionResult {
+        guard let repo = sessionRepo, let target, sessionId == target.sessionId, let priorAlarm else {
+            return .attentionRequired(message: "Undo saved. The prior alarm is unverified or already past. Check Tonight.")
         }
-        let activeId = repo.activeSessionId
-        if let expected = sessionId, activeId != expected {
-            return .success(message: "Undo complete")
+        changingSnooze = true
+        defer { changingSnooze = false }
+        if let warning = await alarmService.restoreOutcomeReminder(priorAlarm, for: target, in: repo) {
+            return .attentionRequired(message: "Undo saved. \(warning)")
         }
-        guard let first = repo.dose1TimeForReminders, repo.dose2Time == nil, !repo.dose2Skipped, !repo.checkInCompleted else {
-            return .success(message: "Undo complete")
-        }
-        if let activeId, alarmService.dose2RemindersDisabled(sessionId: activeId) {
-            return .success(message: "Undo complete. No Dose 2 alarm is enabled for this session.")
-        }
-        alarmService.allowDose2Reminders()
-        let target = first.addingTimeInterval(Double(repo.activeDoseTargetMinutes) * 60)
-        var failures: [String] = []
-        if target > dateProvider.now() {
-            let wake = await alarmService.scheduleDose2Alarm(at: target, dose1Time: first)
-            if let failure = wake.failure { failures.append(failure.userMessage) }
-        }
-        guard repo.activeSessionId == activeId, repo.dose1TimeForReminders == first,
-              repo.dose2Time == nil, !repo.dose2Skipped else {
-            return .attentionRequired(message: "Undo saved, but the active session changed during alarm reconciliation. Review Tonight.")
-        }
-        let reminders = await alarmService.scheduleDose2Reminders(dose1Time: first)
-        if let failure = reminders.failure { failures.append(failure.userMessage) }
-        if !failures.isEmpty {
-            return .attentionRequired(message: "Undo saved. \(failures.joined(separator: " "))")
-        }
-        if target <= dateProvider.now() {
-            return .attentionRequired(message: "Undo saved. The original Dose 2 alarm time is already past and was not replayed.")
-        }
-        return .success(message: "Undo saved and remaining Dose 2 reminders restored")
+        return .success(message: "Undo saved")
     }
 
     /// Tonight can show the advisory in the same review as the explicit record button.
@@ -1328,6 +1305,11 @@ final class DoseActionCoordinator: ObservableObject {
                     : "Review the Dose 1 time before snoozing reminders."
             )
         }
+        guard !changingSnooze, alarmService.canStartSnooze(in: sessionRepo) else {
+            return .blocked(reason: "Check the current alarm in Tonight before snoozing again.")
+        }
+        changingSnooze = true
+        defer { changingSnooze = false }
         let undoRegistration = undoState?.registrationID
         let snoozeMutation = sessionRepo.incrementSnoozeMutationIfActive()
         guard snoozeMutation.isCommitted else {
@@ -1337,7 +1319,8 @@ final class DoseActionCoordinator: ObservableObject {
         guard !sessionRepo.lastStorageReadFailed else {
             return .attentionRequired(message: "Snooze was recorded. Reload Tonight to verify the alarm.")
         }
-        guard let newTime = await alarmService.snoozeAlarm(dose1Time: dose1Time, receipt: snoozeMutation.receipt) else {
+        let firstID = sessionRepo.checkedActiveDoseEvents.first { $0.eventType == "dose1" }?.id
+        guard let newTime = await alarmService.snoozeAlarm(dose1Time: dose1Time, receipt: snoozeMutation.receipt, dose1EventID: firstID) else {
             guard let target = sessionRepo.medicationUndo, target.eventID == snoozeMutation.receipt?.eventID else {
                 return .attentionRequired(message: "Snooze changed during alarm setup. Review Tonight.")
             }
@@ -1392,6 +1375,7 @@ final class DoseActionCoordinator: ObservableObject {
             return .needsConfirm(.skipDose(surface: surface))
         }
 
+        guard !changingSnooze else { return .blocked(reason: "Alarm update in progress. Try again in a moment.") }
         let diagnosticActionId = UUID().uuidString
         let diagnosticSessionId = sessionRepo.currentSessionIdString()
         // Do not suspend between the final consent check and the SQLite transaction.
@@ -1403,6 +1387,7 @@ final class DoseActionCoordinator: ObservableObject {
             surface: surface.rawValue
         )
         let undoRegistration = undoState?.registrationID
+        var priorAlarm = alarmService.captureOutcomeReminder(in: sessionRepo)
         let mutationResult = sessionRepo.skipDose2(
             reason: reason,
             reasonNotes: reasonNotes,
@@ -1435,14 +1420,18 @@ final class DoseActionCoordinator: ObservableObject {
         }
         let reminders = await alarmService.completeDose2Reminders(
             sessionId: committedSessionId,
-            activeSessionId: { sessionRepo.dose2Time != nil || sessionRepo.dose2Skipped ? sessionRepo.activeSessionId : nil })
+            activeSessionId: {
+                sessionRepo.checkedActiveDoseEvents.contains { $0.id == committedEventId } ? sessionRepo.activeSessionId : nil
+            })
+        priorAlarm?.needsCleanup = reminders != .cancelled
 
         eventLogger?.logEvent(
             name: "Skip Dose 2", color: .orange,
             cooldownSeconds: 3600 * 8, persist: false
         )
 
-        undoState?.register(.skipDose(sequence: 2, reason: reason), receipt: mutationResult.receipt, in: sessionRepo, expected: undoRegistration)
+        undoState?.register(.skipDose(sequence: 2, reason: reason), receipt: mutationResult.receipt, in: sessionRepo,
+                            expected: undoRegistration, priorAlarm: priorAlarm)
         playHaptic(.action)
 
         coordinatorLog.info("Dose 2 skipped via coordinator from \(surface.rawValue, privacy: .private)")
@@ -1480,6 +1469,7 @@ final class DoseActionCoordinator: ObservableObject {
             return .blocked(reason: "Session store unavailable")
         }
 
+        guard !changingSnooze else { return .blocked(reason: "Alarm update in progress. Try again in a moment.") }
         let diagnosticActionId = UUID().uuidString
         let diagnosticSessionId = sessionRepo.currentSessionIdString()
         let diagnosticAction = isEarly ? "dose2_early" : (isLate ? "dose2_late" : "dose2")
@@ -1492,6 +1482,7 @@ final class DoseActionCoordinator: ObservableObject {
             surface: surface.rawValue
         )
         let undoRegistration = undoState?.registrationID
+        var priorAlarm = alarmService.captureOutcomeReminder(in: sessionRepo)
         let mutationResult = sessionRepo.setDose2Time(
             decisionTime,
             isEarly: isEarly,
@@ -1531,7 +1522,10 @@ final class DoseActionCoordinator: ObservableObject {
         }
         let reminders = await alarmService.completeDose2Reminders(
             sessionId: committedSessionId,
-            activeSessionId: { sessionRepo.dose2Time != nil || sessionRepo.dose2Skipped ? sessionRepo.activeSessionId : nil })
+            activeSessionId: {
+                sessionRepo.checkedActiveDoseEvents.contains { $0.id == committedEventId } ? sessionRepo.activeSessionId : nil
+            })
+        priorAlarm?.needsCleanup = reminders != .cancelled
 
         eventLogger?.logEvent(
             name: eventName,
@@ -1540,7 +1534,8 @@ final class DoseActionCoordinator: ObservableObject {
             persist: false
         )
 
-        undoState?.register(.takeDose2(at: decisionTime), receipt: mutationResult.receipt, in: sessionRepo, expected: undoRegistration)
+        undoState?.register(.takeDose2(at: decisionTime), receipt: mutationResult.receipt, in: sessionRepo,
+                            expected: undoRegistration, priorAlarm: priorAlarm)
 
         playHaptic(.dose)
         playConfirmationSound()

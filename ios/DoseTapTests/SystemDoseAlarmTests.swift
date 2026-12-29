@@ -274,6 +274,60 @@ final class SystemDoseAlarmTests: XCTestCase {
         }
     }
 
+    func testSnoozedOutcomeUndoChecksSystemWakeAndCancellationBeforeClaimingRestoration() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2099-08-04T03:00:00Z"))
+        enum Scenario: CaseIterable { case verified, stopped, failedCancellation, replaced }
+        for scenario in Scenario.allCases {
+            let native = Native(), notifications = Notifications()
+            notifications.authorized = true
+            let make = restoreAlarms(native, notifications, now: now), alarm = make()
+            let repo = restoredNight(now: now)
+            let undo = UndoStateManager()
+            let coordinator = DoseActionCoordinator(core: DoseTapCore(), alarmService: alarm,
+                dateProvider: EditClock(instant: now), undoState: undo, sessionRepo: repo)
+            AppContainer.setupUndoCallbacks(for: coordinator)
+            _ = await alarm.reconcileSession(repo, reason: .test)
+            guard case .success = await coordinator.snooze() else { return XCTFail("Expected snooze") }
+            let expected = try XCTUnwrap(native.target)
+            let first = try XCTUnwrap(repo.dose1Time)
+            if scenario == .stopped { native.target = nil }
+            native.failsCancel = scenario == .failedCancellation
+            _ = await coordinator.skipDose()
+            if native.failsCancel { XCTAssertNotNil(coordinator.completionCleanupNotice) }
+            if scenario == .replaced {
+                native.onSchedule = {
+                    native.onSchedule = nil
+                    XCTAssertTrue(repo.reconcileDose1(sessionDate: repo.currentSessionKey, takenAt: first, amountMg: nil).isCommitted)
+                }
+            }
+            _ = await undo.performUndoResult()
+            XCTAssertFalse(repo.dose2Skipped)
+            if scenario == .verified {
+                XCTAssertEqual(native.target, expected)
+                XCTAssertTrue(alarm.alarmScheduled)
+                XCTAssertNil(undo.failureBannerMessage)
+            } else {
+                XCTAssertNotNil(undo.failureBannerMessage)
+                XCTAssertFalse(alarm.alarmScheduled)
+                if scenario == .failedCancellation {
+                    XCTAssertEqual(native.target, expected)
+                    XCTAssertNotNil(alarm.lastSchedulingError)
+                    native.failsCancel = false
+                } else {
+                    XCTAssertNil(native.target)
+                }
+            }
+            let fresh = make()
+            _ = await fresh.reconcileSession(repo, reason: .appActive)
+            if scenario == .stopped || scenario == .replaced {
+                XCTAssertNil(native.target)
+            } else {
+                XCTAssertEqual(native.target, expected)
+                XCTAssertEqual(fresh.snoozeCount, 1)
+            }
+        }
+    }
+
     func testRestoreRetiredChoiceKeepsVerifiedAbsoluteTargetAndSnoozeAcrossRestart() async throws {
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2099-08-04T03:00:00Z"))
         for snooze in [false, true] {
@@ -981,7 +1035,7 @@ final class SystemDoseAlarmTests: XCTestCase {
                 // Redraw Tonight into morning closeout (CompactDoseButton removed in both layouts).
                 host.view.setNeedsLayout()
                 host.view.layoutIfNeeded()
-                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                try await Task.sleep(for: .milliseconds(20))
                 XCTAssertFalse(
                     HomeStateResolver.resolve(
                         doseStatus: core.currentStatus, currentSessionDate: sessionDate,
