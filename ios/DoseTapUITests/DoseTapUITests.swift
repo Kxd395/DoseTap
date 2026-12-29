@@ -551,13 +551,25 @@ final class DoseTapUITests: XCTestCase {
             let button = app.buttons[id]
             reveal(button, down: down)
             guard id == "bottle-quantities" else { button.tap(); return }
-            // At large sizes a wrapped row extends under the home indicator.
-            // Hit the exposed label without XCTest scrolling to the row's midpoint.
+            // XCTest can report the link as hittable with only a sliver below
+            // the home indicator. Scroll until the label has a clear tap target.
             let screen = app.frame
-            let visible = button.frame.intersection(screen.insetBy(dx: 0, dy: 48))
-            guard visible.height >= 12 else { XCTFail("Amounts row is obscured"); return }
-            app.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: visible.midX - screen.minX, dy: visible.midY - screen.minY)).tap()
+            let top = app.navigationBars["Bottles & supply"].frame.maxY
+            let content = CGRect(x: screen.minX, y: top, width: screen.width, height: screen.maxY - top - 48)
+            for _ in 0..<5 {
+                let row = button.frame
+                let visible = row.intersection(content)
+                if !visible.isEmpty, visible.height >= min(44, row.height), button.isHittable {
+                    app.coordinate(withNormalizedOffset: .zero)
+                        .withOffset(CGVector(dx: visible.midX - screen.minX, dy: visible.midY - screen.minY)).tap()
+                    return
+                }
+                let towardTop = row.midY < content.midY
+                let start = app.coordinate(withNormalizedOffset: .init(dx: 0.08, dy: towardTop ? 0.35 : 0.65))
+                let end = app.coordinate(withNormalizedOffset: .init(dx: 0.08, dy: towardTop ? 0.65 : 0.35))
+                start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.15)
+            }
+            XCTFail("Amounts row is obscured after scrolling")
         }
         func save(_ title: String) {
             tap("quantity-save")
