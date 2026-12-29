@@ -1751,8 +1751,7 @@ final class DoseTapUITests: XCTestCase {
         let morningWake = app.buttons["morning-dose2-wake-review"]
         let editor = app.navigationBars["Wake & Next Day"]
         let footer = app.buttons["morning-check-in-submit"]
-        app.buttons["morning-section-menu"].tap()
-        app.buttons["Night context"].tap()
+        app.jumpToMorningSection("Night context")
         XCTAssertTrue(footer.waitForExistence(timeout: 5))
         // XCTest can report the row as hittable behind the pinned review button.
         // Keep the entire row clear of both bars and correct any overscroll.
@@ -3194,8 +3193,10 @@ final class DoseTapUITests: XCTestCase {
             let add = app.buttons["add-pain-entry"]; reveal(add); add.tap()
             let remember = app.switches["pain-remember-future"]
             XCTAssertTrue(remember.waitForExistence(timeout: 5))
+            XCTAssertEqual(remember.value as? String, "0", "Each new pain entry must start with remembering off")
             remember.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-            XCTAssertEqual(remember.value as? String, "1")
+            let optedIn = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: remember)
+            wait(for: [optedIn], timeout: 5)
             let location = app.buttons["pain-area-\(area)"]; reveal(location); location.tap()
             let intensity = app.sliders["pain-intensity"]; reveal(intensity)
             intensity.adjust(toNormalizedSliderPosition: 0.7)
@@ -3210,21 +3211,20 @@ final class DoseTapUITests: XCTestCase {
         launchApp()
         let finish = app.buttons["Finish"].firstMatch
         XCTAssertTrue(finish.waitForExistence(timeout: 15)); finish.tap()
-        if largeText {
-            let menu = app.buttons["morning-section-menu"]
-            XCTAssertTrue(menu.waitForExistence(timeout: 5))
-            menu.tap()
-            app.buttons["Symptoms"].tap()
-        }
-        let physical = app.buttons["Physical Symptoms"].firstMatch; reveal(physical); physical.tap()
+        app.jumpToMorningSection("Symptoms")
+        let physical = app.buttons["Physical Symptoms"].firstMatch
+        try app.revealQuestionnaireControl(physical)
+        physical.tap()
         let useFeet = app.buttons["morning-use-pain-ankle_foot|both"]
-        reveal(useFeet)
+        try app.revealQuestionnaireControl(useFeet)
         let feet = app.descendants(matching: .any).matching(identifier: "morning-pain-ankle_foot|both").firstMatch
         let back = app.descendants(matching: .any).matching(identifier: "morning-pain-mid_back|both").firstMatch
         XCTAssertFalse(feet.exists); XCTAssertFalse(back.exists)
         captureDashboard("Saved morning patterns are unconfirmed suggestions")
         useFeet.tap()
-        let save = app.navigationBars.buttons["Save"]
+        let editor = app.navigationBars["Morning Pain"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        let save = editor.buttons["Save"]
         XCTAssertFalse(save.isEnabled, "Remembered intensity cannot confirm a morning answer")
         let level = app.buttons["pain-morning-intensity"]
         reveal(level)
@@ -3236,9 +3236,12 @@ final class DoseTapUITests: XCTestCase {
         let numbness = app.buttons["pain-sensation-numbness"]; reveal(numbness)
         XCTAssertTrue(numbness.isSelected, "First review must retain the saved sensations")
         if largeText {
-            app.navigationBars.buttons["Cancel"].tap()
+            editor.buttons["Cancel"].tap()
+            XCTAssertTrue(editor.waitForNonExistence(timeout: 5))
             XCTAssertFalse(feet.exists)
+            try app.revealQuestionnaireControl(useFeet)
             useFeet.tap()
+            XCTAssertTrue(editor.waitForExistence(timeout: 5))
             reveal(level)
         } else {
             for _ in 0..<30 where !level.isHittable { app.swipeDown() }
@@ -3255,7 +3258,12 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertFalse(useFeet.isEnabled, "Reusing a pattern cannot overwrite an already confirmed morning entry")
         captureDashboard("One explicitly confirmed morning entry leaves the other pattern unanswered")
         if !largeText {
-            let useBack = app.buttons["morning-use-pain-mid_back|both"]; reveal(useBack); useBack.tap()
+            let useBack = app.buttons["morning-use-pain-mid_back|both"]
+            try app.revealQuestionnaireControl(useBack)
+            XCTAssertTrue(useBack.isEnabled)
+            useBack.tap()
+            XCTAssertTrue(editor.waitForExistence(timeout: 5))
+            XCTAssertFalse(save.isEnabled, "The second pattern also needs its own morning intensity")
             reveal(level); level.tap(); app.buttons["7/10"].tap()
             XCTAssertTrue(save.isEnabled)
             reveal(footArea); footArea.tap()
@@ -3263,12 +3271,14 @@ final class DoseTapUITests: XCTestCase {
             XCTAssertTrue(conflict.label.contains("use Edit"))
             XCTAssertFalse(save.isEnabled, "Changing a saved pattern cannot replace a confirmed destination entry")
             captureDashboard("Saved-pattern destination collision preserves existing morning entry")
-            app.navigationBars.buttons["Cancel"].tap()
-            reveal(feet)
+            editor.buttons["Cancel"].tap()
+            XCTAssertTrue(editor.waitForNonExistence(timeout: 5))
+            try app.revealQuestionnaireControl(feet)
             XCTAssertTrue(feet.label.contains("0/10")); XCTAssertTrue(feet.label.contains("Numbness"))
             XCTAssertFalse(back.exists)
         }
-        let complete = app.buttons["Complete Check-In"]; reveal(complete)
+        let complete = app.buttons["morning-check-in-submit"]
+        XCTAssertTrue(complete.isHittable)
         XCTAssertTrue(complete.isEnabled); complete.tap()
         XCTAssertTrue(app.buttons["dose-primary-action"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.navigationBars["Morning Check-In"].exists)
@@ -3937,6 +3947,66 @@ extension DoseTapUITests {
 
 // Native menus virtualize offscreen rows at accessibility text sizes.
 extension XCUIApplication {
+    func revealQuestionnaireControl(_ element: XCUIElement, upward: Bool = false, scrollLimit: Int = 35) throws {
+        let app = self
+        // These bounds are stable during a reveal. Re-read them on the next
+        // call after a selection, keyboard or status change.
+        let morningScroll = app.scrollViews["morning-check-in-scroll"]
+        let bedtimeScroll = app.scrollViews["pre-sleep-timing-scroll"]
+        let scroll = morningScroll.exists ? morningScroll : (bedtimeScroll.exists ? bedtimeScroll : app.scrollViews.firstMatch)
+        let viewport = (scroll.exists ? scroll.frame : app.frame).intersection(app.frame)
+        let footer = app.buttons["morning-check-in-submit"]
+        var bottom = footer.exists ? min(viewport.maxY, footer.frame.minY) : viewport.maxY
+        let reminder = app.descendants(matching: .any).matching(identifier: "morning-missing-dose-reminder").firstMatch
+        if footer.exists && reminder.exists { bottom = min(bottom, reminder.frame.minY) }
+        let status = app.scrollViews["morning-check-in-status"]
+        if status.exists { bottom = min(bottom, status.frame.minY) }
+        let top = max(viewport.minY, app.frame.minY + 100)
+        let height = bottom - top
+        for attempt in 0...scrollLimit {
+            // Hittable can be true while a control's activation point is behind the footer.
+            if element.exists && element.isHittable && (element.frame.height > height - 16 ||
+                (element.frame.minY >= top + 8 && element.frame.maxY <= bottom - 8)) { return }
+            guard height > 60, attempt < scrollLimit else { break }
+            // A full-speed fling can skip over one large-type row and then
+            // skip back over it on every attempt. Move toward its measured
+            // midpoint and pause before release to avoid momentum.
+            let bounds = element.exists ? element.frame : .zero
+            let center = top + height / 2
+            let delta = bounds.isEmpty ? (upward ? -height : height) : bounds.midY - center
+            let travel = min(height * 0.55, max(36, abs(delta))) * (delta < 0 ? -1 : 1)
+            let x = viewport.minX + viewport.width * 0.1 - app.frame.minX
+            let startY = center + travel / 2 - app.frame.minY
+            let endY = center - travel / 2 - app.frame.minY
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            origin.withOffset(CGVector(dx: x, dy: startY)).press(forDuration: 0.05,
+                thenDragTo: origin.withOffset(CGVector(dx: x, dy: endY)),
+                withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        let target = element.exists ? element.identifier : "the requested control"
+        _ = try XCTUnwrap(Optional<XCUIElement>.none,
+                          "Could not fully reveal \(target) within \(scrollLimit) scrolls")
+    }
+
+    func jumpToMorningSection(_ title: String, file: StaticString = #filePath, line: UInt = #line) {
+        let menu = buttons["morning-section-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5), file: file, line: line)
+        menu.tap()
+        let item = buttons[title].firstMatch
+        let list = collectionViews["morning-section-list"]
+        _ = item.waitForExistence(timeout: 3)
+        for _ in 0..<4 {
+            if item.exists && item.isHittable {
+                item.tap()
+                if list.exists { XCTAssertTrue(list.waitForNonExistence(timeout: 5), file: file, line: line) }
+                return
+            }
+            guard list.exists else { break }
+            list.swipeUp(velocity: .slow)
+        }
+        XCTFail("Cannot reach \(title) in the morning menu", file: file, line: line)
+    }
+
     func revealDashboardMenuItem(_ item: XCUIElement) {
         let explore = buttons["dashboard-explore-open"]
         if !item.exists && explore.exists { explore.tap() }
