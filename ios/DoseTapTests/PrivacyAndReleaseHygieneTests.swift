@@ -7,6 +7,23 @@ import DoseCore
 final class PrivacyAndReleaseHygieneTests: XCTestCase {
     private let fixedNow = Date(timeIntervalSince1970: 1_798_500_000)
 
+    func testRestoredSettingsWithoutDiaryRequireAnExplicitRecoveryDecision() throws {
+        let domain = "recovery-notice-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        for (setup, existed, opened) in [(false, false, true), (true, true, true), (true, false, false)] {
+            DiaryRecoveryNotice.recordOpening(defaults: defaults, completedSetup: setup, existed: existed, opened: opened)
+            XCTAssertFalse(defaults.bool(forKey: DiaryRecoveryNotice.key))
+        }
+        DiaryRecoveryNotice.recordOpening(defaults: defaults, completedSetup: true, existed: false, opened: true)
+        XCTAssertTrue(defaults.bool(forKey: DiaryRecoveryNotice.key))
+        DiaryRecoveryNotice.recordOpening(defaults: defaults, completedSetup: true, existed: true, opened: true)
+        XCTAssertTrue(defaults.bool(forKey: DiaryRecoveryNotice.key))
+        defaults.set(false, forKey: DiaryRecoveryNotice.key)
+        DiaryRecoveryNotice.recordOpening(defaults: defaults, completedSetup: true, existed: true, opened: true)
+        XCTAssertFalse(defaults.bool(forKey: DiaryRecoveryNotice.key))
+    }
+
     func testPrivatePreferenceMigrationRequiresVerifiedExcludedCopyAndClearsOnReset() throws {
         let suite = "diary-preference-test-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

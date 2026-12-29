@@ -188,6 +188,32 @@ final class ExcelExportTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("insights_bundle.json").path))
     }
 
+    func testInterruptedReportAndBackupCleanupOnlyAtLaunchOrReset() throws {
+        let temp = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let fm = FileManager.default
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+        let report = temp.appendingPathComponent("PhysicianReview-" + UUID().uuidString, isDirectory: true)
+        let backup = temp.appendingPathComponent("DoseTap-backup-2026-12-22T12-01-09Z.dosetapbackup")
+        let unrelated = temp.appendingPathComponent("DoseTap-backup-keep.dosetapbackup")
+        let wrongType = temp.appendingPathComponent("PhysicianReview-" + UUID().uuidString)
+        let link = temp.appendingPathComponent("DoseTap-backup-2026-12-23T12-01-09Z.dosetapbackup")
+        try fm.createDirectory(at: report, withIntermediateDirectories: false)
+        for url in [backup, unrelated, wrongType, report.appendingPathComponent("DoseTap-physician-review.pdf")] {
+            try Data("fictional".utf8).write(to: url)
+        }
+        try fm.createSymbolicLink(at: link, withDestinationURL: unrelated)
+        XCTAssertEqual(SettingsStagedExportStorage.cleanupStaleStagedExports(in: temp), 0)
+        XCTAssertEqual(SettingsStagedExportStorage.cleanupStaleStagedExports(
+            in: temp, excluding: [backup], includeInterruptedShares: true), 1)
+        XCTAssertFalse(fm.fileExists(atPath: report.path))
+        XCTAssertTrue(fm.fileExists(atPath: backup.path))
+        XCTAssertEqual(SettingsStagedExportStorage.cleanupStaleStagedExports(
+            in: temp, includeInterruptedShares: true), 1)
+        XCTAssertFalse(fm.fileExists(atPath: backup.path))
+        for url in [unrelated, wrongType, link] { XCTAssertTrue(fm.fileExists(atPath: url.path)) }
+    }
+
     func testStagedExportProtectionAndScopedCleanupPreserveUserFiles() throws {
         let fm = FileManager.default
         let sandbox = fm.temporaryDirectory.appendingPathComponent("staged-export-test-\(UUID().uuidString)", isDirectory: true)

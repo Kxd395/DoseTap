@@ -85,8 +85,10 @@ public class EventStorage {
     public internal(set) var appliedDatabaseFileProtection: FileProtectionType?
     #if DOSETAP_IPHONE_ONLY
     private(set) var excludeLiveDiaryFromBackup = true
+    private(set) var keepsCloudDeletionQueue = false
     #else
     private(set) var excludeLiveDiaryFromBackup = false
+    private(set) var keepsCloudDeletionQueue = true
     #endif
     private(set) var isRestoreStage = false
     var databaseFilePolicyFault: ((URL) throws -> Void)?
@@ -139,12 +141,14 @@ public class EventStorage {
     init(
         dbPath: String,
         medicationFaultInjector: MedicationStorageFaultInjector?,
-        excludeLiveDiaryFromBackup: Bool? = nil
+        excludeLiveDiaryFromBackup: Bool? = nil,
+        keepsCloudDeletionQueue: Bool? = nil
     ) {
         self.dbPath = dbPath
         self.medicationFaultInjector = medicationFaultInjector
         #if DEBUG
         if let excludeLiveDiaryFromBackup { self.excludeLiveDiaryFromBackup = excludeLiveDiaryFromBackup }
+        if let keepsCloudDeletionQueue { self.keepsCloudDeletionQueue = keepsCloudDeletionQueue }
         #endif
         if recoverInterruptedRestoreIfNeeded() { return }
         if openDatabase(), createTables() {
@@ -231,7 +235,17 @@ public class EventStorage {
         }
         #endif
         let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        self.init(dbPath: documentsPath.appendingPathComponent("dosetap_events.sqlite").path)
+        let database = documentsPath.appendingPathComponent("dosetap_events.sqlite")
+        #if DOSETAP_IPHONE_ONLY
+        let existed = FileManager.default.fileExists(atPath: database.path)
+        #endif
+        self.init(dbPath: database.path)
+        #if DOSETAP_IPHONE_ONLY
+        DiaryRecoveryNotice.recordOpening(
+            defaults: .standard, completedSetup: UserDefaults.standard.bool(forKey: SetupWizardService.setupCompletedKey),
+            existed: existed, opened: databaseInitializationFailure == nil && db != nil
+        )
+        #endif
     }
 
     #if DEBUG

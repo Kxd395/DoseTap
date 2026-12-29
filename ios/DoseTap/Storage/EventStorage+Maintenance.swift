@@ -60,7 +60,7 @@ extension EventStorage {
         "dashboard_provider_associations", "work_wake_schedule", "work_block_context", "supply_state",
         "daytime_prompt_state", "watch_command_receipts"
     ]
-    /// Migration receipts and sync tombstones are owned by this schema and retained during reset.
+    /// Retain migration receipts. Only sync-capable editions retain pending remote deletions.
     static let nativeStorageTables = Set(resetTables + ["schema_migrations", "cloudkit_tombstones"])
 
     /// Reset source collections atomically; callers may publish only after true.
@@ -101,6 +101,10 @@ extension EventStorage {
                 throw DataResetFailure(stage: "unsupportedSchema", sqliteCode: SQLITE_SCHEMA, rollbackFailed: false)
             }
             for table in Self.resetTables { try execute("DELETE FROM \(table)", at: .delete) }
+            if !keepsCloudDeletionQueue {
+                // An earlier edition or an imported diary can have pending record names.
+                try execute("DELETE FROM cloudkit_tombstones", at: .delete)
+            }
             try execute("COMMIT", at: .commit)
             storageLog.info("Local clinical database reset committed")
             return true
@@ -409,6 +413,7 @@ extension EventStorage {
     }
 
     func enqueueCloudKitTombstoneOrThrow(recordType: String, recordName: String) throws {
+        guard keepsCloudDeletionQueue else { return }
         let key = "\(recordType):\(recordName)"
         let createdAt = isoFormatter.string(from: Date())
         let sql = """

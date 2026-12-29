@@ -780,6 +780,41 @@ final class StorageResetCompatibilityTests: XCTestCase {
         XCTAssertEqual(reopened.fetchRowCount(table: "dose_events", sessionDate: date), 1)
     }
 
+    func testOfflineResetErasesOldDeletionIdentifiersWithoutBreakingSyncEditions() throws {
+        for sync in [false, true] {
+            let db = EventStorage(dbPath: ":memory:", medicationFaultInjector: nil, keepsCloudDeletionQueue: sync)
+            let handle = try XCTUnwrap(db.db)
+            // A database inherited from a previous version can contain deletion records.
+            XCTAssertEqual(sqlite3_exec(handle, """
+                INSERT INTO cloudkit_tombstones (key,record_type,record_name,created_at)
+                VALUES ('test:legacy','test','legacy','2026-08-01T00:00:00Z')
+                """, nil, nil, nil), SQLITE_OK)
+            try db.enqueueCloudKitTombstoneOrThrow(recordType: "test", recordName: "new")
+            XCTAssertEqual(db.fetchCloudKitTombstones().count, sync ? 2 : 1)
+            let version = db.getSchemaVersion()
+            XCTAssertTrue(db.clearAllData())
+            XCTAssertEqual(db.fetchCloudKitTombstones().count, sync ? 2 : 0)
+            XCTAssertEqual(db.getSchemaVersion(), version)
+        }
+    }
+
+    func testOfflineResetCannotCommitIfLegacyDeletionIdentifiersRemain() throws {
+        let db = EventStorage(dbPath: ":memory:", medicationFaultInjector: nil, keepsCloudDeletionQueue: false)
+        let handle = try XCTUnwrap(db.db)
+        XCTAssertEqual(sqlite3_exec(handle, """
+            INSERT INTO cloudkit_tombstones (key,record_type,record_name,created_at)
+            VALUES ('test:legacy','test','legacy','2026-08-01T00:00:00Z');
+            CREATE TRIGGER block_queue_cleanup BEFORE DELETE ON cloudkit_tombstones
+            BEGIN SELECT RAISE(ABORT, 'test cleanup error'); END;
+            """, nil, nil, nil), SQLITE_OK)
+        let repo = SessionRepository(storage: db, notificationScheduler: FakeNotificationScheduler())
+        XCTAssertTrue(repo.setDose1Time(Date()).isCommitted)
+        let date = try XCTUnwrap(repo.activeSessionDate)
+        XCTAssertFalse(db.clearAllData())
+        XCTAssertEqual(db.fetchCloudKitTombstones().count, 1)
+        XCTAssertEqual(db.fetchRowCount(table: "dose_events", sessionDate: date), 1)
+    }
+
     func test_successfulResetPublishesOnceAndRetainsMigrationMetadata() throws {
         let (storage, repository, scheduler) = try fixture()
         let date = try XCTUnwrap(repository.activeSessionDate)

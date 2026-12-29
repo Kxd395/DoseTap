@@ -1,6 +1,18 @@
 import Foundation
 import os
 
+/// System restore can bring back ordinary preferences without the excluded
+/// diary. Keep this notice until the owner decides how to proceed.
+enum DiaryRecoveryNotice {
+    static let key = "missingDiaryAfterDeviceSetup"
+
+    static func recordOpening(defaults: UserDefaults, completedSetup: Bool, existed: Bool, opened: Bool) {
+        if completedSetup && !existed && opened {
+            defaults.set(true, forKey: key)
+        }
+    }
+}
+
 /// Reusable health preferences are separate from observations in the diary.
 /// The iPhone Store build keeps these payloads in its protected, excluded container.
 /// Other editions and injected UserDefaults suites retain their current representation.

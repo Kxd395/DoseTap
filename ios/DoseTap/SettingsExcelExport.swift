@@ -72,6 +72,20 @@ enum SettingsStagedExportStorage {
         #endif
     }
 
+    // Called only at cold launch or after an explicit reset. Normal Settings
+    // refreshes must never remove a backup or report from an open share sheet.
+    private static func interruptedShareType(_ name: String) -> FileAttributeType? {
+        let prefix = "PhysicianReview-"
+        if name.hasPrefix(prefix) {
+            let suffix = String(name.dropFirst(prefix.count))
+            guard UUID(uuidString: suffix)?.uuidString == suffix else { return nil }
+            return .typeDirectory
+        }
+        guard name.range(of: #"^DoseTap-backup-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}Z\.dosetapbackup\z"#,
+                         options: .regularExpression) != nil else { return nil }
+        return .typeRegular
+    }
+
     static func isScopedStagedExportName(_ name: String) -> Bool {
         let stem: String
         if name.hasPrefix(studioExportPrefix) {
@@ -87,20 +101,19 @@ enum SettingsStagedExportStorage {
 
     static func isRemovableStagedExport(
         _ url: URL,
-        in tempDirectory: URL = FileManager.default.temporaryDirectory
+        in tempDirectory: URL = FileManager.default.temporaryDirectory,
+        includeInterruptedShares: Bool = false
     ) -> Bool {
         guard url.isFileURL else { return false }
         let standardized = url.standardizedFileURL
         guard let itemType = nonFollowingFileType(at: standardized) else { return false }
 
         let name = standardized.lastPathComponent
-        guard isScopedStagedExportName(name) else { return false }
-
-        let expectsRegularFile = name.hasSuffix(".zip") || name.hasSuffix(".xlsx")
-        if expectsRegularFile {
-            guard itemType == .typeRegular else { return false }
+        if isScopedStagedExportName(name) {
+            let expectsFile = name.hasSuffix(".zip") || name.hasSuffix(".xlsx")
+            guard itemType == (expectsFile ? .typeRegular : .typeDirectory) else { return false }
         } else {
-            guard itemType == .typeDirectory else { return false }
+            guard includeInterruptedShares, itemType == interruptedShareType(name) else { return false }
         }
 
         let rawRoot = tempDirectory.standardizedFileURL
@@ -120,9 +133,11 @@ enum SettingsStagedExportStorage {
     @discardableResult
     static func removeStagedExport(
         at url: URL,
-        in tempDirectory: URL = FileManager.default.temporaryDirectory
+        in tempDirectory: URL = FileManager.default.temporaryDirectory,
+        includeInterruptedShares: Bool = false
     ) -> Bool {
-        guard isRemovableStagedExport(url, in: tempDirectory) else { return false }
+        guard isRemovableStagedExport(url, in: tempDirectory, includeInterruptedShares: includeInterruptedShares)
+        else { return false }
         do {
             try FileManager.default.removeItem(at: url.standardizedFileURL)
             return true
@@ -134,7 +149,8 @@ enum SettingsStagedExportStorage {
     @discardableResult
     static func cleanupStaleStagedExports(
         in tempDirectory: URL = FileManager.default.temporaryDirectory,
-        excluding activeURLs: Set<URL> = []
+        excluding activeURLs: Set<URL> = [],
+        includeInterruptedShares: Bool = false
     ) -> Int {
         let rawRoot = tempDirectory.standardizedFileURL
         guard let rootType = nonFollowingFileType(at: rawRoot), rootType == .typeDirectory else {
@@ -160,7 +176,7 @@ enum SettingsStagedExportStorage {
         var removed = 0
         for entry in entries {
             guard !excludedNames.contains(entry.lastPathComponent) else { continue }
-            if removeStagedExport(at: entry, in: canonicalRoot) {
+            if removeStagedExport(at: entry, in: canonicalRoot, includeInterruptedShares: includeInterruptedShares) {
                 removed += 1
             }
         }

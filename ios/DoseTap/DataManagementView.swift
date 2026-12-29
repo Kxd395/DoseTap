@@ -29,11 +29,19 @@ struct DataManagementView: View {
     
     @State private var checkingRestore = false
     @State private var showAlarmResult = false
+    @AppStorage(DiaryRecoveryNotice.key) private var missingPreviousDiary = false
 
     private var sessionRepo: SessionRepository { container?.sessionRepository ?? .shared }
     
     var body: some View {
         List {
+            if missingPreviousDiary {
+                Section("Your settings were found without the previous diary") {
+                    Text("If you saved an encrypted DoseTap backup, restore it before adding records. Restore replaces this diary. Check your reminder settings on this phone.")
+                    Button("Keep this diary and dismiss notice") { missingPreviousDiary = false }
+                        .accessibilityIdentifier("keep-new-diary")
+                }
+            }
             // Encrypted Local Backup & Restore Section (DOSETAP-107)
             Section {
                 Button {
@@ -406,6 +414,7 @@ struct DataManagementView: View {
             let meta = try alarms.protectingRestore {
                 try sessionRepo.restoreKeepingTonight(from: url, passphrase: restorePassphrase)
             }
+            missingPreviousDiary = false
             container.doseCoordinator.invalidateAfterRestore()
             URLRouter.shared.dose1Review = nil
             URLRouter.shared.dose2ReviewPendingAfterAlarm = false

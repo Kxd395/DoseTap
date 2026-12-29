@@ -73,7 +73,7 @@ extension SettingsView {
             resetErrorMessage = "Your diary was cleared. Some saved preferences could not be deleted. Please retry Clear All Data."
             showingResetError = true
         }
-        _ = SettingsStagedExportStorage.cleanupStaleStagedExports()
+        _ = SettingsStagedExportStorage.cleanupStaleStagedExports(includeInterruptedShares: true)
         Task { _ = await DiagnosticLogger.shared.cleanupStaleExportedArchives() }
         settings.resetToDefaults()
         // Default settings are not evidence of a completed legacy setup.
