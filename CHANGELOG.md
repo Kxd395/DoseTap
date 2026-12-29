@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 0.5.4 (122) iPhone TestFlight candidate
 
+- Save a late morning check-in and both session statuses together. Keep the original end time and block duplicate, stale or ambiguous submissions.
 - Keep the bottle form steady when the ten-second quick Undo expires. Later taps ask for confirmation.
 - Enter medication choices, preparation amounts, stock and prescription details explicitly. A forecast requires confirmed supply and an effective plan. Calendar reminders are available without an estimate.
 - Keep saved diary records available on the phone. The iPhone Store edition requests exclusion from iOS device backup and explains recovery with a separate passphrase-protected file. Developer builds keep the original diary backup policy.

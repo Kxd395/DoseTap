@@ -10,6 +10,7 @@ class MorningCheckInViewModel: ObservableObject {
     let existingCheckInId: String?
     private let newCheckInId = UUID().uuidString
     var historyReview: ((SQLiteStoredMorningCheckIn) -> Void)?
+    private var closedNight: ClosedNightReview?
     var isHistory: Bool { historyReview != nil }
     private let originalPhysicalSymptoms: [String: Any]
     private let originalRespiratorySymptoms: [String: Any]
@@ -230,6 +231,17 @@ class MorningCheckInViewModel: ObservableObject {
 
     private static func normalizedSleepQuality(_ rawValue: Double) -> Double {
         min(5, max(1, (rawValue * 4).rounded() / 4))
+    }
+
+    convenience init(closedNight: ClosedNightReview, repository: SessionRepository) {
+        let id = closedNight.id, date = closedNight.sessionDate
+        let setup = repository.plannedSleepingSetup(sessionID: id, sessionDate: date)
+        if let existing = closedNight.checkIn {
+            self.init(sessionId: id, sessionDate: date, existing: existing, plannedSetup: setup, repository: repository)
+        } else {
+            self.init(sessionId: id, sessionDate: date, plannedSetup: setup, repository: repository)
+        }
+        self.closedNight = closedNight
     }
 
     init(sessionId: String, sessionDate: String, loadRememberedSettings: Bool = true, plannedSetup: SleepingSetup? = nil, repository: SessionRepository? = nil) {
@@ -759,6 +771,12 @@ class MorningCheckInViewModel: ObservableObject {
         submissionErrorMessage = nil
         defer { isSubmitting = false }
 
+        if let closedNight {
+            guard let current = repository.closedNightReview(), closedNight.matches(current) else {
+                submissionErrorMessage = "This night changed. Review the original night in History before saving your answers."
+                return false
+            }
+        }
         let checkIn = toStoredCheckIn()
         if !hasCommittedDoseReconciliation {
             let reconciliationResult = applyDoseReconciliation(using: repository)
@@ -779,7 +797,7 @@ class MorningCheckInViewModel: ObservableObject {
             }
         }
 
-        guard repository.saveMorningCheckIn(checkIn, sessionDateOverride: sessionDate) else {
+        guard repository.saveMorningCheckIn(checkIn, sessionDateOverride: sessionDate, closedNight: closedNight) else {
             submissionErrorMessage = "Your morning answers were not saved. They are still here; try Complete Check-In again. Any dose corrections already saved remain recorded."
             return false
         }

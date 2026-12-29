@@ -7,6 +7,19 @@ import SQLite3
 import OSLog
 #endif
 
+/// A dated, read-only review. This is never a source for a live dose, timer or alarm.
+struct ClosedNightReview: Identifiable {
+    let id: String
+    let sessionDate: String
+    let events: [DoseCore.StoredDoseEvent]
+    let checkIn: StoredMorningCheckIn?
+
+    func matches(_ other: Self) -> Bool {
+        id == other.id && sessionDate == other.sessionDate &&
+            checkIn?.id == other.checkIn?.id && checkIn?.timestamp == other.checkIn?.timestamp
+    }
+}
+
 @MainActor
 public extension SessionRepository {
     internal func historySnapshot(sessionDate: String) throws -> HistoryRecordSnapshot {
@@ -17,30 +30,55 @@ public extension SessionRepository {
     /// occurrence. Use the same complete ledger read for both time and precision.
     internal func morningMedicationSnapshot(sessionID: String, sessionDate: String) throws -> HistoryRecordSnapshot {
         try storage.withSQLiteTransaction {
-            let review = try storage.historySnapshot(sessionDate: sessionDate)
-            let current = storage.loadCurrentSessionState()
-            guard !current.readFailed, review.sessionDate == sessionDate,
-                  review.sessionId == sessionID || (review.isNew && review.events.isEmpty) else {
-                throw EventStorage.MedicationReadError.incomplete
-            }
-            let types = try review.events.map { event in
-                guard let type = CanonicalDoseEventType(canonicalizing: event.eventType) else {
-                    throw EventStorage.MedicationReadError.incomplete
-                }
-                return type
-            }
-            guard types.filter({ $0 == .dose1 || $0 == .dose1Skipped }).count <= 1,
-                  types.filter({ $0 == .dose2 || $0 == .dose2Skipped }).count <= 1 else {
-                throw EventStorage.MedicationReadError.incomplete
-            }
-            if current.sessionDate == sessionDate, current.sessionEnd == nil {
-                guard (current.sessionId ?? sessionDate) == sessionID,
-                      storage.activeDoseViolations(snapshot: current, events: review.events).isEmpty else {
-                    throw EventStorage.MedicationReadError.incomplete
-                }
-            }
-            return review
+            try checkedMorningSnapshot(sessionID: sessionID, sessionDate: sessionDate)
         }
+    }
+
+    /// Use one SQLite snapshot for the ledger, session owner and morning record.
+    /// A missed check-in never reopens the session, even while the date still
+    /// belongs to last night. A missing link leaves the History guard in place.
+    internal func closedNightReview() -> ClosedNightReview? {
+        guard !lastStorageReadFailed, hasUnprojectedMedicationEvidence,
+              activeSessionId == nil, currentSessionKey == storage.currentSessionDate() else { return nil }
+        return try? storage.withSQLiteTransaction {
+            let state = storage.loadCurrentSessionState()
+            guard !state.readFailed, state.sessionEnd != nil,
+                  let id = state.sessionId, state.sessionDate == currentSessionKey,
+                  let terminal = state.terminalState,
+                  ["incomplete_missed_checkin", "incomplete_prep_rollover", "checkin_completed"].contains(terminal)
+            else { return nil }
+            let history = try checkedMorningSnapshot(sessionID: id, sessionDate: currentSessionKey)
+            guard !history.isNew, history.sessionId == id,
+                  history.events.contains(where: { CanonicalDoseEventType(canonicalizing: $0.eventType) != .historyCorrection })
+            else { return nil }
+            return try storage.linkedClosedNight(history: history, terminal: terminal)
+        }
+    }
+
+    private func checkedMorningSnapshot(sessionID: String, sessionDate: String) throws -> HistoryRecordSnapshot {
+        let review = try storage.historySnapshot(sessionDate: sessionDate)
+        let current = storage.loadCurrentSessionState()
+        guard !current.readFailed, review.sessionDate == sessionDate,
+              review.sessionId == sessionID || (review.isNew && review.events.isEmpty) else {
+            throw EventStorage.MedicationReadError.incomplete
+        }
+        let types = try review.events.map { event in
+            guard let type = CanonicalDoseEventType(canonicalizing: event.eventType) else {
+                throw EventStorage.MedicationReadError.incomplete
+            }
+            return type
+        }
+        guard types.filter({ $0 == .dose1 || $0 == .dose1Skipped }).count <= 1,
+              types.filter({ $0 == .dose2 || $0 == .dose2Skipped }).count <= 1 else {
+            throw EventStorage.MedicationReadError.incomplete
+        }
+        if current.sessionDate == sessionDate, current.sessionEnd == nil {
+            guard (current.sessionId ?? sessionDate) == sessionID,
+                  storage.activeDoseViolations(snapshot: current, events: review.events).isEmpty else {
+                throw EventStorage.MedicationReadError.incomplete
+            }
+        }
+        return review
     }
 
     internal func correctMorningDoseOrder(review: HistoryRecordSnapshot, firstTime: Date?,
@@ -112,6 +150,19 @@ public extension SessionRepository {
         // The app delegate builds its container before DoseTapApp.init. Seed
         // isolated prior-night evidence before the first checked projection.
         let args = ProcessInfo.processInfo.arguments
+        if args.contains("--uitesting"), args.contains("--uitesting-missed-morning"),
+           let testID = ProcessInfo.processInfo.environment["DOSETAP_DAYTIME_TEST_ID"], UUID(uuidString: testID) != nil,
+           let afternoon = Calendar.current.date(bySettingHour: 13, minute: 31, second: 0, of: Date()) {
+            let storage = EventStorage.shared
+            if storage.loadCurrentSessionState().sessionDate == nil {
+                let start = afternoon.addingTimeInterval(-15 * 3600)
+                let id = UUID().uuidString, night = storage.sessionDateString(for: start)
+                precondition(storage.saveDose1(timestamp: start, sessionId: id, sessionDateOverride: night, sessionStart: start).isCommitted)
+                precondition(storage.saveDose2(timestamp: start.addingTimeInterval(3 * 3600), sessionId: id, sessionDateOverride: night).isCommitted)
+                storage.closeSession(sessionId: id, sessionDate: night, end: afternoon, terminalState: "incomplete_missed_checkin")
+            }
+            return SessionRepository(storage: storage, clock: { afternoon })
+        }
         if args.contains("--uitesting") && args.contains("--uitesting-expired-session") {
             prepareExpiredSessionUITestFixture()
         }

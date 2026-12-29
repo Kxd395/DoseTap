@@ -71,7 +71,7 @@ extension EventStorage {
         upsertSleepSession(sessionId: sessionId, sessionDate: sessionDate, start: nil, end: end, terminalState: terminalState)
     }
 
-    /// Close a historical session without touching current_session state.
+    /// Close the matching historical session. A different current session is untouched.
     public func closeHistoricalSession(sessionId: String, sessionDate: String, end: Date, terminalState: String) {
         let endStr = isoFormatter.string(from: end)
         let updateSQL = """
@@ -395,6 +395,37 @@ extension EventStorage {
                 terminalState: medicationText(row, 8))
         }
         return rows.first
+    }
+
+    /// Called inside the same read transaction as the checked morning snapshot.
+    /// A late check-in must not reopen current_session or move either end time.
+    func linkedClosedNight(history: HistoryRecordSnapshot, terminal: String) throws -> ClosedNightReview? {
+        let sessions: [String?] = try readExportRows("""
+            SELECT CASE WHEN s.session_id = c.session_id AND s.session_date = c.session_date
+                         AND s.end_utc IS NOT NULL THEN s.terminal_state END
+            FROM sleep_sessions s JOIN current_session c ON c.id = 1
+            WHERE s.session_date = c.session_date OR s.session_id = c.session_id
+            """) { try medicationText($0, 0) }
+        guard sessions.count == 1, let status = sessions[0],
+              status == terminal || status == "checkin_completed" else { return nil }
+        let morningIDs: [String?] = try readExportRows("""
+            SELECT CASE WHEN m.session_id = c.session_id AND m.session_date = c.session_date THEN m.id END
+            FROM morning_checkins m JOIN current_session c ON c.id = 1
+            WHERE m.session_date = c.session_date OR m.session_id = c.session_id
+            """) { try medicationText($0, 0) }
+        let checkIn: StoredMorningCheckIn?
+        if morningIDs.isEmpty {
+            guard status != "checkin_completed", terminal != "checkin_completed" else { return nil }
+            checkIn = nil
+        } else {
+            guard morningIDs.count == 1, let id = morningIDs[0],
+                  let record = fetchStoredMorningCheckIn(sessionKey: history.sessionId),
+                  record.id == id, record.sessionId == history.sessionId,
+                  record.sessionDate == history.sessionDate else { return nil }
+            checkIn = record
+        }
+        return ClosedNightReview(id: history.sessionId, sessionDate: history.sessionDate,
+                                 events: history.events, checkIn: checkIn)
     }
 
     private func emptyMedicationSnapshot(readFailed: Bool) -> CurrentSessionState {

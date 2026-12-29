@@ -45,8 +45,16 @@ public extension SessionRepository {
     /// Save morning check-in through unified storage.
     @discardableResult
     func saveMorningCheckIn(_ checkIn: SQLiteStoredMorningCheckIn, sessionDateOverride: String? = nil) -> Bool {
+        saveMorningCheckIn(checkIn, sessionDateOverride: sessionDateOverride, closedNight: nil)
+    }
+
+    internal func saveMorningCheckIn(_ checkIn: SQLiteStoredMorningCheckIn, sessionDateOverride: String?,
+                                     closedNight: ClosedNightReview?) -> Bool {
         let sessionDate = sessionDateOverride ?? checkIn.sessionDate
         guard sessionDate == checkIn.sessionDate else { return false }
+        if let closedNight {
+            guard let current = closedNightReview(), closedNight.matches(current) else { return false }
+        }
         // A form remains bound to its original identity even if the active session changes.
         let resolvedSessionId: String
         if checkIn.sessionId == sessionDate {
@@ -87,9 +95,13 @@ public extension SessionRepository {
             notes: checkIn.notes
         )
 
-        guard storage.saveMorningCheckIn(storedCheckIn, forSession: sessionDate) else { return false }
+        guard storage.saveMorningCheckIn(storedCheckIn, forSession: sessionDate, closedNight: closedNight) else { return false }
 
-        if resolvedSessionId == activeSessionId {
+        if closedNight != nil {
+            reload()
+            Task { await DiagnosticLogger.shared.log(.checkinCompleted, sessionId: resolvedSessionId) }
+            return true
+        } else if resolvedSessionId == activeSessionId {
             completeCheckIn()
         } else {
             Task {

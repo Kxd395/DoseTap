@@ -2349,6 +2349,146 @@ final class MedicationMutationTransactionTests: XCTestCase {
     }
 
 
+    func testSameNightMissedMorningRetainsLinkedRecordsAndClosesWithoutRestarting() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("cutoff-\(UUID()).sqlite").path
+        defer { for suffix in ["", "-shm", "-wal"] { try? FileManager.default.removeItem(atPath: path + suffix) } }
+        let iso = ISO8601DateFormatter()
+        let first = try XCTUnwrap(iso.date(from: "2026-09-01T22:00:00Z"))
+        let second = first.addingTimeInterval(3 * 3600)
+        let afternoon = try XCTUnwrap(iso.date(from: "2026-09-02T13:31:00Z"))
+        let db = EventStorage(dbPath: path)
+        let repo = makeRepository(storage: db, now: second)
+        XCTAssertTrue(repo.setDose1Time(first).isCommitted)
+        XCTAssertTrue(repo.setDose2Time(second).isCommitted)
+        let id = try XCTUnwrap(repo.activeSessionId)
+        let night = try XCTUnwrap(repo.activeSessionDate)
+        let baseline = repo.fetchDoseEvents(forSessionDate: night)
+        let cutoff = afternoon.addingTimeInterval(-3600)
+        repo.closeActiveSession(at: cutoff, terminalState: "incomplete_missed_checkin", reason: "cutoff")
+
+        let resumed = makeRepository(storage: EventStorage(dbPath: path), now: afternoon)
+        let review = try XCTUnwrap(resumed.closedNightReview())
+        XCTAssertEqual(review.id, id)
+        XCTAssertEqual(review.sessionDate, night)
+        XCTAssertEqual(review.events.count, 2)
+        XCTAssertNil(review.checkIn)
+        XCTAssertFalse(resumed.canStartOrdinaryDose1)
+        XCTAssertNil(resumed.activeSessionId)
+        XCTAssertNil(resumed.dose1Time)
+        let upcoming = resumed.preSleepDisplaySessionKey(for: afternoon)
+        XCTAssertNotEqual(upcoming, night)
+        XCTAssertThrowsError(try resumed.savePreSleepLog(answers: .init(), upcomingNight: night))
+        let log = try resumed.savePreSleepLog(answers: .init(), upcomingNight: upcoming)
+        XCTAssertEqual(log.sessionId, upcoming)
+        XCTAssertNil(resumed.fetchMostRecentPreSleepLog(sessionId: id))
+        XCTAssertTrue(resumed.fetchSleepEventsLocal(for: night).isEmpty)
+        XCTAssertFalse(resumed.setDose1Time(afternoon).isCommitted)
+        let model = MorningCheckInViewModel(closedNight: review, repository: resumed)
+        let saved = await model.submit(using: resumed)
+        XCTAssertTrue(saved, model.submissionErrorMessage ?? "Unable to save late check-in")
+        XCTAssertNotNil(resumed.closedNightReview()?.checkIn)
+        let sameEnd = try db.readExportRows("""
+            SELECT 1 FROM sleep_sessions s JOIN current_session c ON c.session_id = s.session_id
+            WHERE s.end_utc = c.session_end_utc AND s.terminal_state = 'checkin_completed'
+            """) { _ in true }
+        XCTAssertEqual(sameEnd, [true], "An afternoon check-in must not move the previous session's end time")
+        XCTAssertEqual(db.loadCurrentSessionState().sessionEnd, cutoff)
+        XCTAssertTrue(resumed.isCurrentNightVerifiedClosed)
+        XCTAssertTrue(resumed.medicationProjectionIsCurrent())
+        let restarted = makeRepository(storage: EventStorage(dbPath: path), now: afternoon)
+        XCTAssertEqual(restarted.closedNightReview()?.checkIn?.sessionId, id)
+        XCTAssertEqual(restarted.fetchDoseEvents(forSessionDate: night), baseline)
+        XCTAssertFalse(restarted.canStartOrdinaryDose1)
+        XCTAssertNil(restarted.activeSessionId)
+        XCTAssertNil(restarted.dose1TimeForReminders)
+        let next = makeRepository(storage: EventStorage(dbPath: path), now: afternoon.addingTimeInterval(5 * 3600))
+        XCTAssertNil(next.closedNightReview())
+        XCTAssertTrue(next.canStartOrdinaryDose1)
+        XCTAssertThrowsError(try next.savePreSleepLog(answers: .init(), existingLog: log, upcomingNight: upcoming))
+    }
+
+    func testClosedNightDoesNotSelectAmbiguousInvalidOrUnreadableHistory() throws {
+        for change in [
+            "UPDATE current_session SET terminal_state='invalid_dose_state'",
+            "UPDATE sleep_sessions SET end_utc=NULL",
+            "UPDATE sleep_sessions SET session_id='other'",
+            "UPDATE dose_events SET session_id='other'",
+            "INSERT INTO sleep_sessions(session_id,session_date,start_utc) SELECT 'other',session_date,start_utc FROM sleep_sessions",
+            "INSERT INTO dose_events(id,event_type,timestamp,session_date,session_id) SELECT 'competing',event_type,timestamp,session_date,session_id FROM dose_events",
+            "ALTER TABLE morning_checkins RENAME TO unreadable_checkins",
+            "ALTER TABLE dose_events RENAME TO unreadable_doses"
+        ] {
+            let db = EventStorage.inMemory()
+            let repo = makeRepository(storage: db, now: oldDose1)
+            XCTAssertTrue(repo.setDose1Time(oldDose1).isCommitted)
+            XCTAssertNil(repo.closedNightReview())
+            repo.closeActiveSession(at: oldDose1, terminalState: "incomplete_missed_checkin", reason: "test")
+            XCTAssertNotNil(repo.closedNightReview())
+            XCTAssertEqual(sqlite3_exec(db.db, change, nil, nil, nil), SQLITE_OK, change)
+            XCTAssertNil(repo.closedNightReview(), change)
+            XCTAssertFalse(repo.canStartOrdinaryDose1)
+        }
+    }
+
+    func testLateMorningFailedCloseRollsBackAndRetryDoesNotRepeatDoseCorrection() async throws {
+        let db = EventStorage.inMemory()
+        let repo = makeRepository(storage: db, now: oldDose1.addingTimeInterval(4 * 3600))
+        XCTAssertTrue(repo.setDose1Time(oldDose1).isCommitted)
+        repo.closeActiveSession(at: oldDose1.addingTimeInterval(3 * 3600),
+                                terminalState: "incomplete_missed_checkin", reason: "test")
+        let pending = try XCTUnwrap(repo.closedNightReview())
+        let model = MorningCheckInViewModel(closedNight: pending, repository: repo)
+        model.dose2Reconciliation = .skipped
+        XCTAssertEqual(sqlite3_exec(db.db, """
+            CREATE TRIGGER block_close BEFORE UPDATE OF terminal_state ON sleep_sessions
+            WHEN NEW.terminal_state = 'checkin_completed' BEGIN SELECT RAISE(ABORT, 'test'); END
+            """, nil, nil, nil), SQLITE_OK)
+        let failed = await model.submit(using: repo)
+        XCTAssertFalse(failed)
+        XCTAssertNotNil(model.submissionErrorMessage)
+        XCTAssertNil(repo.fetchMorningCheckIn(for: pending.sessionDate))
+        XCTAssertTrue(repo.fetchCheckInSubmissions(for: pending.sessionDate).isEmpty)
+        XCTAssertEqual(db.loadCurrentSessionState().terminalState, "incomplete_missed_checkin")
+        XCTAssertNil(repo.activeSessionId)
+        XCTAssertFalse(repo.canStartOrdinaryDose1)
+        let before = try XCTUnwrap(repo.closedNightReview())
+        XCTAssertEqual(before.events.filter { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2Skipped }.count, 1)
+        XCTAssertEqual(sqlite3_exec(db.db, "DROP TRIGGER block_close", nil, nil, nil), SQLITE_OK)
+        let saved = await model.submit(using: repo)
+        XCTAssertTrue(saved, model.submissionErrorMessage ?? "Could not retry")
+        let finished = try XCTUnwrap(repo.closedNightReview())
+        XCTAssertEqual(finished.events, before.events)
+        XCTAssertNotNil(finished.checkIn)
+        XCTAssertTrue(repo.isCurrentNightVerifiedClosed)
+        XCTAssertNil(repo.dose1TimeForReminders)
+        XCTAssertFalse(repo.canStartOrdinaryDose1)
+    }
+
+    func testLateMorningCannotDuplicateAnExistingCheckInOrWriteAcrossRollover() async throws {
+        let db = EventStorage.inMemory()
+        var now = oldDose1
+        let repo = SessionRepository(storage: db, notificationScheduler: FakeNotificationScheduler(),
+                                     clock: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+        XCTAssertTrue(repo.setDose1Time(oldDose1).isCommitted)
+        repo.closeActiveSession(at: now, terminalState: "incomplete_missed_checkin", reason: "test")
+        let pending = try XCTUnwrap(repo.closedNightReview())
+        let stale = MorningCheckInViewModel(closedNight: pending, repository: repo)
+        let saved = await MorningCheckInViewModel(closedNight: pending, repository: repo).submit(using: repo)
+        XCTAssertTrue(saved)
+        let completed = try XCTUnwrap(repo.closedNightReview())
+        let duplicated = await stale.submit(using: repo)
+        XCTAssertFalse(duplicated)
+        XCTAssertNotNil(stale.submissionErrorMessage)
+        let edit = MorningCheckInViewModel(closedNight: completed, repository: repo)
+        now = now.addingTimeInterval(86400)
+        repo.refreshForTimeChange()
+        let wroteAfterRollover = await edit.submit(using: repo)
+        XCTAssertFalse(wroteAfterRollover)
+        XCTAssertEqual(repo.fetchMorningCheckIn(for: pending.sessionDate)?.id, completed.checkIn?.id)
+        XCTAssertNil(repo.fetchMorningCheckIn(for: repo.currentSessionKey))
+        XCTAssertTrue(repo.canStartOrdinaryDose1)
+    }
+
     func testNormalMorningCompletionPreservesIndependentDaytimeAndMedLogWithoutReopeningDose1() async throws {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent("closed-night-\(UUID()).sqlite").path
         defer { for suffix in ["", "-shm", "-wal"] { try? FileManager.default.removeItem(atPath: path + suffix) } }
@@ -2381,6 +2521,7 @@ final class MedicationMutationTransactionTests: XCTestCase {
             XCTAssertNil(candidate.activeSessionId, label)
             XCTAssertTrue(candidate.hasUnprojectedMedicationEvidence, label)
             XCTAssertTrue(candidate.isCurrentNightVerifiedClosed, label)
+            XCTAssertEqual(candidate.closedNightReview()?.checkIn?.sessionId, activeId, label)
             XCTAssertFalse(candidate.lastStorageReadFailed, label)
             XCTAssertFalse(candidate.canStartOrdinaryDose1, label)
             let barrier = TonightNightlyBarrier.resolve(
