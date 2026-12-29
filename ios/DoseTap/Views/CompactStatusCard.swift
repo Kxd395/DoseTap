@@ -78,8 +78,15 @@ struct CompactStatusCard: View {
                     .foregroundColor(.primary)
             }
             
+            // P0-01: Never fabricate countdown rings or window times from an unknown Dose 1 anchor.
+            if core.currentStatus == .dose1TimeUnknown {
+                Text(statusDescription)
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+            }
             // Timer (waiting for window to open)
-            if core.currentStatus == .beforeWindow, core.dose1Time != nil {
+            else if core.currentStatus == .beforeWindow, core.measurableDose1Time != nil {
                 // P3-10: Progress ring countdown
                 ZStack {
                     // Background track
@@ -114,7 +121,7 @@ struct CompactStatusCard: View {
                     .foregroundColor(.secondary)
             }
             // Hard Stop Countdown (near close - <15 min)
-            else if core.currentStatus == .nearClose, core.dose1Time != nil {
+            else if core.currentStatus == .nearClose, core.measurableDose1Time != nil {
                 HardStopCountdownView(timeRemaining: windowCloseRemaining, closesAt: windowCloseTime, tint: statusColor)
             }
             else {
@@ -128,7 +135,11 @@ struct CompactStatusCard: View {
         .padding(.horizontal)
         .background(
             RoundedRectangle(cornerRadius: 16)
-                .fill(statusColor.opacity(0.1))
+                .fill(themeManager.currentTheme.cardBackground)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16)
+                        .fill(statusColor.opacity(themeManager.currentTheme == .night ? 0.22 : 0.12))
+                )
         )
         .padding(.horizontal)
         // Accessibility
@@ -143,7 +154,11 @@ struct CompactStatusCard: View {
     }
     
     private func updateTimeRemaining() {
-        guard let dose1 = core.dose1Time else { return }
+        guard !core.isDose1TimeUnknown, let dose1 = core.measurableDose1Time else {
+            timeRemaining = 0
+            windowCloseRemaining = 0
+            return
+        }
         let windowOpenTime = dose1.addingTimeInterval(windowOpenMinutes * 60)
         let windowCloseTime = dose1.addingTimeInterval(windowCloseMinutes * 60)
         timeRemaining = max(0, windowOpenTime.timeIntervalSince(Date()))
@@ -159,16 +174,30 @@ struct CompactStatusCard: View {
     
     /// Announce time at key intervals for VoiceOver users
     private func announceTimeIfNeeded() {
-        let currentMinute = Int(timeRemaining) / 60
-        guard currentMinute != lastAnnouncedMinute else { return }
-        
-        // Announce at 60, 30, 15, 10, 5, 1 minute marks
-        let announceMinutes = [60, 30, 15, 10, 5, 1]
-        if announceMinutes.contains(currentMinute) && UIAccessibility.isVoiceOverRunning {
-            let announcement = "\(spokenMinutes(currentMinute)) remaining until dose window opens"
-            UIAccessibility.post(notification: .announcement, argument: announcement)
-            lastAnnouncedMinute = currentMinute
+        guard let pending = Self.countdownAnnouncement(
+            status: core.currentStatus,
+            isDose1TimeUnknown: core.isDose1TimeUnknown,
+            timeRemaining: timeRemaining,
+            lastAnnouncedMinute: lastAnnouncedMinute
+        ) else { return }
+        if UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .announcement, argument: pending.announcement)
+            lastAnnouncedMinute = pending.minute
         }
+    }
+
+    static func countdownAnnouncement(
+        status: DoseStatus,
+        isDose1TimeUnknown: Bool,
+        timeRemaining: TimeInterval,
+        lastAnnouncedMinute: Int
+    ) -> (minute: Int, announcement: String)? {
+        guard status == .beforeWindow, !isDose1TimeUnknown else { return nil }
+        let currentMinute = Int(timeRemaining) / 60
+        guard currentMinute != lastAnnouncedMinute else { return nil }
+        let announceMinutes = [60, 30, 15, 10, 5, 1]
+        guard announceMinutes.contains(currentMinute) else { return nil }
+        return (currentMinute, "\(spokenMinutes(currentMinute)) remaining until dose window opens")
     }
     
     private var formatTimeRemaining: String {
@@ -179,42 +208,72 @@ struct CompactStatusCard: View {
     }
     
     private var accessibleTimeRemaining: String {
-        spokenMinutes(Int(timeRemaining / 60)) + " remaining"
+        Self.spokenMinutes(Int(timeRemaining / 60)) + " remaining"
     }
     
     private var accessibilityStatusLabel: String {
-        switch core.currentStatus {
-        case .noDose1: 
-            return "Ready for Dose 1. Tap the button below to take your first dose."
+        Self.accessibilityLabel(
+            for: core.currentStatus,
+            isSkipped: core.isSkipped,
+            hasDose2: core.dose2Time != nil || core.isDose2TimeUnknown,
+            isDose2TimeUnknown: core.isDose2TimeUnknown,
+            timeRemaining: timeRemaining,
+            windowCloseRemaining: windowCloseRemaining,
+            target: plannedTargetTime,
+            closesAt: windowCloseTime
+        )
+    }
+
+    private var accessibilityStatusHint: String {
+        Self.accessibilityHint(for: core.currentStatus)
+    }
+
+    static func accessibilityLabel(
+        for status: DoseStatus,
+        isSkipped: Bool,
+        hasDose2: Bool,
+        isDose2TimeUnknown: Bool = false,
+        timeRemaining: TimeInterval = 0,
+        windowCloseRemaining: TimeInterval = 0,
+        target: Date? = nil,
+        closesAt: Date? = nil
+    ) -> String {
+        switch status {
+        case .noDose1:
+            return "Dose 1 has not been recorded."
+        case .dose1TimeUnknown:
+            return "Dose 1 time unconfirmed. Dose 2 window timing cannot be calculated until a Dose 1 time is confirmed."
         case .beforeWindow:
-            return "Waiting for window. \(accessibleTimeRemaining)"
+            return "Waiting for window. \(spokenMinutes(Int(timeRemaining / 60))) remaining"
         case .active:
-            return "Dose window is open. " + Self.openWindowDescription(target: plannedTargetTime, closesAt: windowCloseTime)
+            return "Dose window is open. " + openWindowDescription(target: target, closesAt: closesAt)
         case .nearClose:
             let minutes = Int(windowCloseRemaining / 60)
             return "Window closing soon. \(spokenMinutes(minutes)) remaining."
         case .closed:
             return "The planned window ended. The Dose 2 record is unresolved; record what actually happened."
         case .completed:
-            return core.isSkipped && core.dose2Time == nil
-                ? "Dose 2 is marked missed. You can correct the record if it was actually taken."
-                : "Dose 2 occurrence recorded."
+            if isSkipped && !hasDose2 {
+                return "Dose 2 is marked missed. You can correct the record if it was actually taken."
+            }
+            return isDose2TimeUnknown ? "Dose 2 recorded with an unconfirmed time." : "Dose 2 occurrence recorded."
         case .finalizing:
             return "Finalizing session. Complete your morning check-in."
         }
     }
-    
-    private var accessibilityStatusHint: String {
-        switch core.currentStatus {
-        case .noDose1: return "Double tap to take Dose 1"
-        case .beforeWindow: return "Wait for the countdown to finish"
-        case .active, .nearClose: return "Double tap to take Dose 2"
+
+    static func accessibilityHint(for status: DoseStatus) -> String {
+        switch status {
+        case .noDose1: return "Use Record Dose 1 to log a dose already taken."
+        case .dose1TimeUnknown: return "Use Edit tonight's doses to confirm Dose 1 time or record Dose 2"
+        case .beforeWindow: return "Time remaining until the planned Dose 2 window."
+        case .active, .nearClose: return "Use Record Dose 2 to log a dose already taken."
         case .closed: return "Complete the unresolved Dose 2 record"
         case .completed, .finalizing: return ""
         }
     }
 
-    private func spokenMinutes(_ minutes: Int) -> String {
+    private static func spokenMinutes(_ minutes: Int) -> String {
         let isNegative = minutes < 0
         let total = abs(minutes)
         let hours = total / 60
@@ -230,13 +289,14 @@ struct CompactStatusCard: View {
     }
     
     private var formatWindowOpenTime: String {
-        guard let dose1 = core.dose1Time else { return "" }
+        guard let dose1 = core.measurableDose1Time else { return "" }
         return dose1.addingTimeInterval(windowOpenMinutes * 60).formatted(date: .omitted, time: .shortened)
     }
     
     private var statusIcon: String {
         switch core.currentStatus {
         case .noDose1: return "1.circle"
+        case .dose1TimeUnknown: return "questionmark.circle"
         case .beforeWindow: return "clock"
         case .active: return "checkmark.circle"
         case .nearClose: return "exclamationmark.triangle"
@@ -248,7 +308,8 @@ struct CompactStatusCard: View {
     
     private var statusTitle: String {
         switch core.currentStatus {
-        case .noDose1: return "Ready for Dose 1"
+        case .noDose1: return "Dose 1 Not Recorded"
+        case .dose1TimeUnknown: return "Dose 1 Time Unconfirmed"
         case .beforeWindow: return "Waiting for Window"
         case .active: return "Window Open"
         case .nearClose: return "Closing Soon"
@@ -260,14 +321,18 @@ struct CompactStatusCard: View {
     
     private var statusDescription: String {
         switch core.currentStatus {
-        case .noDose1: return "Tap below to start"
-        case .beforeWindow: return "Wait for optimal timing"
+        case .noDose1: return "Use Record Dose 1 after it has been taken"
+        case .dose1TimeUnknown: return "Dose 1 was logged without a time. Use Edit tonight's doses to confirm a time or record Dose 2."
+        case .beforeWindow: return "Before the planned Dose 2 window"
         case .active:
             return Self.openWindowDescription(target: plannedTargetTime, closesAt: windowCloseTime)
         case .nearClose: return "Less than \(TimeIntervalMath.formatMinutes(15)) left"
-        case .closed: return "Window ended — record what happened"
+        case .closed: return "Window ended. Record what happened."
         case .completed:
-            return core.isSkipped && core.dose2Time == nil ? "Marked missed / not taken" : "Actual occurrence saved ✓"
+            if core.isSkipped && core.dose2Time == nil && !core.isDose2TimeUnknown {
+                return "Marked missed / not taken"
+            }
+            return core.isDose2TimeUnknown ? "Dose 2 saved (time unknown)" : "Actual occurrence saved ✓"
         case .finalizing: return "Complete morning check-in"
         }
     }
@@ -276,6 +341,7 @@ struct CompactStatusCard: View {
         let theme = themeManager.currentTheme
         switch core.currentStatus {
         case .noDose1: return theme == .night ? theme.accentColor : .blue
+        case .dose1TimeUnknown: return theme == .night ? theme.warningColor : .orange
         case .beforeWindow: return theme == .night ? theme.warningColor : .orange
         case .active: return theme == .night ? theme.successColor : .green
         case .nearClose: return theme == .night ? theme.errorColor : .red
@@ -286,12 +352,12 @@ struct CompactStatusCard: View {
     }
 
     private var windowCloseTime: Date? {
-        core.dose1Time?.addingTimeInterval(windowCloseMinutes * 60)
+        core.measurableDose1Time?.addingTimeInterval(windowCloseMinutes * 60)
     }
 
     /// Alarm target after snoozes when known, else Dose 1 plus tonight's interval.
     private var plannedTargetTime: Date? {
-        guard let dose1 = core.dose1Time else { return nil }
+        guard let dose1 = core.measurableDose1Time else { return nil }
         return AlarmService.shared.targetWakeTime
             ?? dose1.addingTimeInterval(Double(SessionRepository.shared.activeDoseTargetMinutes) * 60)
     }

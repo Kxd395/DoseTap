@@ -65,6 +65,24 @@ For the active session:
 - `SessionRepository.clearDose1` must clear the full dependent dose sequence for that session: Dose 1, Dose 2, extra dose, Dose 2 skipped, and snooze state.
 - Morning reconciliation replaces the selected canonical outcome and active matching snapshot atomically. Historical reconciliation may update that session's ledger but must never replace a different active snapshot.
 
+## Medication read and undo boundaries (DOSETAP-129)
+
+- Only a complete, checked snapshot and matching event read can establish an empty night, a valid record or a contradiction. A prepare, step or decode failure, including a partial result, cannot trigger quarantine or alarm cancellation. Defer ordinary medication actions until evidence is available again.
+- A new ordinary Dose 1 must be rejected when this treatment night already contains medication evidence outside the active projection. Recheck at the write boundary. History does not silently reopen a closed night.
+- Invalidate medication undo on dependent changes. Recheck the exact session, event and revision in the deletion transaction. Reject any Dose 2 removal with a dependent extra dose, even when called directly.
+- An encrypted restore requires a durable recovery marker, a verified snapshot of any previous database and full application validation on replacement and recovery. Preserve recovery evidence on failure. Never report success merely because SQLite opened or a file was moved.
+
+### Dose 2 wake corrections (DOSETAP-133)
+
+- An explicit confirmation stores an optional wake link in the existing `night_outcome.v1` JSON with the Dose 2 event ID, choice, previous answer (absent or Unknown) and revision. The short-lived Undo receipt includes the exact resulting diary bytes or verified absence. A new process does not recover an expired Undo.
+- Recheck the original record and diary under the same write transaction. Undo, direct clearing and reviewed changes from taken to skipped or unrecorded retire the linked answer with a reasoned revision. Keep earlier revisions, backup alarm, day type and other independent answers. A taken-to-taken correction keeps the wake choice with the corrected record and preserves the original attribution in history.
+- A separate change of wake answer retires its link. Refuse automatic removal on ambiguous identity, unowned answers or a stale revision. Review independent wake answers in History before clearing the dose. Never discard an earlier medication correction by deleting its only audit trail through quick Undo.
+
+### Reminder verification after Undo and restore (DOSETAP-133)
+
+- Both Dose 1 Undo controls commit against the reviewed event before cancelling owned reminders. Verify the system alarm, pending requests and delivered notifications. Keep the committed removal and disclose any unverified cancellation without offering the same Undo again.
+- A second session on the treatment date must not supply a restored alarm or prevent review of the active session when its separate identity and prior closure are established. Fail closed on unresolved ownership, overlapping sessions, unreadable evidence or a duplicate in the active ledger.
+
 ## Failure Classification
 
 The persistence boundary distinguishes database unavailable/open failure, full disk, corruption, constraints, busy/locked storage, I/O failure, statement failure, transaction failure, stale-state precondition, and unknown failure. Transaction stages are `open`, `preflight`, `begin`, `delete`, `insert`, `update`, `commit`, and `rollback`.

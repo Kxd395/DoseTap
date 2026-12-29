@@ -247,9 +247,9 @@ public struct NapDoseInterval: Equatable, Sendable {
         guard episode.isValid, episode.duplicateOf == nil, let end = episode.end,
               !sessionID.isEmpty, dose.sessionId == sessionID, !dose.id.isEmpty,
               ["dose1", "dose2", "extra_dose"].contains(dose.eventType),
-              asOf.timeIntervalSince1970.isFinite, dose.timestamp.timeIntervalSince1970.isFinite,
-              end < dose.timestamp, dose.timestamp <= asOf, episode.recordedAt <= asOf else { return nil }
+              asOf.timeIntervalSince1970.isFinite, let time = dose.exactOccurrenceTime,
+              end < time, time <= asOf, episode.recordedAt <= asOf else { return nil }
         napID = episode.id; doseID = dose.id; self.sessionID = sessionID
-        start = end; self.end = dose.timestamp
+        start = end; self.end = time
     }
 }

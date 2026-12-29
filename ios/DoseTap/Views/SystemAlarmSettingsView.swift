@@ -49,7 +49,7 @@ struct SystemAlarmSettingsView: View {
                         guard let test = SystemDoseAlarmFactory.makeTestAlarm() else { return }
                         try await test.schedule(at: fire)
                         guard try test.deadline() == fire else { throw SystemDoseAlarmError.verification }
-                        message = "Test alarm verified. Lock your phone now; it will sound in about 1 minute."
+                        message = "Test alarm scheduled. Lock your phone and check whether you hear it in about 1 minute."
                     } catch { message = "Test failed: \(error.localizedDescription)" }
                 }
             }

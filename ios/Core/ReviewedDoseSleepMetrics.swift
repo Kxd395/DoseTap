@@ -5,6 +5,7 @@ public struct ReviewedDoseSleepMetrics: Codable, Equatable, Sendable {
     public enum Status: String, Codable, Sendable { case available, missing, conflict }
     public enum Reason: String, Codable, Sendable {
         case missingDose, invalidDoseRecords, invalidProjection, alreadyAsleep, boundaryGap
+        case unknownDoseTime, approximateDoseTime
         case conflictingEvidence, missingInitialOnset, missingAwakening, missingReturn
     }
     public enum Source: String, Codable, Sendable { case recordedDose, appleHealthConsensus }
@@ -67,32 +68,38 @@ public struct ReviewedDoseSleepMetrics: Codable, Equatable, Sendable {
             default: return fallback
             }
         }
-        func initial(_ dose: StoredDoseEvent?) -> Metric {
+        func unavailable(_ dose: StoredDoseEvent?) -> Metric {
             guard let dose else { return .missing(.missingDose) }
+            return .missing(dose.measurementPrecision == .approximate ? .approximateDoseTime : .unknownDoseTime)
+        }
+        func initial(_ dose: StoredDoseEvent?) -> Metric {
+            guard let time = dose?.exactOccurrenceTime else { return unavailable(dose) }
             guard let first = bands.firstIndex(where: { $0.state == .asleep }) else {
                 if bands.contains(where: { $0.state == .conflict }) { return .missing(.conflictingEvidence) }
                 if bands.contains(where: { $0.state == .unmeasured }) { return .missing(.boundaryGap) }
                 return .missing(.missingInitialOnset)
             }
-            guard bands[first].start >= dose.timestamp else { return .missing(.alreadyAsleep) }
+            guard bands[first].start >= time else { return .missing(.alreadyAsleep) }
             guard first > 0 else { return .missing(.missingInitialOnset) }
             let prefix = bands[..<first]
             if prefix.contains(where: { $0.state == .conflict }) { return .missing(.conflictingEvidence) }
             if prefix.contains(where: { $0.state == .unmeasured }) { return .missing(.boundaryGap) }
-            return .value(dose.timestamp, bands[first].start, .recordedDose, .appleHealthConsensus)
+            return .value(time, bands[first].start, .recordedDose, .appleHealthConsensus)
         }
         let first = initial(doses.first(where: { $0.eventType == "dose1" }))
-        guard let dose = doses.first(where: { $0.eventType == "dose2" }) else {
-            return result(first, .missing(.missingDose), .missing(.missingDose), .missing(.missingDose))
+        let second = doses.first { $0.eventType == "dose2" }
+        guard let time = second?.exactOccurrenceTime else {
+            let missing = unavailable(second)
+            return result(first, missing, missing, missing)
         }
         // Include an exact return endpoint only for an observed immediately preceding awake episode.
         let index = bands.indices.first { index in
             let band = bands[index]
-            let exactReturn = band.end == dose.timestamp && index + 1 < bands.count && bands[index + 1].state == .asleep
-            return band.state == .awake && band.start <= dose.timestamp && (band.end > dose.timestamp || exactReturn)
+            let exactReturn = band.end == time && index + 1 < bands.count && bands[index + 1].state == .asleep
+            return band.state == .awake && band.start <= time && (band.end > time || exactReturn)
         }
         guard let index else {
-            let containing = bands.firstIndex { $0.start <= dose.timestamp && dose.timestamp < $0.end }
+            let containing = bands.firstIndex { $0.start <= time && time < $0.end }
             let reason = obstacle(containing, fallback: .alreadyAsleep)
             return result(first, .missing(reason), .missing(reason), .missing(reason))
         }
@@ -101,13 +108,13 @@ public struct ReviewedDoseSleepMetrics: Codable, Equatable, Sendable {
             return result(first, .missing(reason), .missing(reason), .missing(reason))
         }
         let wake = bands[index].start
-        let pre = Metric.value(wake, dose.timestamp, .appleHealthConsensus, .recordedDose)
+        let pre = Metric.value(wake, time, .appleHealthConsensus, .recordedDose)
         guard index + 1 < bands.count, bands[index + 1].state == .asleep else {
             let reason = obstacle(index + 1, fallback: .missingReturn)
             return result(first, pre, .missing(reason), .missing(reason))
         }
         let returned = bands[index].end
-        return result(first, pre, .value(dose.timestamp, returned, .recordedDose, .appleHealthConsensus),
+        return result(first, pre, .value(time, returned, .recordedDose, .appleHealthConsensus),
                       .value(wake, returned, .appleHealthConsensus, .appleHealthConsensus))
     }
 }

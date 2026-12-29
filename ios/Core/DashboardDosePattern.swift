@@ -51,8 +51,25 @@ public struct DashboardDosePattern: Codable, Equatable, Sendable {
         public let sessionID: String
         public let slot: Int
         public let occurredAt: Date?
-        public init(id: String, sessionID: String, slot: Int, occurredAt: Date?) {
-            self.id = id; self.sessionID = sessionID; self.slot = slot; self.occurredAt = occurredAt
+        public let precision: MedicationOccurrencePrecision
+        public var exactOccurredAt: Date? { precision == .exact ? occurredAt : nil }
+        public init(id: String, sessionID: String, slot: Int, occurredAt: Date?,
+                    precision: MedicationOccurrencePrecision? = nil) {
+            let resolved = precision ?? (occurredAt == nil ? .unknown : .exact)
+            self.id = id; self.sessionID = sessionID; self.slot = slot
+            self.precision = resolved
+            self.occurredAt = resolved == .unknown ? nil : occurredAt
+        }
+        private enum CodingKeys: String, CodingKey { case id, sessionID, slot, occurredAt, precision }
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            self.init(
+                id: try values.decode(String.self, forKey: .id),
+                sessionID: try values.decode(String.self, forKey: .sessionID),
+                slot: try values.decode(Int.self, forKey: .slot),
+                occurredAt: try values.decodeIfPresent(Date.self, forKey: .occurredAt),
+                precision: try values.decodeIfPresent(MedicationOccurrencePrecision.self, forKey: .precision)
+            )
         }
     }
     public let pattern: Pattern
@@ -89,9 +106,17 @@ public struct DashboardDosePattern: Codable, Equatable, Sendable {
             return make(.needsReview, .needsReview, "conflicting_outcomes", post: .needsReview)
         }
         if count == 2 {
-            guard let first = d1?.occurredAt, let second = d2?.occurredAt else {
-                return make(.twoReported, .unavailable, "occurrence_time_missing",
-                            post: d2?.occurredAt == nil ? .unavailable : .available)
+            if let first = d1?.occurredAt, let second = d2?.occurredAt {
+                let elapsed = second.timeIntervalSince(first)
+                guard elapsed.isFinite && elapsed > 0 else {
+                    return make(.needsReview, .needsReview, "nonpositive_pair", post: .needsReview)
+                }
+            }
+            guard let first = d1?.exactOccurredAt, let second = d2?.exactOccurredAt else {
+                let missing = d1?.occurredAt == nil || d2?.occurredAt == nil
+                return make(.twoReported, .unavailable,
+                            missing ? "occurrence_time_missing" : "occurrence_time_approximate",
+                            post: d2?.exactOccurredAt == nil ? .unavailable : .available)
             }
             let elapsed = second.timeIntervalSince(first)
             guard elapsed.isFinite && elapsed > 0 else {

@@ -71,13 +71,18 @@ public class EventStorage {
     }
     static let localUserIdentifierDefaultsKey = "dosetap.local.user_identifier"
     
-    var db: OpaquePointer?
+    // A replaced database can contain the same IDs and timestamps as the live one.
+    var db: OpaquePointer? {
+        didSet { medicationUndo = nil }
+    }
+    @Published var medicationUndo: MedicationUndo?
     let dbPath: String
     var nowProvider: () -> Date = { Date() }
     var timeZoneProvider: () -> TimeZone = { TimeZone.current }
     var medicationFaultInjector: MedicationStorageFaultInjector?
     var databaseInitializationFailure: MedicationStorageInjectedFailure?
     public internal(set) var lastDataResetFailure: DataResetFailure?
+    public internal(set) var appliedDatabaseFileProtection: FileProtectionType?
     
     // ISO8601 formatter for date serialization — reuse shared instance
     var isoFormatter: ISO8601DateFormatter { AppFormatters.iso8601Fractional }
@@ -92,8 +97,35 @@ public class EventStorage {
         public let snoozeCount: Int
         public let dose2Skipped: Bool
         public let terminalState: String?
+        public let readFailed: Bool
+
+        public init(
+            sessionId: String?,
+            sessionDate: String?,
+            sessionStart: Date?,
+            sessionEnd: Date?,
+            dose1Time: Date?,
+            dose2Time: Date?,
+            snoozeCount: Int,
+            dose2Skipped: Bool,
+            terminalState: String?,
+            readFailed: Bool = false
+        ) {
+            self.sessionId = sessionId
+            self.sessionDate = sessionDate
+            self.sessionStart = sessionStart
+            self.sessionEnd = sessionEnd
+            self.dose1Time = dose1Time
+            self.dose2Time = dose2Time
+            self.snoozeCount = snoozeCount
+            self.dose2Skipped = dose2Skipped
+            self.terminalState = terminalState
+            self.readFailed = readFailed
+        }
     }
     
+    public internal(set) var restoreRecoveryRequired = false
+    var restoreFaultInjector: ((RestoreBoundary) throws -> Void)?
     public static let constantsVersion = "1.0.0"
     public static let schemaUserVersion = 5
 
@@ -103,9 +135,15 @@ public class EventStorage {
     ) {
         self.dbPath = dbPath
         self.medicationFaultInjector = medicationFaultInjector
+        if recoverInterruptedRestoreIfNeeded() { return }
         if openDatabase(), createTables() {
             storageLog.info("EventStorage initialized at: \(self.dbPath)")
         }
+    }
+
+    // Validation must not recursively run startup recovery, create a database or lower file protection.
+    init(unopenedRestorePath: String) {
+        dbPath = unopenedRestorePath
     }
 
     public convenience init(dbPath: String) {

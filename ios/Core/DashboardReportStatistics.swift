@@ -25,7 +25,10 @@ public struct DashboardReportStatistics: Sendable {
     public func count(_ state: DashboardDoseDayState) -> Int { days.filter { $0.state == state }.count }
     public init(days: [DashboardReportDoseDay]) {
         self.days = days.sorted { $0.treatmentDate > $1.treatmentDate }
-        values = days.filter { $0.state == .paired }.compactMap(\.intervalMinutes)
+        values = days.filter {
+            $0.state == .paired && !$0.dose1TimeApproximate && !$0.dose2TimeApproximate
+                && !$0.dose1TimeUnknown && !$0.dose2TimeUnknown
+        }.compactMap(\.intervalMinutes)
             .filter { $0.isFinite && $0 > 0 }.sorted()
     }
     /// Inclusive, linearly interpolated quantiles: position = p * (n - 1).
@@ -36,7 +39,11 @@ public struct DashboardReportStatistics: Sendable {
         return values[low] + (values[high] - values[low]) * (position - Double(low))
     }
     public var months: [Month] {
-        let groups = Dictionary(grouping: days.filter { $0.state == .paired && $0.intervalMinutes != nil },
+        let groups = Dictionary(grouping: days.filter {
+            $0.state == .paired && $0.intervalMinutes != nil
+                && !$0.dose1TimeApproximate && !$0.dose2TimeApproximate
+                && !$0.dose1TimeUnknown && !$0.dose2TimeUnknown
+        },
                                 by: { String($0.treatmentDate.prefix(7)) })
         return groups.keys.sorted().compactMap { key in
             let stats = Self(days: groups[key]!)

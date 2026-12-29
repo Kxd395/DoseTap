@@ -184,7 +184,7 @@ final class FlicButtonService: ObservableObject {
         }
 
         let result: DoseActionCoordinator.ActionResult
-        if sessionRepository.dose1Time == nil {
+        if sessionRepository.dose1Time == nil && !sessionRepository.isDose1TimeUnknown {
             result = await coordinator.takeDose1(surface: .flic)
         } else {
             result = await coordinator.takeDose2(surface: .flic)

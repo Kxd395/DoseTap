@@ -248,6 +248,7 @@
 		SUPUIB01 /* SupplySettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = SUPUIF01 /* SupplySettingsView.swift */; };
 		SYSUIB01 /* SystemAlarmSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = SYSUIF01 /* SystemAlarmSettingsView.swift */; };
 		D1UIB01 /* Dose1ReviewSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1UIF01 /* Dose1ReviewSheet.swift */; };
+		D2BEDB01 /* BedtimeDose2Sheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2BEDF01 /* BedtimeDose2Sheet.swift */; };
 		UNDO007 /* MedicationPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = UNDO008 /* MedicationPickerView.swift */; };
 		WHM001 /* WHOOPModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = WHM002 /* WHOOPModels.swift */; };
 		WP001 /* WeeklyPlanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = WP002 /* WeeklyPlanner.swift */; };
@@ -268,6 +269,17 @@
 		WBPROJ001 /* DashboardWorkCycleProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = WBPROJ101 /* DashboardWorkCycleProjection.swift */; };
 		DRPL105 /* DashboardReplayUITestFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = DRPL005 /* DashboardReplayUITestFixture.swift */; };
 		DRPL104 /* DashboardReplayExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = DRPL004 /* DashboardReplayExport.swift */; };
+		WCH_BF01 /* DoseTapAppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = WCH_FR01 /* DoseTapAppDelegate.swift */; };
+		WCH_BF02 /* DoseActionCoordinator+Watch.swift in Sources */ = {isa = PBXBuildFile; fileRef = WCH_FR02 /* DoseActionCoordinator+Watch.swift */; };
+		WCH_BF03 /* EventStorage+WatchCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = WCH_FR03 /* EventStorage+WatchCommands.swift */; };
+		WCH_BF04 /* SessionRepositoryWatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = WCH_FR04 /* SessionRepositoryWatch.swift */; };
+		WCH_BF05 /* WatchActionResultMapper.swift in Sources */ = {isa = PBXBuildFile; fileRef = WCH_FR05 /* WatchActionResultMapper.swift */; };
+		WCH_BF06 /* WatchSnapshotBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = WCH_FR06 /* WatchSnapshotBuilder.swift */; };
+		WCH_BF07 /* WatchCommandRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = WCH_FR07 /* WatchCommandRouter.swift */; };
+		WCH_BF08 /* WatchSnapshotPublisher.swift in Sources */ = {isa = PBXBuildFile; fileRef = WCH_FR08 /* WatchSnapshotPublisher.swift */; };
+		WCH_BF09 /* WatchConnectivityBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = WCH_FR09 /* WatchConnectivityBridge.swift */; };
+		WCH_EMBED_BF01 /* DoseTapWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = WCH_PROD01 /* DoseTapWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		WCH_FW_BF01 /* DoseCore in Frameworks */ = {isa = PBXBuildFile; productRef = WCH_PKG01 /* DoseCore */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -285,8 +297,29 @@
 			remoteGlobalIDString = H01;
 			remoteInfo = DoseTap;
 		};
+		WCH_PROXY01 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = L01 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = WCH_TGT01;
+			remoteInfo = DoseTapWatch;
+		};
 /* End PBXContainerItemProxy section */
 
+
+/* Begin PBXCopyFilesBuildPhase section */
+		WCH_EMBED01 /* Embed Watch Content */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(CONTENTS_FOLDER_PATH)/Watch";
+			dstSubfolderSpec = 16;
+			files = (
+				WCH_EMBED_BF01 /* DoseTapWatch.app in Embed Watch Content */,
+			);
+			name = "Embed Watch Content";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 /* Begin PBXFileReference section */
 		PHFN0012 /* PhysicianReportedOutcomeContexts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhysicianReportedOutcomeContexts.swift; sourceTree = "<group>"; };
 		PHFN0011 /* PhysicianProviderEvidence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhysicianProviderEvidence.swift; sourceTree = "<group>"; };
@@ -554,6 +587,7 @@
 		SUPUIF01 /* SupplySettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupplySettingsView.swift; sourceTree = "<group>"; };
 		SYSUIF01 /* SystemAlarmSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemAlarmSettingsView.swift; sourceTree = "<group>"; };
 		D1UIF01 /* Dose1ReviewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Dose1ReviewSheet.swift; sourceTree = "<group>"; };
+		D2BEDF01 /* BedtimeDose2Sheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BedtimeDose2Sheet.swift; sourceTree = "<group>"; };
 		UNDO008 /* MedicationPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MedicationPickerView.swift; sourceTree = "<group>"; };
 		WHM002 /* WHOOPModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WHOOPModels.swift; sourceTree = "<group>"; };
 		WP002 /* WeeklyPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeeklyPlanner.swift; sourceTree = "<group>"; };
@@ -574,10 +608,21 @@
 		WBPROJ101 /* DashboardWorkCycleProjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardWorkCycleProjection.swift; sourceTree = "<group>"; };
 		DRPL005 /* DashboardReplayUITestFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardReplayUITestFixture.swift; sourceTree = "<group>"; };
 		DRPL004 /* DashboardReplayExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardReplayExport.swift; sourceTree = "<group>"; };
+		WCH_FR01 /* DoseTapAppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DoseTapAppDelegate.swift; sourceTree = "<group>"; };
+		WCH_FR02 /* DoseActionCoordinator+Watch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DoseActionCoordinator+Watch.swift"; sourceTree = "<group>"; };
+		WCH_FR03 /* EventStorage+WatchCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "EventStorage+WatchCommands.swift"; sourceTree = "<group>"; };
+		WCH_FR04 /* SessionRepositoryWatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRepositoryWatch.swift; sourceTree = "<group>"; };
+		WCH_FR05 /* WatchActionResultMapper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchActionResultMapper.swift; sourceTree = "<group>"; };
+		WCH_FR06 /* WatchSnapshotBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchSnapshotBuilder.swift; sourceTree = "<group>"; };
+		WCH_FR07 /* WatchCommandRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchCommandRouter.swift; sourceTree = "<group>"; };
+		WCH_FR08 /* WatchSnapshotPublisher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchSnapshotPublisher.swift; sourceTree = "<group>"; };
+		WCH_FR09 /* WatchConnectivityBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchConnectivityBridge.swift; sourceTree = "<group>"; };
+		WCH_PROD01 /* DoseTapWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DoseTapWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		8017D5322EFCDF6A00BF9683 /* DoseTapTests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = DoseTapTests; sourceTree = "<group>"; };
+		WCH_SYNC01 /* DoseTapWatch */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = ../watchos/DoseTapWatch; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -601,6 +646,14 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		WCH_FW01 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				WCH_FW_BF01 /* DoseCore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -653,6 +706,7 @@
 				F01 /* DoseTap */,
 				8017D5322EFCDF6A00BF9683 /* DoseTapTests */,
 				UI_GRP01 /* DoseTapUITests */,
+				WCH_SYNC01 /* DoseTapWatch */,
 				G01 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -724,6 +778,9 @@
 				403FF1A5371F4BA427EC1520 /* WHOOPSettingsView.swift */,
 				CFF67F0048CFBF2716448CC5 /* FlicButtonService.swift */,
 				DAC002 /* DoseActionCoordinator.swift */,
+				WCH_FR01 /* DoseTapAppDelegate.swift */,
+				WCH_FR02 /* DoseActionCoordinator+Watch.swift */,
+				GRP_WATCH /* Watch */,
 				49D083E0EC7947B795F0DD57 /* Formatters.swift */,
 				C64168860F0E76DF93919D76 /* HighContrastColors.swift */,
 				7D7115779119154483A7838A /* UndoStateManager.swift */,
@@ -741,6 +798,7 @@
 				8017D5312EFCDF6A00BF9683 /* DoseTapTests.xctest */,
 				7797EE7911D146B6A7456454 /* DoseTapStaging.app */,
 				UI_PROD01 /* DoseTapUITests.xctest */,
+				WCH_PROD01 /* DoseTapWatch.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -907,6 +965,8 @@
 				SRQ105 /* SessionRepositoryDoseEventMetadata.swift */,
 				SRQ106 /* SessionRepositorySync.swift */,
 				SRQ107 /* SessionRepositoryPresentation.swift */,
+				WCH_FR03 /* EventStorage+WatchCommands.swift */,
+				WCH_FR04 /* SessionRepositoryWatch.swift */,
 			);
 			path = Storage;
 			sourceTree = "<group>";
@@ -957,6 +1017,7 @@
 				BOTQ01F /* BottleQuantityView.swift */,
 				SYSUIF01 /* SystemAlarmSettingsView.swift */,
 				D1UIF01 /* Dose1ReviewSheet.swift */,
+				D2BEDF01 /* BedtimeDose2Sheet.swift */,
 				UNDO008 /* MedicationPickerView.swift */,
 				2EF211068DBC684F390BC8F9 /* DiagnosticExportView.swift */,
 				8FABFEE0765C943A32E6ACC2 /* NightReviewView.swift */,
@@ -1020,6 +1081,18 @@
 			path = DoseTapUITests;
 			sourceTree = "<group>";
 		};
+		GRP_WATCH /* Watch */ = {
+			isa = PBXGroup;
+			children = (
+				WCH_FR05 /* WatchActionResultMapper.swift */,
+				WCH_FR06 /* WatchSnapshotBuilder.swift */,
+				WCH_FR07 /* WatchCommandRouter.swift */,
+				WCH_FR08 /* WatchSnapshotPublisher.swift */,
+				WCH_FR09 /* WatchConnectivityBridge.swift */,
+			);
+			path = Watch;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -1074,10 +1147,12 @@
 				J01 /* Sources */,
 				D01 /* Frameworks */,
 				K01 /* Resources */,
+				WCH_EMBED01 /* Embed Watch Content */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				WCH_DEP01 /* PBXTargetDependency */,
 			);
 			name = DoseTap;
 			packageProductDependencies = (
@@ -1106,6 +1181,29 @@
 			productReference = UI_PROD01 /* DoseTapUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		WCH_TGT01 /* DoseTapWatch */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = WCH_CL01 /* Build configuration list for PBXNativeTarget "DoseTapWatch" */;
+			buildPhases = (
+				WCH_SRC01 /* Sources */,
+				WCH_FW01 /* Frameworks */,
+				WCH_RES01 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				WCH_SYNC01 /* DoseTapWatch */,
+			);
+			name = DoseTapWatch;
+			packageProductDependencies = (
+				WCH_PKG01 /* DoseCore */,
+			);
+			productName = DoseTapWatch;
+			productReference = WCH_PROD01 /* DoseTapWatch.app */;
+			productType = "com.apple.product-type.application";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -1129,6 +1227,9 @@
 						CreatedOnToolsVersion = 15.0;
 						TestTargetID = H01;
 					};
+					WCH_TGT01 = {
+						CreatedOnToolsVersion = 27.3;
+					};
 				};
 			};
 			buildConfigurationList = M01 /* Build configuration list for PBXProject "DoseTap" */;
@@ -1151,6 +1252,7 @@
 				8017D5302EFCDF6A00BF9683 /* DoseTapTests */,
 				1A41D2556A7043ADB5D0C63B /* DoseTapStaging */,
 				UI_TGT01 /* DoseTapUITests */,
+				WCH_TGT01 /* DoseTapWatch */,
 			);
 		};
 /* End PBXProject section */
@@ -1177,6 +1279,13 @@
 			buildActionMask = 2147483647;
 			files = (
 				D395ABCC0C01465B8E54413B /* Build108SyntheticUpgrade.sql in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		WCH_RES01 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1224,6 +1333,15 @@
 				270FF25D2FCE5D7505B259FB /* AutoExportService.swift in Sources */,
 				8E967A52E8644DF89EEF23B9 /* Formatters.swift in Sources */,
 				A01 /* DoseTapApp.swift in Sources */,
+				WCH_BF01 /* DoseTapAppDelegate.swift in Sources */,
+				WCH_BF02 /* DoseActionCoordinator+Watch.swift in Sources */,
+				WCH_BF03 /* EventStorage+WatchCommands.swift in Sources */,
+				WCH_BF04 /* SessionRepositoryWatch.swift in Sources */,
+				WCH_BF05 /* WatchActionResultMapper.swift in Sources */,
+				WCH_BF06 /* WatchSnapshotBuilder.swift in Sources */,
+				WCH_BF07 /* WatchCommandRouter.swift in Sources */,
+				WCH_BF08 /* WatchSnapshotPublisher.swift in Sources */,
+				WCH_BF09 /* WatchConnectivityBridge.swift in Sources */,
 				A02 /* ContentView.swift in Sources */,
 				D2AFCB94D52D4B168AC1CAD6 /* EventLogger.swift in Sources */,
 				A475371301874AE7AB21C150 /* Haptics.swift in Sources */,
@@ -1266,6 +1384,7 @@
 				BOTQ01B /* BottleQuantityView.swift in Sources */,
 				SYSUIB01 /* SystemAlarmSettingsView.swift in Sources */,
 				D1UIB01 /* Dose1ReviewSheet.swift in Sources */,
+				D2BEDB01 /* BedtimeDose2Sheet.swift in Sources */,
 				UNDO007 /* MedicationPickerView.swift in Sources */,
 				EDIT002 /* EditDoseTimeView.swift in Sources */,
 				NWB001 /* NightOutcomeView.swift in Sources */,
@@ -1484,6 +1603,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		WCH_SRC01 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -1497,6 +1623,11 @@
 			target = H01 /* DoseTap */;
 			targetProxy = UI_PROXY01 /* PBXContainerItemProxy */;
 		};
+		WCH_DEP01 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = WCH_TGT01 /* DoseTapWatch */;
+			targetProxy = WCH_PROXY01 /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -1507,7 +1638,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = DoseTap/DoseTap.Cloud.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 117;
+				CURRENT_PROJECT_VERSION = 120;
 				DEVELOPMENT_ASSET_PATHS = "\"DoseTap/Preview Content\"";
 				DEVELOPMENT_TEAM = PJ487S8PS6;
 				ENABLE_PREVIEWS = YES;
@@ -1516,13 +1647,9 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "DoseTap Staging";
 				INFOPLIST_KEY_CFBundleName = "DoseTap Staging";
 				INFOPLIST_KEY_DOSETAP_CERT_PINS = "$(DOSETAP_CERT_PINS)";
-				DOSETAP_BUILD_DATE = "2026-12-05";
+				DOSETAP_BUILD_DATE = 2026-12-28;
 				INFOPLIST_KEY_DoseTapCloudSyncEnabled = YES;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.medical";
-				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "DoseTap can use Bluetooth if you connect a button directly.";
-				INFOPLIST_KEY_NSBluetoothPeripheralUsageDescription = "DoseTap can use Bluetooth if you connect a button directly.";
-				INFOPLIST_KEY_NSHealthShareUsageDescription = "DoseTap reads your sleep, heart rate, respiratory rate, resting heart rate, and HRV from Apple Health to relate dose timing to sleep quality.";
-				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "DoseTap does not write health data.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -1535,7 +1662,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.4.22;
+				MARKETING_VERSION = 0.5.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.dosetap.staging;
 				PRODUCT_NAME = DoseTapStaging;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -1551,7 +1678,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = DoseTap/DoseTap.Cloud.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 117;
+				CURRENT_PROJECT_VERSION = 120;
 				DEVELOPMENT_ASSET_PATHS = "\"DoseTap/Preview Content\"";
 				DEVELOPMENT_TEAM = PJ487S8PS6;
 				ENABLE_PREVIEWS = YES;
@@ -1560,13 +1687,9 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "DoseTap Staging";
 				INFOPLIST_KEY_CFBundleName = "DoseTap Staging";
 				INFOPLIST_KEY_DOSETAP_CERT_PINS = "$(DOSETAP_CERT_PINS)";
-				DOSETAP_BUILD_DATE = "2026-12-05";
+				DOSETAP_BUILD_DATE = 2026-12-28;
 				INFOPLIST_KEY_DoseTapCloudSyncEnabled = YES;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.medical";
-				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "DoseTap can use Bluetooth if you connect a button directly.";
-				INFOPLIST_KEY_NSBluetoothPeripheralUsageDescription = "DoseTap can use Bluetooth if you connect a button directly.";
-				INFOPLIST_KEY_NSHealthShareUsageDescription = "DoseTap reads your sleep, heart rate, respiratory rate, resting heart rate, and HRV from Apple Health to relate dose timing to sleep quality.";
-				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "DoseTap does not write health data.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -1579,7 +1702,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.4.22;
+				MARKETING_VERSION = 0.5.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.dosetap.staging;
 				PRODUCT_NAME = DoseTapStaging;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -1827,7 +1950,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = DoseTap/DoseTap.Local.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 117;
+				CURRENT_PROJECT_VERSION = 120;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_ASSET_PATHS = "\"DoseTap/Preview Content\"";
 				DEVELOPMENT_TEAM = PJ487S8PS6;
@@ -1837,14 +1960,10 @@
 				INFOPLIST_FILE = DoseTap/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = DoseTap;
 				INFOPLIST_KEY_DOSETAP_CERT_PINS = "$(DOSETAP_CERT_PINS)";
-				DOSETAP_BUILD_DATE = "2026-12-05";
+				DOSETAP_BUILD_DATE = 2026-12-28;
 				INFOPLIST_KEY_DoseTapCloudSyncEnabled = NO;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.medical";
-				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "DoseTap can use Bluetooth if you connect a button directly.";
-				INFOPLIST_KEY_NSBluetoothPeripheralUsageDescription = "DoseTap can use Bluetooth if you connect a button directly.";
-				INFOPLIST_KEY_NSHealthShareUsageDescription = "DoseTap reads your sleep, heart rate, respiratory rate, resting heart rate, and HRV from Apple Health to relate dose timing to sleep quality.";
-				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "DoseTap does not write health data.";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 DoseTap. All rights reserved.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -1859,7 +1978,7 @@
 					"@executable_path/Frameworks",
 				);
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MARKETING_VERSION = 0.4.22;
+				MARKETING_VERSION = 0.5.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.dosetap.ios;
 				PRODUCT_NAME = DoseTap;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -1876,7 +1995,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = DoseTap/DoseTap.Local.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 117;
+				CURRENT_PROJECT_VERSION = 120;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_ASSET_PATHS = "\"DoseTap/Preview Content\"";
 				DEVELOPMENT_TEAM = PJ487S8PS6;
@@ -1886,14 +2005,10 @@
 				INFOPLIST_FILE = DoseTap/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = DoseTap;
 				INFOPLIST_KEY_DOSETAP_CERT_PINS = "$(DOSETAP_CERT_PINS)";
-				DOSETAP_BUILD_DATE = "2026-12-05";
+				DOSETAP_BUILD_DATE = 2026-12-28;
 				INFOPLIST_KEY_DoseTapCloudSyncEnabled = NO;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.medical";
-				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "DoseTap can use Bluetooth if you connect a button directly.";
-				INFOPLIST_KEY_NSBluetoothPeripheralUsageDescription = "DoseTap can use Bluetooth if you connect a button directly.";
-				INFOPLIST_KEY_NSHealthShareUsageDescription = "DoseTap reads your sleep, heart rate, respiratory rate, resting heart rate, and HRV from Apple Health to relate dose timing to sleep quality.";
-				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "DoseTap does not write health data.";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 DoseTap. All rights reserved.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -1908,7 +2023,7 @@
 					"@executable_path/Frameworks",
 				);
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MARKETING_VERSION = 0.4.22;
+				MARKETING_VERSION = 0.5.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.dosetap.ios;
 				PRODUCT_NAME = DoseTap;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -1950,6 +2065,68 @@
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_TARGET_NAME = DoseTap;
+			};
+			name = Release;
+		};
+		WCH_CFG_DBG /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 120;
+				DEVELOPMENT_TEAM = PJ487S8PS6;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = DoseTap;
+				INFOPLIST_KEY_WKApplication = YES;
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.dosetap.ios;
+				INFOPLIST_KEY_WKRunsIndependentlyOfCompanionApp = NO;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.5.2;
+				PRODUCT_BUNDLE_IDENTIFIER = com.dosetap.ios.watchkitapp;
+				PRODUCT_NAME = DoseTapWatch;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Debug;
+		};
+		WCH_CFG_REL /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 120;
+				DEVELOPMENT_TEAM = PJ487S8PS6;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = DoseTap;
+				INFOPLIST_KEY_WKApplication = YES;
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.dosetap.ios;
+				INFOPLIST_KEY_WKRunsIndependentlyOfCompanionApp = NO;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.5.2;
+				PRODUCT_BUNDLE_IDENTIFIER = com.dosetap.ios.watchkitapp;
+				PRODUCT_NAME = DoseTapWatch;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
 			};
 			name = Release;
 		};
@@ -2001,6 +2178,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		WCH_CL01 /* Build configuration list for PBXNativeTarget "DoseTapWatch" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				WCH_CFG_DBG /* Debug */,
+				WCH_CFG_REL /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -2013,6 +2199,11 @@
 /* Begin XCSwiftPackageProductDependency section */
 		DB770006 /* DoseTapNearby */ = {isa = XCSwiftPackageProductDependency; package = Q01; productName = DoseTapNearby; };
 		P01 /* DoseCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = Q01 /* XCLocalSwiftPackageReference ".." */;
+			productName = DoseCore;
+		};
+		WCH_PKG01 /* DoseCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = Q01 /* XCLocalSwiftPackageReference ".." */;
 			productName = DoseCore;

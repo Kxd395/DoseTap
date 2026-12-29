@@ -64,4 +64,51 @@ final class DoseWindowStateTests: XCTestCase {
         let ctx = calc.context(dose1At: anchor, dose2TakenAt: nil, dose2Skipped: false, snoozeCount: 2)
         if case .snoozeDisabled(let reason) = ctx.snooze { XCTAssert(reason.lowercased().contains("limit")) } else { XCTFail() }
     }
+
+    // MARK: - DOSETAP-129 / P0-01 Unknown Dose 1 & Dose 2 Time States
+
+    func test_unknownDose1Time_staysDistinctAcrossAllNominalBoundaries() {
+        let anchor = Date(timeIntervalSince1970: 1_798_063_200)
+        for offset in [-30, 0, 120, 149, 150, 180, 225, 240, 241, 300] {
+            let now = makeDate(anchor, addMinutes: offset)
+            let calc = DoseWindowCalculator(now: { now })
+            for suppliedDose1 in [Optional(anchor), nil] {
+                let ctx = calc.context(
+                    dose1At: suppliedDose1,
+                    dose2TakenAt: nil,
+                    dose2Skipped: false,
+                    snoozeCount: 0,
+                    dose1TimeUnknown: true
+                )
+                XCTAssertEqual(ctx.phase, .dose1TimeUnknown, "Unknown Dose 1 must remain .dose1TimeUnknown at \(offset)m")
+                XCTAssertNil(ctx.elapsedSinceDose1)
+                XCTAssertNil(ctx.remainingToMax)
+                XCTAssertTrue(ctx.errors.isEmpty)
+                if case .disabled = ctx.primary { } else { XCTFail("Expected .disabled at \(offset)m, got \(ctx.primary)") }
+                if case .snoozeDisabled = ctx.snooze { } else { XCTFail("Expected .snoozeDisabled at \(offset)m") }
+                if case .skipDisabled = ctx.skip { } else { XCTFail("Expected .skipDisabled at \(offset)m") }
+                XCTAssertFalse(calc.shouldPromptForUnresolvedDose2(dose1At: suppliedDose1, dose2TakenAt: nil, dose2Skipped: false, dose1TimeUnknown: true))
+                XCTAssertNil(calc.remainingMinutes(dose1At: suppliedDose1, dose2TakenAt: nil, dose2Skipped: false, snoozeCount: 0, dose1TimeUnknown: true))
+            }
+        }
+    }
+
+    func test_unknownDose1AndDose2_completedAndFinalizingNeverFabricateElapsed() {
+        let anchor = Date(timeIntervalSince1970: 1_798_063_200)
+        let now = makeDate(anchor, addMinutes: 300)
+        let calc = DoseWindowCalculator(now: { now })
+
+        let bothUnknown = calc.context(dose1At: anchor, dose2TakenAt: nil, dose2Skipped: false, snoozeCount: 0, dose1TimeUnknown: true, dose2TimeUnknown: true)
+        XCTAssertEqual(bothUnknown.phase, .completed)
+        XCTAssertNil(bothUnknown.elapsedSinceDose1)
+        XCTAssertNil(bothUnknown.remainingToMax)
+
+        let dose2Unknown = calc.context(dose1At: anchor, dose2TakenAt: nil, dose2Skipped: false, snoozeCount: 0, dose1TimeUnknown: false, dose2TimeUnknown: true)
+        XCTAssertEqual(dose2Unknown.phase, .completed)
+
+        let finalizing = calc.context(dose1At: anchor, dose2TakenAt: nil, dose2Skipped: false, snoozeCount: 0, wakeFinalAt: now, checkInCompleted: false, dose1TimeUnknown: true)
+        XCTAssertEqual(finalizing.phase, .finalizing)
+        XCTAssertNil(finalizing.elapsedSinceDose1)
+        XCTAssertNil(finalizing.remainingToMax)
+    }
 }

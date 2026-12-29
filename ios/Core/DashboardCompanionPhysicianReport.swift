@@ -2,7 +2,7 @@ import Foundation
 
 /// Immutable physician review of the exact read-only companion source and selection.
 public struct DashboardCompanionPhysicianReport: Sendable {
-    public static let version = "companion-physician.v1"
+    public static let version = "companion-physician.v2"
     public let preview: PhysicianReportSnapshot
     private let source: CloudDashboardSnapshot
     private let nightIDs: [String]
@@ -59,33 +59,74 @@ public struct DashboardCompanionPhysicianReport: Sendable {
                 lines: [section.notCollectedBySource == true ? "Not collected by the source." : section.unavailableReason.map { "Unavailable: \($0)" }
                     ?? "\(section.rowCount ?? 0) transported source rows; this is not a count of eligible observations."], recordIDs: []))
         }
+        func insidePeriod(_ start: Date?, _ end: Date?) -> Bool {
+            guard let start, let end else { return false }
+            return period.contains(start) && period.contains(end)
+        }
         for night in nights {
             let stratum = evidence.stratum(for: night, report: report)
             let comparison = night.pattern.pattern.label + " | " + stratum.label + " [" + stratum.id + "]"
-            let at = night.administrations.compactMap(\.occurredAt).min() ?? report.episode(for: night)?.sleepOnset
+            let first = night.administrations.first { $0.slot == 1 }?.exactOccurredAt
+            let second = night.administrations.first { $0.slot == 2 }?.exactOccurredAt
+            let episode = report.episode(for: night)
+            let outcome = report.outcome(for: night)
+            let iso = ISO8601DateFormatter()
+            let nonExactNotes = night.administrations.compactMap { admin -> String? in
+                switch admin.precision {
+                case .unknown:
+                    return "Dose \(admin.slot) reported with unknown time (time_precision=unknown)."
+                case .approximate:
+                    let stamp = admin.occurredAt.map(iso.string(from:)) ?? "unavailable"
+                    return "Dose \(admin.slot) reported with approximate time (\(stamp), time_precision=approximate)."
+                case .exact:
+                    return admin.occurredAt == nil ? "Dose \(admin.slot) reported with unknown time (time_precision=unknown)." : nil
+                }
+            }.joined(separator: " ")
             let identity = "Treatment date \(night.treatmentDate); observation \(night.id); \(night.pattern.pattern.label)."
-            func append(_ name: String, _ metric: DashboardMetricValue, observedAt: Date?, source: String, version: String, detail: String, recordIDs: [String]) {
-                observations.append(.init(id: night.id + ":" + name, observedAt: observedAt, metricID: name, value: metric.value,
-                    state: PhysicianMetricState(rawValue: metric.state.rawValue) ?? .needsReview, unit: metric.unit,
-                    source: source, definitionVersion: version, detail: identity + " " + detail,
+            func append(_ name: String, _ metric: DashboardMetricValue, observedAt: Date?, endpoint: Date?,
+                        source: String, version: String, detail: String, recordIDs: [String]) {
+                // A partial value could be included by policy. Keep excluded numbers in source detail only.
+                let excluded = !insidePeriod(observedAt, endpoint) && metric.value != nil
+                let reason: String
+                if excluded, let value = metric.value {
+                    reason = " A required occurrence is unknown, approximate or outside the report period. Source value \(value) \(metric.unit)."
+                } else { reason = "" }
+                let state = PhysicianMetricState(rawValue: metric.state.rawValue) ?? .needsReview
+                observations.append(.init(id: night.id + ":" + name, observedAt: observedAt, metricID: name,
+                    value: excluded ? nil : metric.value, state: excluded ? .partial : state, unit: metric.unit,
+                    source: source, definitionVersion: version, detail: identity + " " + detail + reason,
                     recordIDs: recordIDs, requiresReview: metric.state == .needsReview, comparisonLabel: comparison))
             }
-            append("dose.interval", night.pattern.interval, observedAt: night.administrations.first { $0.slot == 1 }?.occurredAt, source: "Patient-recorded administrations", version: DashboardDosePattern.version,
-                detail: night.pattern.interval.reason, recordIDs: night.sourceRecordIDs)
+            append("dose.interval", night.pattern.interval, observedAt: first, endpoint: second,
+                source: "Patient-recorded administrations", version: DashboardDosePattern.version,
+                detail: [night.pattern.interval.reason, nonExactNotes].filter { !$0.isEmpty }.joined(separator: " "),
+                recordIDs: night.sourceRecordIDs)
             let count = DashboardMetricValue(value: night.pattern.countComplete && night.pattern.pattern != .needsReview ? Double(night.pattern.reportedCount) : nil,
                 state: night.pattern.pattern == .needsReview ? .needsReview : night.pattern.countComplete ? .available : .unavailable,
                 reason: night.pattern.countComplete ? "confirmed_reported_count" : "count_completion_unknown", unit: "doses")
-            append("dose.reported-count", count, observedAt: at, source: "Patient-recorded dose history", version: DashboardDosePattern.version,
-                detail: count.reason, recordIDs: night.sourceRecordIDs + (night.reviewRevisionID.map { [$0.uuidString] } ?? []))
+            let placed = night.administrations.allSatisfy { $0.exactOccurredAt != nil } && night.administrations.count == night.pattern.reportedCount
+            append("dose.reported-count", count, observedAt: placed ? first : nil,
+                endpoint: night.pattern.reportedCount == 2 ? second : first,
+                source: "Patient-recorded dose history", version: DashboardDosePattern.version,
+                detail: [count.reason, nonExactNotes].filter { !$0.isEmpty }.joined(separator: " "), recordIDs: night.sourceRecordIDs + (night.reviewRevisionID.map { [$0.uuidString] } ?? []))
+            // Validate the named episode boundaries against all the sleep used in its total.
+            let asleep = episode?.intervals.filter(\.asleep) ?? []
+            let onset = asleep.map(\.start).min(), lastSleep = asleep.map(\.end).max()
+            let consistent = (episode?.sleepOnset == nil || episode?.sleepOnset == onset)
+                && (episode?.finalWake == nil || episode?.finalWake == lastSleep)
             for definition in [DashboardSleepMetricProjection.Definition.mainProviderEpisode, .observedAfterDose2] {
                 let metric = report.sleepMetric(for: night, definition: definition)
                 let coverage = "Covered \(metric.coveredMinutes.map(String.init(describing:)) ?? "unknown") / interval \(metric.intervalMinutes.map(String.init(describing:)) ?? "unknown") minutes; unmeasured \(metric.unmeasuredMinutes.map(String.init(describing:)) ?? "unknown")."
-                let occurrence = definition == .mainProviderEpisode ? report.episode(for: night)?.sleepOnset : night.administrations.first { $0.slot == 2 }?.occurredAt
-                append("sleep." + definition.rawValue, metric.metric, observedAt: occurrence, source: metric.source.rawValue, version: metric.derivationVersion,
+                let main = definition == .mainProviderEpisode
+                let reportedWake = outcome?.answers.finalWakeAt
+                let end = main ? (consistent ? lastSleep : nil) : (reportedWake ?? episode?.finalWake)
+                let wakeIDs = !main && reportedWake != nil ? outcome.map { ["checkin_submissions:" + $0.id] } ?? [] : []
+                append("sleep." + definition.rawValue, metric.metric, observedAt: main ? onset : second,
+                    endpoint: end, source: metric.source.rawValue, version: metric.derivationVersion,
                     detail: "\(metric.metric.reason); boundary \(metric.boundaryBasis.rawValue); freshness \(metric.freshness.rawValue). \(coverage)",
-                    recordIDs: night.sourceRecordIDs + (report.episode(for: night).map { [$0.episodeID] } ?? []))
+                    recordIDs: night.sourceRecordIDs + (episode.map { [$0.episodeID] } ?? []) + wakeIDs)
             }
-            if let outcome = report.outcome(for: night) {
+            if let outcome {
                 let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]; encoder.dateEncodingStrategy = .iso8601
                 let detail = String(decoding: try encoder.encode(outcome.answers), as: UTF8.self)
                 observations.append(.init(id: "night-outcome:" + outcome.id, observedAt: outcome.answers.finalWakeAt,
@@ -132,12 +173,15 @@ public struct DashboardCompanionPhysicianReport: Sendable {
             let day = candidates.count == 1 ? candidates.first?.1 : nil
             let needsReview = nap.sourceNeedsReview || candidates.count > 1 || day?.overlapIDs.contains(nap.id) == true || day?.unresolvedDuplicateIDs.contains(nap.id) == true
             let excludedDuplicate = day == nil && nap.duplicateOf != nil
-            let amount = needsReview || excludedDuplicate ? nil : nap.estimatedSleepMinutes
+            let timed = nap.start != nil || nap.end != nil
+            let clipped = timed && !insidePeriod(nap.start, nap.end)
+            let amount = needsReview || excludedDuplicate || clipped ? nil : nap.estimatedSleepMinutes
+            let note = clipped ? " A required nap boundary is unknown or outside the report period." : ""
             let detail = String(decoding: try JSONEncoder().encode(nap), as: UTF8.self)
             observations.append(.init(id: "nap:" + nap.id + ":" + nap.revision.uuidString, observedAt: nap.start ?? nap.end,
-                metricID: "nap.patient-estimated-sleep", value: amount, state: excludedDuplicate ? .notApplicable : needsReview ? .needsReview : amount == nil ? .unavailable : .available,
+                metricID: "nap.patient-estimated-sleep", value: amount, state: excludedDuplicate ? .notApplicable : needsReview ? .needsReview : clipped ? .partial : amount == nil ? .unavailable : .available,
                 unit: "minutes", source: "Patient-reported nap", definitionVersion: "nap-diary.v1",
-                detail: "Source JSON timestamps use seconds since 2001. Day-only entries remain unplaced. " + detail,
+                detail: "Source JSON timestamps use seconds since 2001. Day-only entries remain unplaced. " + detail + note,
                 recordIDs: ["nap_diary:" + nap.revision.uuidString] + nap.sourceEventIDs, requiresReview: needsReview, detailOnly: excludedDuplicate,
                 comparisonLabel: "Intent: " + nap.intent.rawValue))
         }
@@ -156,7 +200,7 @@ public struct DashboardCompanionPhysicianReport: Sendable {
                 definitionVersion: Self.version, lines: [issue], recordIDs: []))
         }
         preview = try .init(period: period, observations: observations, notes: [], questions: [], appVersion: appVersion,
-            generatedAt: snapshot.capturedAt, coverageDescription: selected + " " + provider + " " + scope + " Unknown occurrence times remain unplaced; treatment dates do not manufacture timestamps.",
+            generatedAt: snapshot.capturedAt, coverageDescription: selected + " " + provider + " " + scope + " Unknown and approximate occurrence times remain excluded from exact timing and unplaced; treatment dates do not manufacture timestamps.",
             contexts: contexts, includePartialMetrics: inspection.includePartialMetrics)
     }
     public func matches(snapshot: CloudDashboardSnapshot, nights: [DashboardCompanionProjection.Night],

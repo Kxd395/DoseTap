@@ -50,8 +50,8 @@ enum ContextMorningProjection {
         case .dose2Wake: context = night.effectiveWakeMethod == .unknown ? nil : night.effectiveWakeMethod.rawValue
         case .finalWakeMethod: context = nil
         case .food: context = pre?.lastFood?.highFat.map { $0 ? "Reported high-fat food" : "Reported not high-fat" }
-        case .foodTiming: context = elapsed(pre?.lastFood?.finishedAt, night.dose1Time)
-        case .caffeineTiming: context = elapsed(pre?.caffeineLastIntakeAt, night.dose1Time)
+        case .foodTiming: context = elapsed(pre?.lastFood?.finishedAt, night.measurableDose1Time)
+        case .caffeineTiming: context = elapsed(pre?.caffeineLastIntakeAt, night.measurableDose1Time)
         case .caffeineMass:
             if let amount = pre?.caffeineAmounts, amount.validationError == nil,
                [.userReported, .labelReported].contains(amount.source), let mg = amount.lastCaffeineMg {
@@ -76,10 +76,10 @@ enum ContextMorningProjection {
                 reason += "; covered \(covered) of \(interval) minutes; unmeasured \(projection.unmeasuredMinutes ?? 0)"
             }
             evidenceSource = source.rawValue
-            if source == .appleHealth { time = metric == .mainSleep ? night.healthSummary?.sleepOnset : night.dose2Time }
+            if source == .appleHealth { time = metric == .mainSleep ? night.healthSummary?.sleepOnset : night.measurableDose2Time }
         } else if metric == .spacing {
             value = night.dosePattern.interval.value; state = night.dosePattern.interval.state
-            reason = night.dosePattern.interval.reason; evidenceSource = "Reported administration occurrences"; time = night.dose1Time
+            reason = night.dosePattern.interval.reason; evidenceSource = "Reported administration occurrences"; time = night.measurableDose1Time
         } else if let morning {
             switch metric {
             case .quality: if morning.sleepQuality.isFinite && (1...5).contains(morning.sleepQuality) { category = "\(morning.sleepQuality.formatted()) / 5" }

@@ -111,6 +111,7 @@ struct DosePatternDashboardView: View {
         .sheet(isPresented: $detailPresented) {
             DosePatternDetailSheet(model: model, observationID: model.inspection.selectedObservationID,
                 navigationIDs: rows.map(\.id), select: { model.inspection.selectedObservationID = $0 }, outcome: outcome)
+                .nightModePresentation()
         }
         .onChange(of: mode) { _ in candidates = [] }
         .onChange(of: model.sleepSource) { _ in candidates = [] }
@@ -382,7 +383,7 @@ struct DosePatternDashboardView: View {
         return formatter.string(from: date) + " • " + model.reportingTimeZone.identifier
     }
     private func discriminator(_ night: DashboardNightAggregate) -> String {
-        let anchor: Date? = night.dose1Time ?? (model.sleepSource == .appleHealth ? night.healthSummary?.sleepOnset : nil)
+        let anchor: Date? = night.measurableDose1Time ?? (model.sleepSource == .appleHealth ? night.healthSummary?.sleepOnset : nil)
         return anchor.map(timestamp) ?? "Occurrence anchor unavailable; \(night.id)"
     }
     private func exactTable(_ observations: [DashboardNightAggregate], title: String, expanded: Bool = false) -> some View {

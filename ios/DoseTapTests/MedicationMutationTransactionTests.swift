@@ -1,5 +1,7 @@
 import Foundation
 import SQLite3
+import SwiftUI
+import UIKit
 import XCTest
 @testable import DoseTap
 import DoseCore
@@ -117,6 +119,108 @@ final class MedicationMutationTransactionTests: XCTestCase {
         XCTAssertEqual(ReviewedDoseSleepMetricsView.durationText(0), "0 min 0 sec")
         XCTAssertEqual(ReviewedDoseSleepMetricsView.durationText(0.25), "<1 sec")
         XCTAssertEqual(ReviewedDoseSleepMetricsView.durationText(840), "14 min 0 sec")
+    }
+
+    func testReviewedSleepUsesEffectiveHistoryPrecisionAcrossCorrections() async throws {
+        let db = EventStorage.inMemory()
+        let utc = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        db.timeZoneProvider = { utc }
+        let key = "2026-09-01"
+        let first = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-01T22:00:00Z"))
+        func minute(_ offset: Double) -> Date { first.addingTimeInterval(offset * 60) }
+        let now = minute(600)
+        let repo = SessionRepository(storage: db, notificationScheduler: FakeNotificationScheduler(),
+            clock: { now }, timeZoneProvider: { utc })
+        func edit(_ one: NightDose1State, _ two: NightDose2State) throws {
+            let plan = NightDoseEditPlan(dose1: one, dose2: two, reason: "Correct timing precision")
+            let result = db.saveNightDoseEditPlan(plan, review: try repo.historySnapshot(sessionDate: key),
+                bounds: minute(-360)...now, recordedAt: now, surface: "history_editor",
+                source: "history_user_review", targetMinutes: 165)
+            XCTAssertTrue(result.isCommitted, result.failure?.detail ?? "")
+        }
+        func check() async -> ReviewedNightSleepResult {
+            await ReviewedNightSleepLoader.load(
+                read: { db.reviewedNightSleepInput(sessionDate: key, now: now) },
+                clock: { now }, isEnabled: { true }) { start, end in
+                    let origin = SleepEvidenceSample.Origin(sourceName: "Synthetic", bundleIdentifier: nil)
+                    let spans: [(Double, Double, SleepEvidenceSample.Stage)] = [
+                        (-15, 10, .awake), (10, 160, .asleep), (160, 170, .awake), (170, 510, .asleep)]
+                    return SleepEvidenceResolution.calculate(start: start, end: end, samples: spans.map { a, b, stage in
+                        .init(sampleID: String(a), start: minute(a), end: minute(b), rawCategory: 1,
+                              stage: stage, origin: origin)
+                    })
+                }
+        }
+        let one = NightDose1State.taken(at: first, approximate: false, amountMg: nil)
+        let two = NightDose2State.taken(at: minute(165), approximate: false, amountMg: nil)
+        try edit(one, two)
+        let original = try repo.nightOutcomeSnapshot(sessionDate: key)
+        XCTAssertEqual(original.suggestedWindowStart, first)
+        var answers = NightOutcomeDiary()
+        answers.wakeMethod = .natural
+        answers.reviewedSleepWindow = .init(sessionID: original.history.sessionId, start: minute(-15),
+            end: minute(510), entryTimeZone: utc, reviewedAt: now)
+        XCTAssertTrue(repo.saveNightOutcome(answers, review: original, reason: "").isCommitted)
+        let known = await check()
+        XCTAssertEqual(TimelineDose2Episode(result: known)?.dose, minute(165))
+        XCTAssertEqual(known.doseSleepMetrics?.awakeningToDose2.seconds, 300)
+        XCTAssertEqual(known.doseSleepMetrics?.dose2ToSleep.seconds, 300)
+        XCTAssertEqual(known.doseSleepMetrics?.dose2Awakening.seconds, 600)
+        for second in [NightDose2State.takenUnknownTime(amountMg: nil),
+                       .taken(at: minute(165), approximate: true, amountMg: nil)] {
+            try edit(one, second)
+            let current = try repo.nightOutcomeSnapshot(sessionDate: key)
+            XCTAssertEqual(current.history.events.first { $0.eventType == "dose2" }?.timestamp, minute(165))
+            let result = await check()
+            XCTAssertEqual(result.status, .available)
+            XCTAssertEqual(result.evidence?.samples.count, 4)
+            XCTAssertEqual(result.doseSleepMetrics?.dose1ToSleep.seconds, 600)
+            XCTAssertNil(TimelineDose2Episode(result: result))
+            XCTAssertNil(result.doseSleepMetrics?.dose2Awakening.seconds)
+            let summary = try repo.collectedNightSummary(for: key,
+                intervals: [.init(start: minute(170), end: minute(510), asleep: true)], providerFinalWake: minute(510))
+            XCTAssertNil(summary.estimatedSleepAfterDose2Minutes)
+            XCTAssertEqual(summary.dose2WakeMethod, "natural")
+        }
+        try edit(.takenUnknownTime(amountMg: nil), two)
+        let partial = await check()
+        XCTAssertEqual(partial.doseSleepMetrics?.dose1ToSleep.reason, .unknownDoseTime)
+        XCTAssertEqual(TimelineDose2Episode(result: partial)?.dose, minute(165))
+        try edit(one, two)
+        let corrected = await check()
+        XCTAssertEqual(corrected.doseSleepMetrics, known.doseSleepMetrics)
+        let summary = try repo.collectedNightSummary(for: key,
+            intervals: [.init(start: minute(170), end: minute(510), asleep: true)], providerFinalWake: minute(510))
+        XCTAssertEqual(summary.estimatedSleepAfterDose2Minutes, 340)
+    }
+
+    func testNightOutcomeKeepsReportedWakeAndOnlyChecksExactPrimaryDoses() throws {
+        let key = "2026-09-01"
+        let first = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-01T22:00:00Z"))
+        let second = first.addingTimeInterval(165 * 60)
+        let now = second.addingTimeInterval(3600)
+        for precision in ["unknown", "approximate"] {
+            let metadata = #"{"time_precision":"\#(precision)"}"#
+            for slot in ["dose1", "dose2"] {
+                let db = EventStorage.inMemory()
+                db.insertDoseEvent(eventType: "dose1", timestamp: first, sessionDate: key,
+                                   sessionId: "id", metadata: slot == "dose1" ? metadata : nil)
+                db.insertDoseEvent(eventType: "dose2", timestamp: second, sessionDate: key,
+                                   sessionId: "id", metadata: slot == "dose2" ? metadata : nil)
+                let review = try db.nightOutcomeSnapshot(sessionDate: key)
+                XCTAssertEqual(review.suggestedWindowStart, slot == "dose1" ? nil : first)
+                var diary = NightOutcomeDiary()
+                diary.wakeMethod = .alarm
+                diary.finalWakeAt = first.addingTimeInterval(-1)
+                XCTAssertFalse(db.saveNightOutcome(diary, review: review, reason: "", recordedAt: now).isCommitted)
+                diary.finalWakeAt = second.addingTimeInterval(-60)
+                let saved = db.saveNightOutcome(diary, review: review, reason: "", recordedAt: now)
+                XCTAssertEqual(saved.isCommitted, slot == "dose2")
+                if saved.isCommitted {
+                    XCTAssertEqual(try db.nightOutcomeSnapshot(sessionDate: key).record?.answers, diary)
+                }
+            }
+        }
     }
 
     func testDoseSleepMetricsUseCheckedSnapshotAndDoNotWrite() async throws {
@@ -487,6 +591,195 @@ final class MedicationMutationTransactionTests: XCTestCase {
         XCTAssertEqual(saved.record?.answers.reviewedSleepWindow, diary.reviewedSleepWindow)
         XCTAssertEqual(saved.record?.answers.wakeMethod, .natural)
         XCTAssertEqual(saved.record?.revisions.last?.answers.reviewedSleepWindow, diary.reviewedSleepWindow)
+    }
+
+    func testDose2WakeUndoKeepsDiaryHistoryAcrossReopenAndUnansweredReplacement() throws {
+        for method in [Dose2WakeKind.natural, .alarm] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
+            defer { try? FileManager.default.removeItem(at: url) }
+            let second = oldDose1.addingTimeInterval(180 * 60)
+            var prior = NightOutcomeDiary()
+            do {
+                let store = EventStorage(dbPath: url.path)
+                try seedDose1(in: store)
+                if method == .alarm {
+                    prior.backupAlarmSet = true
+                    XCTAssertTrue(store.saveNightOutcome(prior, review: try store.nightOutcomeSnapshot(sessionDate: sessionDate),
+                        reason: "", recordedAt: oldDose1).isCommitted)
+                }
+                let repo = makeRepository(storage: store, now: second)
+                XCTAssertTrue(repo.setDose2Time(second, wakeMethod: method).isCommitted)
+                let receipt = try XCTUnwrap(repo.medicationUndo)
+                XCTAssertEqual(try repo.nightOutcomeSnapshot(sessionDate: sessionDate).record?.answers.wakeMethod, method)
+                XCTAssertTrue(repo.undoMedication(receipt).isCommitted)
+                XCTAssertNil(repo.dose2Time)
+                XCTAssertFalse(repo.undoMedication(receipt).isCommitted)
+            }
+            let reopened = EventStorage(dbPath: url.path)
+            let repo = makeRepository(storage: reopened, now: second)
+            assertOnlyAcknowledgedDose1(in: reopened)
+            XCTAssertNil(repo.medicationUndo)
+            let snapshot = try repo.nightOutcomeSnapshot(sessionDate: sessionDate)
+            let record = try XCTUnwrap(snapshot.record)
+            XCTAssertEqual(record.answers, prior)
+            XCTAssertEqual(record.revisions.last?.answers.wakeMethod, method)
+            XCTAssertFalse(try XCTUnwrap(record.revisions.last).reason.isEmpty)
+            if method == .alarm { XCTAssertEqual(record.revisions.first?.answers, prior) }
+            var edited = prior
+            edited.dayType = .workday
+            XCTAssertTrue(repo.saveNightOutcome(edited, review: snapshot, reason: "").isCommitted)
+            XCTAssertTrue(repo.setDose2Time(second, wakeMethod: method == .natural ? nil : .unknown).isCommitted)
+            XCTAssertEqual(try repo.nightOutcomeSnapshot(sessionDate: sessionDate).record?.answers, edited)
+            XCTAssertEqual(try repo.collectedNightSummary(for: sessionDate).dose2WakeMethod, "unknown")
+        }
+    }
+
+    func testDose2WakeUndoRejectsSilentReplacementAndIndependentCorrection() throws {
+        let store = EventStorage.inMemory()
+        try seedDose1(in: store)
+        let second = oldDose1.addingTimeInterval(180 * 60)
+        let repo = makeRepository(storage: store, now: second)
+        XCTAssertTrue(repo.setDose2Time(second, wakeMethod: .natural).isCommitted)
+        let receipt = try XCTUnwrap(repo.medicationUndo)
+        // No repository notification, same wake choice and same timestamp.
+        XCTAssertEqual(sqlite3_exec(store.db, """
+            UPDATE checkin_submissions SET responses_json =
+              json_set(responses_json, '$.answers.dayType', 'workday') WHERE checkin_type = 'night_outcome'
+            """, nil, nil, nil), SQLITE_OK)
+        XCTAssertFalse(store.matchesMedicationUndo(receipt))
+        XCTAssertFalse(store.undoMedication(receipt).isCommitted)
+        let changed = try repo.nightOutcomeSnapshot(sessionDate: sessionDate)
+        var answers = try XCTUnwrap(changed.record?.answers)
+        XCTAssertEqual(answers.dayType, .workday)
+        answers.wakeMethod = .alarm
+        XCTAssertTrue(repo.saveNightOutcome(answers, review: changed, reason: "Heard alarm").isCommitted)
+        XCTAssertFalse(repo.undoMedication(receipt).isCommitted)
+        XCTAssertFalse(repo.clearDose2().isCommitted)
+        let review = try repo.historySnapshot(sessionDate: sessionDate)
+        let change = HistoryDoseChange(eventType: "dose2", timestamp: second, replacingEventID: receipt.eventID,
+                                       remove: true, reason: "Remove wrong entry")
+        XCTAssertFalse(repo.applyHistoryDoseChange(change, review: review, confirmed: true, warningConfirmed: true).isCommitted)
+        XCTAssertEqual(try repo.nightOutcomeSnapshot(sessionDate: sessionDate).record?.answers, answers)
+        XCTAssertEqual(store.loadCurrentSessionState().dose2Time, second)
+        XCTAssertEqual(try repo.historySnapshot(sessionDate: sessionDate).events, review.events)
+    }
+
+    func testDose2WakeUndoRollsBackOnAbortedIgnoredAndFailedCommit() throws {
+        let store = EventStorage.inMemory()
+        try seedDose1(in: store)
+        let second = oldDose1.addingTimeInterval(180 * 60)
+        let repo = makeRepository(storage: store, now: second)
+        XCTAssertTrue(repo.setDose2Time(second, wakeMethod: .alarm).isCommitted)
+        let receipt = try XCTUnwrap(repo.medicationUndo)
+        let before = try repo.nightOutcomeSnapshot(sessionDate: sessionDate)
+        for failure in ["ABORT, 'diary'", "IGNORE", "commit"] {
+            if failure == "commit" {
+                store.medicationFaultInjector = { $0 == .commit ? .init(code: .io, detail: "commit") : nil }
+            } else {
+                XCTAssertEqual(sqlite3_exec(store.db, """
+                    CREATE TEMP TRIGGER reject_diary BEFORE INSERT ON checkin_submissions
+                    WHEN NEW.checkin_type = 'night_outcome' BEGIN SELECT RAISE(\(failure)); END
+                    """, nil, nil, nil), SQLITE_OK)
+            }
+            XCTAssertFalse(repo.undoMedication(receipt).isCommitted)
+            XCTAssertEqual(repo.dose2Time, second)
+            XCTAssertEqual(store.loadCurrentSessionState().dose2Time, second)
+            let after = try repo.nightOutcomeSnapshot(sessionDate: sessionDate)
+            XCTAssertEqual(after.rawJSON, before.rawJSON)
+            XCTAssertEqual(after.history.events, before.history.events)
+            XCTAssertEqual(repo.medicationUndo, receipt)
+            store.medicationFaultInjector = nil
+            XCTAssertEqual(sqlite3_exec(store.db, "DROP TRIGGER IF EXISTS reject_diary", nil, nil, nil), SQLITE_OK)
+        }
+        XCTAssertTrue(repo.undoMedication(receipt).isCommitted)
+        assertOnlyAcknowledgedDose1(in: store)
+    }
+
+    func testDose2WakeReconcilesReviewedCorrectionAndAllRemovalRoutes() throws {
+        for route in ["history", "skip", "unrecorded", "clear", "sequence", "morning", "noMedication"] {
+            let store = EventStorage.inMemory()
+            try seedDose1(in: store)
+            let second = oldDose1.addingTimeInterval(180 * 60)
+            let now = second.addingTimeInterval(60)
+            store.nowProvider = { now }
+            store.timeZoneProvider = { TimeZone(secondsFromGMT: 0)! }
+            let repo = makeRepository(storage: store, now: now)
+            XCTAssertTrue(repo.setDose2Time(second, wakeMethod: .natural).isCommitted)
+            let firstReview = try repo.nightOutcomeSnapshot(sessionDate: sessionDate)
+            var diary = try XCTUnwrap(firstReview.record?.answers)
+            diary.backupAlarmSet = false
+            XCTAssertTrue(repo.saveNightOutcome(diary, review: firstReview, reason: "").isCommitted)
+            let originalID = try XCTUnwrap(firstReview.history.events.first { $0.eventType == "dose2" }?.id)
+            let result: MedicationMutationResult
+            switch route {
+            case "history":
+                let correction = HistoryDoseChange(eventType: "dose2", timestamp: now, replacingEventID: originalID,
+                                                   reason: "Correct time")
+                XCTAssertTrue(repo.applyHistoryDoseChange(correction, review: firstReview.history,
+                    confirmed: true, warningConfirmed: true).isCommitted)
+                let updated = try repo.nightOutcomeSnapshot(sessionDate: sessionDate)
+                XCTAssertEqual(updated.record?.answers, diary)
+                let replacement = try XCTUnwrap(updated.history.events.first { $0.eventType == "dose2" })
+                let removal = HistoryDoseChange(eventType: "dose2", timestamp: now, replacingEventID: replacement.id,
+                                                remove: true, reason: "Incorrect record")
+                result = repo.applyHistoryDoseChange(removal, review: updated.history, confirmed: true, warningConfirmed: true)
+            case "skip", "unrecorded":
+                let plan = NightDoseEditPlan(dose1: .taken(at: oldDose1, approximate: false, amountMg: nil),
+                    dose2: route == "skip" ? .skipped : .unrecorded, reason: "Correct record")
+                result = repo.saveNightDoseEditPlan(plan, review: firstReview.history,
+                    surface: "history_editor", source: "history_user_review")
+            case "clear": result = repo.clearDose2()
+            case "sequence": result = repo.clearDose1()
+            default:
+                result = store.reconcileDoseEvent(eventType: route == "morning" ? .dose2Skipped : .dose1Skipped,
+                    timestamp: now, sessionDate: sessionDate, sessionId: sessionId, metadata: nil, recordedAt: now)
+            }
+            XCTAssertTrue(result.isCommitted, route)
+            let after = try store.nightOutcomeSnapshot(sessionDate: sessionDate)
+            XCTAssertEqual(after.record?.answers.wakeMethod, .unknown, route)
+            XCTAssertEqual(after.record?.answers.backupAlarmSet, false, route)
+            XCTAssertEqual(after.record?.revisions.last?.answers.wakeMethod, .natural, route)
+            XCTAssertFalse(after.history.events.contains { $0.eventType == "dose2" }, route)
+            XCTAssertNil(store.loadCurrentSessionState().dose2Time, route)
+            if route != "clear" && route != "sequence" {
+                XCTAssertTrue(after.history.events.contains { $0.metadata?.contains(originalID) == true }, route)
+            }
+        }
+    }
+
+    func testDose2WakeUndoCannotErasePriorSkipCorrection() throws {
+        let store = EventStorage.inMemory()
+        try seedDose1(in: store)
+        XCTAssertTrue(store.saveDoseSkipped(reason: "Prior skip", sessionId: sessionId, sessionDateOverride: sessionDate).isCommitted)
+        let second = oldDose1.addingTimeInterval(180 * 60)
+        XCTAssertTrue(store.saveDose2(timestamp: second, entryMode: .retrospective, recordedAt: second,
+            sessionId: sessionId, sessionDateOverride: sessionDate, wakeMethod: .alarm).isCommitted)
+        XCTAssertNil(store.medicationUndo)
+        XCTAssertFalse(store.clearDose2(sessionDateOverride: sessionDate, sessionId: sessionId).isCommitted)
+        let current = try store.nightOutcomeSnapshot(sessionDate: sessionDate)
+        XCTAssertTrue(current.history.events.contains { $0.metadata?.contains("Prior skip") == true })
+        XCTAssertEqual(current.record?.answers.wakeMethod, .alarm)
+    }
+
+    func testDose2WakeCannotAdoptUnlinkedLegacyAnswer() throws {
+        let store = EventStorage.inMemory()
+        try seedDose1(in: store)
+        let second = oldDose1.addingTimeInterval(180 * 60)
+        let repo = makeRepository(storage: store, now: second)
+        var diary = NightOutcomeDiary()
+        diary.backupAlarmSet = true
+        XCTAssertTrue(repo.saveNightOutcome(diary, review: try repo.nightOutcomeSnapshot(sessionDate: sessionDate),
+                                           reason: "").isCommitted)
+        XCTAssertEqual(sqlite3_exec(store.db, """
+            UPDATE checkin_submissions SET responses_json =
+              json_set(responses_json, '$.answers.wakeMethod', 'other') WHERE checkin_type = 'night_outcome'
+            """, nil, nil, nil), SQLITE_OK)
+        let before = try repo.nightOutcomeSnapshot(sessionDate: sessionDate)
+        for choice in [Dose2WakeKind.unknown, .alarm] {
+            XCTAssertFalse(repo.setDose2Time(second, wakeMethod: choice).isCommitted)
+            XCTAssertEqual(try repo.nightOutcomeSnapshot(sessionDate: sessionDate).rawJSON, before.rawJSON)
+            assertOnlyAcknowledgedDose1(in: store)
+        }
     }
 
     func testConfirmedDoseTwoAndWakeAnswerCommitOrRollBackTogether() throws {
@@ -1018,6 +1311,256 @@ final class MedicationMutationTransactionTests: XCTestCase {
     private let sessionDate = "2026-08-31"
     private let oldDose1 = Date(timeIntervalSince1970: 1_788_200_000)
 
+    func testCurrentNightHistoryBlocksASecondSequenceAcrossRelaunchAndSurfaces() async throws {
+        let now = oldDose1.addingTimeInterval(180 * 60)
+        for entry in ["first", "both", "unknown", "closed"] {
+            let path = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).sqlite").path
+            defer { for suffix in ["", "-shm", "-wal"] { try? FileManager.default.removeItem(atPath: path + suffix) } }
+            let db = EventStorage(dbPath: path)
+            let repo = makeRepository(storage: db, now: now)
+            let coordinator = DoseActionCoordinator(core: DoseTapCore(), alarmService: .shared,
+                dateProvider: FixedDateProvider(date: now), sessionRepo: repo)
+            XCTAssertTrue(repo.canStartOrdinaryDose1)
+            let stale = try XCTUnwrap(coordinator.prepareDose1Review())
+            let review = try repo.historySnapshot(sessionDate: sessionDate)
+            switch entry {
+            case "first":
+                let change = HistoryDoseChange(eventType: "dose1", timestamp: oldDose1, reason: "Forgot to log")
+                XCTAssertTrue(repo.applyHistoryDoseChange(change, review: review, confirmed: true, warningConfirmed: true).isCommitted)
+            case "closed":
+                XCTAssertTrue(repo.setDose1Time(oldDose1).isCommitted)
+                repo.completeCheckIn()
+            default:
+                let plan = NightDoseEditPlan(
+                    dose1: entry == "unknown" ? .takenUnknownTime(amountMg: nil) : .taken(at: oldDose1, approximate: false, amountMg: nil),
+                    dose2: entry == "unknown" ? .unrecorded : .taken(at: now, approximate: false, amountMg: nil),
+                    reason: "Forgot to log")
+                XCTAssertTrue(repo.saveNightDoseEditPlan(plan, review: review, surface: "history_editor", source: "history_user_review").isCommitted)
+            }
+            XCTAssertFalse(repo.canStartOrdinaryDose1, entry)
+            XCTAssertTrue(repo.hasUnprojectedMedicationEvidence, entry)
+            XCTAssertFalse(repo.lastStorageReadFailed)
+            let original = try db.historySnapshot(sessionDate: sessionDate)
+            XCTAssertEqual(original.events.count, entry == "both" ? 2 : 1)
+            guard case .blocked = await coordinator.confirmDose1(stale, targetMinutes: 165) else {
+                return XCTFail("A review issued before the History change must expire")
+            }
+            coordinator.cancelDose1Review()
+            XCTAssertNil(coordinator.prepareDose1Review())
+            let restarted = makeRepository(storage: EventStorage(dbPath: path), now: now)
+            XCTAssertNil(restarted.activeSessionId)
+            XCTAssertFalse(restarted.canStartOrdinaryDose1)
+            let dialog = DoseStatusIntentFormatter.dialog(for: DoseStatusIntentSnapshot.read(from: restarted), now: now)
+            XCTAssertTrue(dialog.contains("History"), dialog)
+            XCTAssertFalse(dialog.contains("No dose"))
+            let watch = WatchSnapshotBuilder(sessionRepository: restarted, nowProvider: { now }).build(publisherId: UUID(), revision: 1)
+            XCTAssertTrue(watch.isSessionBlockedByPriorReview)
+            XCTAssertNil(watch.dose1Time)
+            let command = WatchCommand(kind: .confirmDose1, issuedAt: now, expectation: .init(sessionDate: sessionDate),
+                                       payload: .dose1(reminder: .noAlarm))
+            guard case .needsPhone = await coordinator.confirmDose1FromWatch(command) else {
+                return XCTFail("Watch must hand off an existing night")
+            }
+            XCTAssertFalse(restarted.setDose1Time(now).isCommitted)
+            XCTAssertFalse(db.saveDose1(timestamp: now, sessionId: "other", sessionDateOverride: sessionDate).isCommitted)
+            XCTAssertFalse(db.saveDose1(timestamp: now, sessionId: original.sessionId, sessionDateOverride: sessionDate).isCommitted)
+            XCTAssertEqual(try db.historySnapshot(sessionDate: sessionDate).events, original.events)
+        }
+    }
+
+    func testHistoryGuardAllowsPastNightAndExplicitRemovalButRetainsAudit() throws {
+        let db = EventStorage.inMemory(), now = oldDose1.addingTimeInterval(3600)
+        let repo = makeRepository(storage: db, now: now)
+        for offset in [-86400.0, 0.0] {
+            let time = oldDose1.addingTimeInterval(offset)
+            let date = sessionKey(for: time, timeZone: TimeZone(secondsFromGMT: 0)!)
+            let review = try repo.historySnapshot(sessionDate: date)
+            let change = HistoryDoseChange(eventType: "dose1", timestamp: time, reason: "Manual entry")
+            XCTAssertTrue(repo.applyHistoryDoseChange(change, review: review, confirmed: true, warningConfirmed: true).isCommitted)
+            XCTAssertEqual(repo.canStartOrdinaryDose1, offset != 0)
+        }
+        let review = try repo.historySnapshot(sessionDate: sessionDate)
+        let remove = HistoryDoseChange(eventType: "dose1", timestamp: oldDose1, replacingEventID: try XCTUnwrap(review.events.first?.id),
+                                       remove: true, reason: "Entered on the wrong night")
+        XCTAssertTrue(repo.applyHistoryDoseChange(remove, review: review, confirmed: true, warningConfirmed: true).isCommitted)
+        XCTAssertTrue(repo.canStartOrdinaryDose1)
+        XCTAssertTrue(repo.setDose1Time(now).isCommitted)
+        XCTAssertEqual(db.fetchDoseEvents(sessionId: review.sessionId, sessionDate: sessionDate).map(\.eventType), ["history_correction"])
+    }
+
+    func testOrdinaryDose1RechecksInsideTransactionIncludingLegacyAndSameIdentity() throws {
+        for owner in ["historical", sessionDate, "active"] {
+            let db = EventStorage.inMemory()
+            db.startSession(sessionId: "active", sessionDate: sessionDate, start: oldDose1)
+            let repo = makeRepository(storage: db, now: oldDose1)
+            XCTAssertTrue(repo.canStartOrdinaryDose1)
+            db.medicationFaultInjector = { [weak db] point in
+                if point == .begin {
+                    db?.insertDoseEvent(eventType: "dose1", timestamp: self.oldDose1, sessionDate: self.sessionDate, sessionId: owner)
+                }
+                return nil
+            }
+            let result = repo.setDose1Time(oldDose1, reviewedAlarmChoice: true)
+            XCTAssertFalse(result.isCommitted, owner)
+            XCTAssertNil(db.loadCurrentSessionState().dose1Time)
+            XCTAssertEqual(db.fetchDoseEvents(sessionKey: sessionDate).map(\.sessionId), [owner])
+        }
+    }
+
+    func testUnreadableEvidencePreservesPublishedRecordAndBlocksLiveActionsAndSiri() async throws {
+        let now = oldDose1.addingTimeInterval(160 * 60)
+        for damage in [
+            "ALTER TABLE current_session RENAME TO unavailable_session",
+            "ALTER TABLE dose_events RENAME TO unavailable_ledger",
+            "UPDATE current_session SET session_end_utc = 'bad-time'",
+            "UPDATE current_session SET session_date = '2026-02-31'",
+            "UPDATE current_session SET snooze_count = 'not-a-count'",
+            "UPDATE dose_events SET timestamp = timestamp || 'garbage'",
+            "UPDATE current_session SET dose1_time = 'bad-time'",
+            "UPDATE dose_events SET timestamp = 'bad-time'",
+            "UPDATE dose_events SET metadata = '{'",
+            #"UPDATE dose_events SET metadata = '{"time_precision":42}'"#,
+            #"UPDATE dose_events SET metadata = '{"time_precision":"unspecified"}'"#
+        ] {
+            let db = EventStorage.inMemory()
+            try seedDose1(in: db)
+            let repo = makeRepository(storage: db, now: now)
+            let coordinator = DoseActionCoordinator(core: DoseTapCore(), alarmService: .shared,
+                dateProvider: FixedDateProvider(date: now), sessionRepo: repo)
+            XCTAssertEqual(sqlite3_exec(db.db, damage, nil, nil, nil), SQLITE_OK)
+            repo.reload()
+            XCTAssertTrue(repo.lastStorageReadFailed, damage)
+            XCTAssertEqual(repo.activeSessionId, sessionId)
+            XCTAssertEqual(repo.dose1Time, oldDose1)
+            XCTAssertNil(repo.dose1TimeForReminders)
+            XCTAssertFalse(repo.canStartOrdinaryDose1)
+            XCTAssertNil(coordinator.prepareDose1Review())
+            guard case .blocked = await coordinator.takeDose2() else { return XCTFail(damage) }
+            XCTAssertFalse(repo.setDose2Time(now).isCommitted)
+            XCTAssertFalse(repo.skipDose2().isCommitted)
+            XCTAssertFalse(repo.incrementSnoozeMutationIfActive().isCommitted)
+            XCTAssertFalse(db.saveDose2(timestamp: now, sessionId: sessionId, sessionDateOverride: sessionDate).isCommitted)
+            XCTAssertFalse(db.saveDose1(timestamp: now, sessionId: "other", sessionDateOverride: sessionDate).isCommitted)
+            let status = DoseStatusIntentSnapshot.read(from: repo)
+            XCTAssertTrue(status.storageUnavailable)
+            XCTAssertTrue(DoseStatusIntentFormatter.dialog(for: status, now: now).contains("cannot read"))
+            XCTAssertNil(db.loadCurrentSessionState().terminalState)
+            XCTAssertFalse(makeRepository(storage: db, now: now).canStartOrdinaryDose1)
+        }
+    }
+
+    func testUnavailableStorageAtRolloverPreservesActiveRecordAndNotifications() throws {
+        let db = EventStorage.inMemory(), scheduler = FakeNotificationScheduler()
+        try seedDose1(in: db)
+        var now = oldDose1
+        let repo = SessionRepository(storage: db, notificationScheduler: scheduler, clock: { now },
+                                     timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+        now = now.addingTimeInterval(24 * 3600)
+        db.databaseInitializationFailure = .init(code: .databaseUnavailable, detail: "Unavailable")
+        repo.reload()
+        repo.evaluateSessionBoundaries(reason: "test")
+        XCTAssertTrue(repo.lastStorageReadFailed)
+        XCTAssertEqual(repo.dose1Time, oldDose1)
+        XCTAssertEqual(repo.activeSessionId, sessionId)
+        XCTAssertTrue(scheduler.cancelledIdentifiers.isEmpty)
+        db.databaseInitializationFailure = nil
+        XCTAssertNil(db.loadCurrentSessionState().sessionEnd)
+        assertOnlyAcknowledgedDose1(in: db)
+    }
+
+    func testChangedPrecisionOrRevisionCannotAuthorizeAnOrdinaryWrite() throws {
+        for action in ["dose2", "skip", "snooze", "replace"] {
+            let db = EventStorage.inMemory()
+            try seedDose1(in: db)
+            let now = oldDose1.addingTimeInterval(165 * 60)
+            let repo = makeRepository(storage: db, now: now)
+            db.medicationFaultInjector = { [weak db] point in
+                if point == .begin, let db {
+                    XCTAssertEqual(sqlite3_exec(db.db, #"UPDATE dose_events SET metadata = '{"time_precision":"approximate"}'"#,
+                                                nil, nil, nil), SQLITE_OK)
+                }
+                return nil
+            }
+            let result: MedicationMutationResult
+            switch action {
+            case "dose2": result = repo.setDose2Time(now)
+            case "skip": result = repo.skipDose2()
+            case "snooze": result = repo.incrementSnoozeMutationIfActive()
+            default: result = repo.setDose1Time(now)
+            }
+            XCTAssertFalse(result.isCommitted, action)
+            assertOnlyAcknowledgedDose1(in: db)
+            XCTAssertTrue(db.fetchDoseEvents(sessionKey: sessionDate).first?.hasApproximateOccurrence == true)
+        }
+    }
+
+    func testPartialLedgerStepFailureCannotQuarantineOrDiscardAcknowledgedEvidence() throws {
+        let db = EventStorage.inMemory()
+        try seedDose1(in: db)
+        let now = oldDose1.addingTimeInterval(180 * 60)
+        XCTAssertTrue(db.saveDose2(timestamp: now, sessionId: sessionId, sessionDateOverride: sessionDate).isCommitted)
+        let repo = makeRepository(storage: db, now: now)
+        let rows = UnsafeMutablePointer<Int>.allocate(capacity: 1)
+        rows.initialize(to: 0)
+        defer { sqlite3_trace_v2(db.db, 0, nil, nil); rows.deinitialize(count: 1); rows.deallocate() }
+        sqlite3_trace_v2(db.db, UInt32(SQLITE_TRACE_ROW), { _, context, statement, _ in
+            if let statement, let sql = sqlite3_sql(OpaquePointer(statement)),
+               String(cString: sql).contains("FROM dose_events") {
+                context?.assumingMemoryBound(to: Int.self).pointee += 1
+                sqlite3_interrupt(sqlite3_db_handle(OpaquePointer(statement)))
+            }
+            return SQLITE_OK
+        }, rows)
+        repo.reload()
+        sqlite3_trace_v2(db.db, 0, nil, nil)
+        XCTAssertEqual(rows.pointee, 1)
+        XCTAssertTrue(repo.lastStorageReadFailed)
+        XCTAssertEqual(repo.dose1Time, oldDose1)
+        XCTAssertEqual(repo.dose2Time, now)
+        XCTAssertNil(db.loadCurrentSessionState().sessionEnd)
+        XCTAssertEqual(db.fetchDoseEvents(sessionKey: sessionDate).count, 2)
+        repo.reload()
+        XCTAssertFalse(repo.lastStorageReadFailed)
+        XCTAssertEqual(repo.dose2Time, now)
+    }
+
+    func testQuarantineRollsBackIfSecondaryReadFails() throws {
+        let db = EventStorage.inMemory()
+        try seedDose1(in: db)
+        let repo = makeRepository(storage: db, now: oldDose1)
+        let sql = """
+        UPDATE dose_events SET event_type = 'dose_1';
+        CREATE TRIGGER break_readback AFTER UPDATE OF terminal_state ON current_session
+        WHEN NEW.terminal_state = 'invalid_dose_state'
+        BEGIN UPDATE current_session SET session_start_utc = 'bad' WHERE id = 1; END;
+        """
+        XCTAssertEqual(sqlite3_exec(db.db, sql, nil, nil, nil), SQLITE_OK)
+        repo.reload()
+        XCTAssertTrue(repo.lastStorageReadFailed)
+        XCTAssertEqual(repo.dose1Time, oldDose1)
+        XCTAssertNil(db.loadCurrentSessionState().sessionEnd)
+        XCTAssertEqual(db.loadCurrentSessionState().sessionStart, oldDose1)
+        XCTAssertEqual(sqlite3_exec(db.db, "DROP TRIGGER break_readback", nil, nil, nil), SQLITE_OK)
+        repo.reload()
+        XCTAssertFalse(repo.lastStorageReadFailed)
+        XCTAssertNil(repo.activeSessionId)
+        XCTAssertEqual(db.loadCurrentSessionState().terminalState, "invalid_dose_state")
+        XCTAssertFalse(repo.canStartOrdinaryDose1)
+    }
+
+    func testCheckedPrecisionIsSharedByReminderWatchAndSiri() throws {
+        let db = EventStorage.inMemory(), now = oldDose1.addingTimeInterval(600)
+        let repo = makeRepository(storage: db, now: now)
+        XCTAssertTrue(repo.setDose1Time(oldDose1, metadata: #"{"time_precision":"unknown"}"#).isCommitted)
+        let snapshot = DoseStatusIntentSnapshot.read(from: repo)
+        XCTAssertTrue(snapshot.dose1NonExact)
+        XCTAssertFalse(snapshot.storageUnavailable)
+        XCTAssertTrue(DoseStatusIntentFormatter.dialog(for: snapshot, now: now).contains("unconfirmed"))
+        XCTAssertNil(repo.dose1TimeForReminders)
+        XCTAssertNil(WatchSnapshotBuilder(sessionRepository: repo, nowProvider: { now }).build(publisherId: UUID(), revision: 1).dose1Time)
+        XCTAssertFalse(db.saveSnooze(count: 1, sessionId: try XCTUnwrap(repo.activeSessionId), sessionDateOverride: sessionDate).isCommitted)
+    }
+
     func test_databaseOpenFailure_returnsTypedFailureWithoutPublishingState() throws {
         let storage = EventStorage(
             dbPath: ":memory:",
@@ -1384,6 +1927,10 @@ final class MedicationMutationTransactionTests: XCTestCase {
             undoState: undo,
             sessionRepo: repository
         )
+        let previousDiagnosticsEnabled = await DiagnosticLogger.shared.isEnabled
+        let previousTier2Enabled = await DiagnosticLogger.shared.tier2Enabled
+        let previousTier3Enabled = await DiagnosticLogger.shared.tier3Enabled
+        await DiagnosticLogger.shared.updateSettings(isEnabled: true, tier2Enabled: true, tier3Enabled: false)
         let diagnosticSessionId = repository.currentSessionIdString()
         let diagnosticEventsPath = await DiagnosticLogger.shared.eventsFilePath(
             for: diagnosticSessionId
@@ -1393,6 +1940,13 @@ final class MedicationMutationTransactionTests: XCTestCase {
             try? FileManager.default.removeItem(
                 at: diagnosticEventsPath.deletingLastPathComponent()
             )
+            Task {
+                await DiagnosticLogger.shared.updateSettings(
+                    isEnabled: previousDiagnosticsEnabled,
+                    tier2Enabled: previousTier2Enabled,
+                    tier3Enabled: previousTier3Enabled
+                )
+            }
         }
         var hapticCount = 0
         coordinator.hapticObserver = { _ in hapticCount += 1 }
@@ -1792,6 +2346,159 @@ final class MedicationMutationTransactionTests: XCTestCase {
         }
         let reopened = EventStorage(dbPath: path)
         XCTAssertEqual(try reopened.loadWorkWakeSchedule(), plan)
+    }
+
+
+    func testNormalMorningCompletionPreservesIndependentDaytimeAndMedLogWithoutReopeningDose1() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("closed-night-\(UUID()).sqlite").path
+        defer { for suffix in ["", "-shm", "-wal"] { try? FileManager.default.removeItem(atPath: path + suffix) } }
+
+        let iso = ISO8601DateFormatter()
+        let dose1 = try XCTUnwrap(iso.date(from: "2026-09-01T22:00:00Z"))
+        let dose2 = try XCTUnwrap(iso.date(from: "2026-09-02T00:45:00Z"))
+        let morning = try XCTUnwrap(iso.date(from: "2026-09-02T07:30:00Z"))
+        let afterRollover = try XCTUnwrap(iso.date(from: "2026-09-02T18:30:00Z"))
+
+        let db = EventStorage(dbPath: path)
+        var currentNow = dose1
+        let repo = SessionRepository(
+            storage: db,
+            notificationScheduler: FakeNotificationScheduler(),
+            clock: { currentNow },
+            timeZoneProvider: { TimeZone(secondsFromGMT: 0)! }
+        )
+        XCTAssertTrue(repo.setDose1Time(dose1).isCommitted)
+        currentNow = dose2
+        XCTAssertTrue(repo.setDose2Time(dose2).isCommitted)
+        currentNow = morning
+
+        let activeId = try XCTUnwrap(repo.activeSessionId)
+        let activeDate = try XCTUnwrap(repo.activeSessionDate)
+        let morningVM = MorningCheckInViewModel(sessionId: activeId, sessionDate: activeDate, loadRememberedSettings: false)
+        XCTAssertTrue(repo.saveMorningCheckIn(morningVM.toStoredCheckIn(), sessionDateOverride: activeDate))
+
+        func assertVerifiedClosed(_ candidate: SessionRepository, label: String) throws {
+            XCTAssertNil(candidate.activeSessionId, label)
+            XCTAssertTrue(candidate.hasUnprojectedMedicationEvidence, label)
+            XCTAssertTrue(candidate.isCurrentNightVerifiedClosed, label)
+            XCTAssertFalse(candidate.lastStorageReadFailed, label)
+            XCTAssertFalse(candidate.canStartOrdinaryDose1, label)
+            let barrier = TonightNightlyBarrier.resolve(
+                lastStorageReadFailed: candidate.lastStorageReadFailed,
+                hasUnprojectedMedicationEvidence: candidate.hasUnprojectedMedicationEvidence,
+                isCurrentNightVerifiedClosed: candidate.isCurrentNightVerifiedClosed
+            )
+            XCTAssertEqual(barrier, .verifiedClosedNight, label)
+            XCTAssertTrue(barrier.allowsIndependentRecords, label)
+            XCTAssertFalse(barrier.allowsNightlyDoseActions, label)
+            XCTAssertFalse(candidate.setDose1Time(morning).isCommitted, label)
+            let coordinator = DoseActionCoordinator(
+                core: DoseTapCore(),
+                alarmService: .shared,
+                dateProvider: FixedDateProvider(date: morning),
+                sessionRepo: candidate
+            )
+            XCTAssertNil(coordinator.prepareDose1Review(), label)
+        }
+
+        try assertVerifiedClosed(repo, label: "immediate")
+        repo.reload()
+        try assertVerifiedClosed(repo, label: "reload")
+
+        // Relaunch with a fresh SQLite handle before 18:00 rollover.
+        let restarted = makeRepository(storage: EventStorage(dbPath: path), now: morning)
+        try assertVerifiedClosed(restarted, label: "relaunch")
+
+        // Mount actual Tonight view in both size classes while verified closed.
+        let core = DoseTapCore(); core.setSessionRepository(restarted)
+        let logger = EventLogger(sessionRepo: restarted, clock: { morning })
+        let undo = UndoStateManager()
+        let coordinator = DoseActionCoordinator(core: core, alarmService: .shared, dateProvider: FixedDateProvider(date: morning), sessionRepo: restarted)
+        for sizeClass in [UserInterfaceSizeClass.compact, .regular] {
+            let view = LegacyTonightView(core: core, eventLogger: logger, undoState: undo, coordinator: coordinator, sessionRepo: restarted)
+                .environmentObject(ThemeManager.shared)
+                .environmentObject(undo)
+                .environment(\.horizontalSizeClass, sizeClass)
+            let host = UIHostingController(rootView: view)
+            host.view.frame = CGRect(x: 0, y: 0, width: sizeClass == .regular ? 1024 : 390, height: 844)
+            host.view.layoutIfNeeded()
+        }
+
+        // Independent daytime check-in and general medication log succeed without mutating nightly doses.
+        let eventsBefore = restarted.fetchDoseEvents(forSessionDate: activeDate)
+        let daytime = try DaytimeCheckIn(assessedAt: morning, recordedAt: morning, timeZoneIdentifier: "UTC", response: 3)
+        try restarted.saveDaytimeCheckIn(daytime)
+        XCTAssertEqual(try restarted.daytimeCheckIns().current, [daytime])
+        let medResult = try restarted.logMedicationEntry(medicationId: "adderall_ir", doseMg: 10, takenAt: morning)
+        XCTAssertFalse(medResult.isDuplicate)
+        XCTAssertEqual(restarted.fetchDoseEvents(forSessionDate: activeDate), eventsBefore)
+
+        // Evening rollover after 18:00 opens the next night cleanly.
+        let nextNight = makeRepository(storage: EventStorage(dbPath: path), now: afterRollover)
+        XCTAssertFalse(nextNight.hasUnprojectedMedicationEvidence)
+        XCTAssertFalse(nextNight.isCurrentNightVerifiedClosed)
+        XCTAssertTrue(nextNight.canStartOrdinaryDose1)
+        XCTAssertEqual(
+            TonightNightlyBarrier.resolve(
+                lastStorageReadFailed: nextNight.lastStorageReadFailed,
+                hasUnprojectedMedicationEvidence: nextNight.hasUnprojectedMedicationEvidence,
+                isCurrentNightVerifiedClosed: nextNight.isCurrentNightVerifiedClosed
+            ),
+            .none
+        )
+    }
+
+    func testAmbiguousHistoryEvidenceAndStorageReadFailureStayDistinctFromVerifiedClosedNight() throws {
+        let now = oldDose1.addingTimeInterval(180 * 60)
+
+        // 1. History-only record without morning closeout is historyReviewRequired, not verifiedClosedNight.
+        let historyDB = EventStorage.inMemory()
+        let historyRepo = makeRepository(storage: historyDB, now: now)
+        let review = try historyRepo.historySnapshot(sessionDate: sessionDate)
+        let change = HistoryDoseChange(eventType: "dose1", timestamp: oldDose1, reason: "Manual entry")
+        XCTAssertTrue(historyRepo.applyHistoryDoseChange(change, review: review, confirmed: true, warningConfirmed: true).isCommitted)
+        XCTAssertTrue(historyRepo.hasUnprojectedMedicationEvidence)
+        XCTAssertFalse(historyRepo.isCurrentNightVerifiedClosed)
+        XCTAssertEqual(
+            TonightNightlyBarrier.resolve(
+                lastStorageReadFailed: historyRepo.lastStorageReadFailed,
+                hasUnprojectedMedicationEvidence: historyRepo.hasUnprojectedMedicationEvidence,
+                isCurrentNightVerifiedClosed: historyRepo.isCurrentNightVerifiedClosed
+            ),
+            .historyReviewRequired
+        )
+
+        // 2. Closed morning night plus a competing second session_id on the same date becomes ambiguous.
+        let ambiguousDB = EventStorage.inMemory()
+        let ambiguousRepo = makeRepository(storage: ambiguousDB, now: now)
+        XCTAssertTrue(ambiguousRepo.setDose1Time(oldDose1).isCommitted)
+        ambiguousRepo.completeCheckIn()
+        XCTAssertTrue(ambiguousRepo.isCurrentNightVerifiedClosed)
+        ambiguousDB.insertDoseEvent(eventType: "dose1", timestamp: oldDose1.addingTimeInterval(600), sessionDate: sessionDate, sessionId: "competing-session")
+        ambiguousRepo.reload()
+        XCTAssertTrue(ambiguousRepo.hasUnprojectedMedicationEvidence)
+        XCTAssertFalse(ambiguousRepo.isCurrentNightVerifiedClosed)
+        XCTAssertEqual(
+            TonightNightlyBarrier.resolve(
+                lastStorageReadFailed: ambiguousRepo.lastStorageReadFailed,
+                hasUnprojectedMedicationEvidence: ambiguousRepo.hasUnprojectedMedicationEvidence,
+                isCurrentNightVerifiedClosed: ambiguousRepo.isCurrentNightVerifiedClosed
+            ),
+            .historyReviewRequired
+        )
+
+        // 3. Storage read failure on a verified closed night must never be ignored or downgraded.
+        XCTAssertEqual(sqlite3_exec(ambiguousDB.db, "ALTER TABLE current_session RENAME TO unreadable_current_session", nil, nil, nil), SQLITE_OK)
+        ambiguousRepo.reload()
+        XCTAssertTrue(ambiguousRepo.lastStorageReadFailed)
+        let failedBarrier = TonightNightlyBarrier.resolve(
+            lastStorageReadFailed: ambiguousRepo.lastStorageReadFailed,
+            hasUnprojectedMedicationEvidence: ambiguousRepo.hasUnprojectedMedicationEvidence,
+            isCurrentNightVerifiedClosed: ambiguousRepo.isCurrentNightVerifiedClosed
+        )
+        XCTAssertEqual(failedBarrier, .readFailure)
+        XCTAssertFalse(failedBarrier.allowsIndependentRecords)
+        XCTAssertFalse(failedBarrier.allowsNightlyDoseActions)
     }
 
     private func makeRepository(storage: EventStorage, now: Date) -> SessionRepository {

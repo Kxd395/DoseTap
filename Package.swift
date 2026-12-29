@@ -124,7 +124,22 @@ let package = Package(
                 "StudioWorkbookDetails.swift",
                 "StudioWorkbookSummaries.swift",
                 "StudioWorkbookNightReview.swift",
-                "StudioWorkbookSourceFields.swift"
+                "StudioWorkbookSourceFields.swift",
+                "WatchCompanionSchema.swift",
+                "WatchSessionSnapshot.swift",
+                "WatchNightEventSummary.swift",
+                "WatchPhaseCode.swift",
+                "WatchCommand.swift",
+                "WatchCommandPayload.swift",
+                "WatchCommandAck.swift",
+                "WatchCommandOutcome.swift",
+                "WatchPendingAction.swift",
+                "WatchPendingQueue.swift",
+                "WatchWireCodec.swift",
+                "WatchCommandValidator.swift",
+                "WatchSleepEventSessionPolicy.swift",
+                "WatchNightPresentation.swift",
+                "WatchBathroomCooldown.swift"
             ]
         ),
         .testTarget(
@@ -241,10 +256,19 @@ let package = Package(
                 "ReviewedDoseSleepMetricsTests.swift",
                 "SleepingSetupTests.swift",
                 "ReviewedSleepWindowTests.swift",
-                "CaffeineAmountsTests.swift"
+                "CaffeineAmountsTests.swift",
+                "WatchNightPresentationTests.swift",
+                "WatchPresentationParityTests.swift",
+                "WatchSyncStateTests.swift",
+                "WatchCommandValidatorTests.swift",
+                "WatchCodingTests.swift",
+                "WatchSleepEventSessionPolicyTests.swift",
+                "WatchPendingQueueTests.swift",
+                "WatchBathroomCooldownTests.swift"
             ],
             resources: [
-                .copy("Fixtures/CertificatePinning")
+                .copy("Fixtures/CertificatePinning"),
+                .copy("Fixtures/Watch")
             ]
         )
     ]

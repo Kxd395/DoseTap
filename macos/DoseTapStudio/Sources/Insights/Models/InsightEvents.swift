@@ -28,6 +28,7 @@ struct InsightEvent: Identifiable, Hashable, Sendable {
     let id: UUID
     let type: EventType
     let kind: InsightDoseEventKind
-    let timestamp: Date
+    let timestamp: Date?
+    var sourceRecordId: String? = nil
     let details: String?
 }

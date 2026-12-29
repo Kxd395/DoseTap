@@ -49,6 +49,7 @@ extension DashboardAnalyticsModel {
             markers.append(.init(id: id, sessionID: sourceSessionID ?? identity, kind: kind, occurredAt: date, recordedAt: recorded, source: source, amountDescription: amount, evidenceQuality: quality))
         }
         for event in night.doseEvents {
+            guard let time = event.exactOccurrenceTime else { continue }
             let kind: DashboardReplayMarker.Kind
             switch CanonicalDoseEventType(canonicalizing: event.eventType) {
             case .dose1: kind = .dose1
@@ -58,10 +59,10 @@ extension DashboardAnalyticsModel {
             }
             let metadata = event.metadata.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
             let recorded = (metadata?["recorded_at_utc"] as? String).flatMap { ISO8601DateFormatter().date(from: $0) }
-            append(kind, event.timestamp, event.id, "Patient-reported administration", recorded: recorded, sourceSessionID: event.sessionId ?? "", amount: DosePatternPresentation.recordedAmountMg(event).map { "\($0) mg" })
+            append(kind, time, event.id, "Patient-reported administration", recorded: recorded, sourceSessionID: event.sessionId ?? "", amount: DosePatternPresentation.recordedAmountMg(event).map { "\($0) mg" })
             if kind == .dose1, metadata?["dose2_reminder_enabled"] as? Bool != false,
                let target = metadata?["reminder_interval_minutes"] as? Int, (1...1440).contains(target) {
-                append(.reminder, event.timestamp.addingTimeInterval(Double(target) * 60), event.id + ":reminder",
+                append(.reminder, time.addingTimeInterval(Double(target) * 60), event.id + ":reminder",
                        "Reminder target recorded with Dose 1; not delivery evidence")
             }
         }

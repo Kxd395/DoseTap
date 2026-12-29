@@ -21,8 +21,10 @@ struct DashboardExecutiveSummaryCard: View {
                 kpi("Finished-night streak", "\(model.finishedNightStreak) \(model.finishedNightStreak == 1 ? "night" : "nights")")
                 kpi("Nights with data", "\(model.populatedNights.count)")
                 kpi("Coverage · 3+ categories", "\(model.threeCategoryNightCount) nights", color: palette.coverage)
-                kpi("WHOOP Recovery", model.averageWhoopRecovery.map { String(format: "%.0f%%", $0) } ?? "No data", color: palette.recovery(model.averageWhoopRecovery))
-                kpi("WHOOP HRV", model.averageWhoopHRV.map { String(format: "%.0f ms", $0) } ?? "No data", color: palette.sleep)
+                if WHOOPService.isAvailableInBuild || !model.whoopNights.isEmpty {
+                    kpi("WHOOP Recovery", model.averageWhoopRecovery.map { String(format: "%.0f%%", $0) } ?? "No data", color: palette.recovery(model.averageWhoopRecovery))
+                    kpi("WHOOP HRV", model.averageWhoopHRV.map { String(format: "%.0f ms", $0) } ?? "No data", color: palette.sleep)
+                }
             }
             Text("In-window rate uses \(model.recordedPairCount) valid recorded pairs. Outcomes: \(model.recordedDose2OutcomeCount)/\(model.eligibleDose2OutcomeCount), including explicit skips; pending nights are excluded.")
                 .font(.caption).foregroundColor(.secondary)
@@ -50,8 +52,13 @@ struct DashboardExecutiveSummaryCard: View {
     }
 
     private var tonightStatus: String {
-        switch core.currentStatus {
+        Self.tonightStatusText(for: core.currentStatus)
+    }
+
+    static func tonightStatusText(for status: DoseStatus) -> String {
+        switch status {
         case .noDose1: return "Tonight: Dose 1 not recorded"
+        case .dose1TimeUnknown: return "Tonight: Dose 1 time unconfirmed"
         case .beforeWindow: return "Tonight: Waiting for Dose 2 window"
         case .active, .nearClose: return "Tonight: Dose 2 window open"
         case .closed: return "Tonight: Dose 2 window closed"
@@ -118,10 +125,17 @@ struct DashboardSleepSnapshotCard: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Sleep Outcomes")
                 .font(.headline)
-            Text("Sleep readings: Apple Health n=\(model.populatedNights.compactMap(\.appleHealthSleepMinutes).count), WHOOP n=\(model.populatedNights.compactMap(\.whoopSleepMinutes).count).")
-                .font(.caption).foregroundColor(.secondary)
+            if WHOOPService.isAvailableInBuild || !model.whoopNights.isEmpty {
+                Text("Sleep readings: Apple Health n=\(model.populatedNights.compactMap(\.appleHealthSleepMinutes).count), WHOOP n=\(model.populatedNights.compactMap(\.whoopSleepMinutes).count).")
+                    .font(.caption).foregroundColor(.secondary)
+            } else {
+                Text("Sleep readings: Apple Health n=\(model.populatedNights.compactMap(\.appleHealthSleepMinutes).count).")
+                    .font(.caption).foregroundColor(.secondary)
+            }
             metricRow(title: "Avg Apple Health Sleep", value: formatMinutes(model.averageAppleHealthSleepMinutes))
-            metricRow(title: "Avg WHOOP Sleep", value: formatMinutes(model.averageWhoopSleepMinutes))
+            if WHOOPService.isAvailableInBuild || !model.whoopNights.isEmpty {
+                metricRow(title: "Avg WHOOP Sleep", value: formatMinutes(model.averageWhoopSleepMinutes))
+            }
             metricRow(title: "Time to first wake · Health", value: formatMinutes(model.averageTTFW))
             metricRow(title: "Avg wakes · Health", value: model.averageWakeCount.map { String(format: "%.1f", $0) } ?? "No data")
             metricRow(title: "Bathroom logs", value: "\(model.bathroomLogCount)")
@@ -360,8 +374,13 @@ struct DashboardDataQualityCard: View {
                 .font(.headline)
             Text("Rates use all \(model.populatedNights.count) nights with data in this range. Coverage describes available records, not accuracy or statistical confidence.")
                 .font(.caption).foregroundColor(.secondary)
-            Text("Apple Health: \(model.populatedNights.filter { $0.healthSummary != nil }.count) nights • WHOOP: \(model.whoopNights.count) nights")
-                .font(.caption).foregroundColor(.secondary)
+            if WHOOPService.isAvailableInBuild || !model.whoopNights.isEmpty || model.whoopSnapshot != nil {
+                Text("Apple Health: \(model.populatedNights.filter { $0.healthSummary != nil }.count) nights • WHOOP: \(model.whoopNights.count) nights")
+                    .font(.caption).foregroundColor(.secondary)
+            } else {
+                Text("Apple Health: \(model.populatedNights.filter { $0.healthSummary != nil }.count) nights")
+                    .font(.caption).foregroundColor(.secondary)
+            }
             Text("Morning check-in rate: \(model.morningCheckInRate.map { String(format: "%.0f%%", $0) } ?? "No data")")
                 .font(.subheadline)
                 .foregroundColor(model.morningCheckInRate == nil ? .secondary : palette.coverage)
@@ -377,7 +396,9 @@ struct DashboardDataQualityCard: View {
             coverage("Reported final wake", available: model.recordedFinalWakeCount)
             Text("Missing counts are among recorded nights only; days with no records are not counted as zero sleep or missed doses. Work/off answers are not inferred from a schedule.")
                 .font(.caption).foregroundColor(.secondary)
-            Text(model.healthQueryDescription + " " + model.whoopQueryDescription)
+            Text(WHOOPService.isAvailableInBuild || !model.whoopNights.isEmpty || model.whoopSnapshot != nil
+                ? model.healthQueryDescription + " " + model.whoopQueryDescription
+                : model.healthQueryDescription)
                 .font(.caption).foregroundColor(.secondary)
             Text("Nights with duplicate event clusters: \(model.duplicateNightCount)")
                 .font(.subheadline)

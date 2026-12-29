@@ -28,9 +28,9 @@ extension DashboardAnalyticsModel {
                     .filter { seenIDs.insert($0).inserted }
                 let contextID = row.stratumID ?? "unknown:" + row.id
                 let hash = SHA256.hash(data: Data(contextID.utf8)).map { String(format: "%02x", $0) }.joined()
-                let stamp = evidence.start ?? (metric == .sleepAfterDose2 ? night.dose2Time : nil)
+                let stamp = evidence.start ?? (metric == .sleepAfterDose2 ? night.measurableDose2Time : nil)
                     ?? (metric == .mainSleep ? (sleepSource == .appleHealth ? night.healthSummary?.sleepOnset : night.whoopSummary?.date) : nil)
-                    ?? night.dose1Time ?? night.dose2Time
+                    ?? night.measurableDose1Time ?? night.measurableDose2Time
                 let lines = ["Treatment date: \(row.sleepDate); observation: \(row.id). \(night.dosePattern.pattern.label).",
                     "Metric identity: \(evidence.metricID). Classification version: \(row.classificationVersion); first shift date: \(row.firstShiftDate ?? "unavailable"); metric source records: \(row.metricSourceRecordIDs.joined(separator: ", ")).",
                     "Raw source value: \(raw.value.map(String.init(describing:)) ?? "unknown") \(raw.unit); state \(raw.state.rawValue); reason \(raw.reason).",

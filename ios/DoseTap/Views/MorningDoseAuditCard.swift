@@ -13,6 +13,7 @@ import DoseCore
 struct MorningDoseAuditCard: View {
     @ObservedObject var viewModel: MorningCheckInViewModel
     @State private var showNightDosesEditor = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var canEditDoses: Bool {
         !viewModel.isHistory && !viewModel.hasCommittedDoseReconciliation
@@ -54,10 +55,19 @@ struct MorningDoseAuditCard: View {
         }
     }
 
+    private var summaryLayout: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 10))
+    }
+
     private var compactSummaryBanner: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "checkmark.seal.fill")
-                .foregroundStyle(.green)
+        summaryLayout {
+            if !typeSize.isAccessibilitySize {
+                Image(systemName: "checkmark.seal.fill")
+                    .foregroundStyle(.green)
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text("Last Night's Doses")
                     .font(.subheadline.weight(.semibold))
@@ -66,7 +76,8 @@ struct MorningDoseAuditCard: View {
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("morning-dose2-in-window")
             }
-            Spacer()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
             if canEditDoses {
                 Button("Edit") { showNightDosesEditor = true }
                     .buttonStyle(.bordered)
@@ -98,19 +109,25 @@ struct MorningDoseAuditCard: View {
         } else {
             d2 = "Not logged"
         }
+        let separator = typeSize.isAccessibilitySize ? "\n" : " · "
+        let times = "Dose 1 \(d1)\(separator)Dose 2 \(d2)"
         if let interval = viewModel.recordedDoseIntervalText {
-            return "Dose 1 \(d1) · Dose 2 \(d2) · \(interval)"
+            return times + separator + interval
         }
-        return "Dose 1 \(d1) · Dose 2 \(d2)"
+        return times
     }
 
     private var auditHeader: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.circle.fill")
-                .foregroundStyle(.orange)
+        summaryLayout {
+            if !typeSize.isAccessibilitySize {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .foregroundStyle(.orange)
+                    .accessibilityHidden(true)
+            }
             Text("Last Night's Doses")
                 .font(.headline)
-            Spacer()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
             if canEditDoses && (viewModel.loggedDose1Time != nil || viewModel.loggedDose2Time != nil || viewModel.loggedDose1Skipped || viewModel.loggedDose2Skipped) {
                 Button("Edit doses") { showNightDosesEditor = true }
                     .font(.caption.weight(.semibold))
@@ -196,9 +213,7 @@ struct MorningDoseAuditCard: View {
                         )
                         amountEditor(
                             label: "Dose 1 amount",
-                            amountMg: $viewModel.reconcileDose1AmountMg,
-                            confirmed: $viewModel.didConfirmDose1Amount,
-                            needsWarning: viewModel.reconcileDose1NeedsWarning
+                            entry: $viewModel.dose1AmountEntry
                         )
                     case .takenUnknownTime:
                         MorningCheckInDoseStatusRow(
@@ -207,9 +222,7 @@ struct MorningDoseAuditCard: View {
                         )
                         amountEditor(
                             label: "Dose 1 amount",
-                            amountMg: $viewModel.reconcileDose1AmountMg,
-                            confirmed: $viewModel.didConfirmDose1Amount,
-                            needsWarning: viewModel.reconcileDose1NeedsWarning
+                            entry: $viewModel.dose1AmountEntry
                         )
                     case .skipped:
                         MorningCheckInDoseStatusRow(
@@ -311,9 +324,7 @@ struct MorningDoseAuditCard: View {
                         }
                         amountEditor(
                             label: "Dose 2 amount",
-                            amountMg: $viewModel.reconcileDose2AmountMg,
-                            confirmed: $viewModel.didConfirmDose2Amount,
-                            needsWarning: viewModel.reconcileDose2NeedsWarning
+                            entry: $viewModel.dose2AmountEntry
                         )
                     case .skipped:
                         MorningCheckInDoseStatusRow(
@@ -321,31 +332,6 @@ struct MorningDoseAuditCard: View {
                             detail: "Records that Dose 2 was skipped and deducts 0 g for Dose 2 from bottle supply."
                         )
                     }
-                }
-
-                if viewModel.showsDose2TakenReason {
-                    Divider()
-                    Text("What affected Dose 2 timing? (optional)")
-                        .font(.subheadline.weight(.semibold))
-                    Text("Check that the dose time is when you took it, not when you entered the record. Tap Edit doses above to correct an existing time.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    OptionGrid(options: Dose2TakenReason.allCases, selection: $viewModel.dose2TakenReason)
-                }
-
-                if viewModel.showsDose2SkippedReason {
-                    Divider()
-                    Text("Why was Dose 2 skipped?")
-                        .font(.subheadline.weight(.semibold))
-                    OptionGrid(
-                        options: Dose2SkippedReason.allCases,
-                        selection: morningCheckInOptionalBinding(viewModel, \.dose2SkippedReason)
-                    )
-                }
-
-                if viewModel.showsDose2TakenReason || viewModel.showsDose2SkippedReason {
-                    TextField("Dose 2 reason notes (optional)", text: $viewModel.dose2ReasonNotes, axis: .vertical)
-                        .lineLimit(2...4)
-                        .textFieldStyle(.roundedBorder)
                 }
             }
         }
@@ -367,28 +353,131 @@ struct MorningDoseAuditCard: View {
     }
 
     @ViewBuilder
-    private func amountEditor(
-        label: String,
-        amountMg: Binding<Int>,
-        confirmed: Binding<Bool>,
-        needsWarning: Bool
-    ) -> some View {
-        Toggle("Record specific dose amount (optional)", isOn: confirmed)
+    private func amountEditor(label: String, entry: Binding<DoseAmountEntry>) -> some View {
+        OptionalDoseAmountEditor(
+            label: label, entry: entry,
+            accessibilityPrefix: label.lowercased().replacingOccurrences(of: " ", with: "-")
+        )
+    }
+}
+
+/// The draft is owned by the form, including any temporarily invalid paste.
+/// Grouping belongs only in formatted output. A comma can also be a decimal mark.
+struct DoseAmountEntry: Equatable {
+    static let bounds = 250...20_000
+    private(set) var enabled: Bool
+    var text: String
+
+    init(amountMg: Int? = nil, confirmed: Bool = true) {
+        enabled = confirmed && amountMg != nil
+        text = amountMg.map(String.init) ?? ""
+    }
+
+    static func parse(_ text: String) -> Int? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.allSatisfy({ (48...57).contains($0) }),
+              let value = Int(trimmed), bounds.contains(value) else { return nil }
+        return value
+    }
+
+    var amountMg: Int? { Self.parse(text) }
+    var confirmedAmountMg: Int? { enabled ? amountMg : nil }
+    var hasInvalidText: Bool {
+        enabled && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && amountMg == nil
+    }
+    static let correction = "Enter whole milligrams using digits only, without commas or decimal points. Leave blank if unknown."
+    mutating func setEnabled(_ value: Bool) {
+        enabled = value
+        if !value { text = "" }
+    }
+}
+
+struct OptionalDoseAmountEditor: View {
+    let label: String
+    @Binding var entry: DoseAmountEntry
+    var warningThresholdMg: Int? = 9_000
+    var accessibilityPrefix: String = "dose"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("Record specific dose amount (optional)", isOn: Binding(
+                get: { entry.enabled }, set: { entry.setEnabled($0) }
+            ))
             .font(.subheadline)
-        if confirmed.wrappedValue {
-            Stepper(value: amountMg, in: 250...20_000, step: 250) {
-                HStack {
+            .accessibilityIdentifier("\(accessibilityPrefix)-amount-toggle")
+
+            if entry.enabled {
+                HStack(spacing: 8) {
                     Text(label)
                     Spacer()
-                    Text("\(amountMg.wrappedValue.formatted(.number.grouping(.automatic))) mg")
+                    TextField("mg taken", text: $entry.text)
+                    .keyboardType(.numberPad)
+                    .multilineTextAlignment(.trailing)
+                    .frame(maxWidth: 120)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("\(label) in milligrams")
+                    .accessibilityIdentifier("\(accessibilityPrefix)-amount-input")
+                    Text("mg")
                         .foregroundStyle(.secondary)
                 }
+
+                if let value = entry.confirmedAmountMg {
+                    Stepper(value: Binding(
+                        get: { value },
+                        set: { updated in
+                            entry.text = "\(updated)"
+                        }
+                    ), in: DoseAmountEntry.bounds, step: 250) {
+                        Text("Confirmed: \(value.formatted(.number.grouping(.automatic))) mg")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let threshold = warningThresholdMg, value > threshold {
+                        Text("\(label) is above \(threshold.formatted(.number.grouping(.automatic))) mg. Double-check before saving.")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                } else if !entry.hasInvalidText {
+                    Text("Amount stays unknown until you enter a value.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Enter 250 to 20000 mg using digits only. Clear the field if unknown.")
+                        .accessibilityIdentifier("\(accessibilityPrefix)-amount-error")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
             }
-            if needsWarning {
-                Text("\(label) is above 9,000 mg. Double-check before saving.")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
+        }
+    }
+}
+
+
+/// The summary may change as dashboard data arrives. Questions remain available
+/// for the same recorded outcome, without adding another medication event.
+struct MorningDoseReasonSection: View {
+    @ObservedObject var viewModel: MorningCheckInViewModel
+
+    var body: some View {
+        if viewModel.showsDose2TakenReason || viewModel.showsDose2SkippedReason {
+            VStack(alignment: .leading, spacing: 10) {
+                if viewModel.showsDose2SkippedReason {
+                    Text("Why was Dose 2 skipped? (optional)")
+                        .font(.subheadline.weight(.semibold))
+                    OptionGrid(options: Dose2SkippedReason.allCases, selection: $viewModel.dose2SkippedReason)
+                } else {
+                    Text("What affected Dose 2 timing? (optional)")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Use the time you actually took Dose 2. You can correct a recorded time in History.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    OptionGrid(options: Dose2TakenReason.allCases, selection: $viewModel.dose2TakenReason)
+                }
+                TextField("Dose 2 reason notes (optional)", text: $viewModel.dose2ReasonNotes, axis: .vertical)
+                    .lineLimit(2...4)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("morning-dose2-reason-notes")
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

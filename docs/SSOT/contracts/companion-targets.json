@@ -1,16 +1,49 @@
 {
-  "schema_version": 1,
-  "support_status": "proposal_only",
-  "supported_targets": [],
+  "schema_version": 2,
+  "support_status": "watch_candidate_acceptance_open",
+  "supported_targets": [
+    {
+      "name": "DoseTapWatch",
+      "platform": "watchOS",
+      "product_type": "com.apple.product-type.application",
+      "bundle_id": "com.dosetap.ios.watchkitapp",
+      "companion_bundle_id": "com.dosetap.ios",
+      "embedded_in": "DoseTap",
+      "not_embedded_in": [
+        "DoseTapStaging"
+      ],
+      "deployment_target": "10.0",
+      "source_path": "watchos/DoseTapWatch",
+      "scheme": "DoseTapWatch",
+      "app_group": null,
+      "entitlements": [],
+      "complications": "deferred",
+      "contract": "docs/SSOT/contracts/watch-companion.md",
+      "ci_workflow": ".github/workflows/ci-watch.yml",
+      "status": "device_candidate_acceptance_open",
+      "acceptance": [
+        "owner-observed install via iPhone Watch app and version parity",
+        "state parity across all phases, stale and unreachable states",
+        "offline bathroom capture and replay with original timestamps, no duplicates",
+        "dose confirmations, denials and handoffs routed through DoseActionCoordinator",
+        "locked-phone and before-first-unlock behavior",
+        "VoiceOver, largest Dynamic Type, Reduce Motion, Always-On, night readability"
+      ]
+    }
+  ],
   "proposal_sources": {
     "watchos": "proposals/companions/watchos/DoseTapWatch",
     "widget": "proposals/companions/widget"
   },
+  "proposal_only_targets": [
+    "widget",
+    "watch_complications"
+  ],
   "physical_review_required_when_supported": [
     "watch app installation, state parity, offline behavior, and action routing",
     "widget and complication timeline refresh across medication-state transitions"
   ],
-  "support_scope": "watchOS and widgets; separate reporting apps listed independently",
+  "support_scope": "watchOS app candidate; widgets and complications proposal-only; separate reporting apps listed independently",
   "read_only_reporting_apps": [
     {
       "name": "DoseTap Dashboard",

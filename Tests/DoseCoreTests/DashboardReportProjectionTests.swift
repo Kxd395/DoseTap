@@ -2,6 +2,13 @@ import XCTest
 @testable import DoseCore
 
 final class DashboardReportProjectionTests: XCTestCase {
+    func testIntervalFormattingRejectsNonFiniteOrUnrepresentableInputs() {
+        for minutes in [Double.infinity, -.infinity, .nan, .greatestFiniteMagnitude, -10, 0] {
+            XCTAssertEqual(DashboardReportDoseDay.formatIntervalMinutes(minutes), "Unavailable")
+        }
+        XCTAssertEqual(DashboardReportDoseDay.formatIntervalMinutes(165), "2h 45m")
+    }
+
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
     private func text(_ value: String) -> [String: Any] { ["type": "text", "text": value] }
     private func row(_ table: String, _ columns: [String: Any]) -> [String: Any] {
@@ -115,5 +122,59 @@ final class DashboardReportProjectionTests: XCTestCase {
             let p = try DashboardReportProjection(snapshot: snapshot([.doseEvents: pair, .sessions: [evidence]]), now: now)
             XCTAssertNil(p.doseDays.first?.intervalMinutes)
         }
+    }
+
+    func testEffectiveTopLevelPrecisionOverridesAuditMetadataAndRejectsInvalidApproximateTimes() throws {
+        func doseMeta(_ id: String, _ type: String, _ time: String, metadata: String?) -> [String: Any] {
+            var cols: [String: Any] = ["id": text(id), "event_type": text(type), "timestamp": text(time),
+                "session_date": text("2026-03-07"), "session_id": text("night")]
+            if let metadata { cols["metadata"] = text(metadata) }
+            return row("dose_events", cols)
+        }
+        // Corrected exact row with nested prior approximate audit entry remains exact and eligible.
+        let correctedExact = try DashboardReportProjection(snapshot: snapshot([.doseEvents: [
+            doseMeta("a", "dose1", "2026-03-08T01:00:00Z", metadata: nil),
+            doseMeta("b", "dose2", "2026-03-08T04:00:00Z",
+                     metadata: #"{"amount_mg":2500,"previous_events":[{"event_type":"dose2","metadata":"{\"time_precision\":\"approximate\"}"}]}"#)
+        ]]), now: now)
+        XCTAssertEqual(correctedExact.doseDays.first?.state, .paired)
+        XCTAssertEqual(correctedExact.doseDays.first?.intervalMinutes, 180)
+        XCTAssertEqual(correctedExact.doseDays.first?.dose2Precision, .exact)
+
+        // Effective approximate row with nested prior exact audit entry stays approximate and excluded.
+        let correctedApprox = try DashboardReportProjection(snapshot: snapshot([.doseEvents: [
+            doseMeta("a", "dose1", "2026-03-08T01:00:00Z", metadata: nil),
+            doseMeta("b", "dose2", "2026-03-08T04:00:00Z",
+                     metadata: #"{"time_precision":"approximate","previous_events":[{"event_type":"dose2","metadata":"{\"time_precision\":\"exact\"}"}]}"#)
+        ]]), now: now)
+        XCTAssertEqual(correctedApprox.doseDays.first?.state, .approximateTime)
+        XCTAssertNil(correctedApprox.doseDays.first?.intervalMinutes)
+        XCTAssertEqual(correctedApprox.doseDays.first?.dose2Precision, .approximate)
+
+        // Reversed approximate pair and future approximate timestamp fail closed to conflict.
+        let reversed = try DashboardReportProjection(snapshot: snapshot([.doseEvents: [
+            doseMeta("a", "dose1", "2026-03-08T04:00:00Z", metadata: nil),
+            doseMeta("b", "dose2", "2026-03-08T01:00:00Z", metadata: #"{"time_precision":"approximate"}"#)
+        ]]), now: now)
+        XCTAssertEqual(reversed.doseDays.first?.state, .conflict)
+        XCTAssertNil(reversed.doseDays.first?.intervalMinutes)
+
+        let iso = ISO8601DateFormatter()
+        let future = try DashboardReportProjection(snapshot: snapshot([.doseEvents: [
+            doseMeta("a", "dose1", iso.string(from: now.addingTimeInterval(-7200)), metadata: nil),
+            doseMeta("b", "dose2", iso.string(from: now.addingTimeInterval(600)), metadata: #"{"time_precision":"approximate"}"#)
+        ]]), now: now)
+        XCTAssertEqual(future.doseDays.first?.state, .conflict)
+        XCTAssertNil(future.doseDays.first?.dose2At)
+
+        // Approximate Dose 1 with explicit Dose 2 skip preserves approximate precision on slot 1.
+        let skipped = try DashboardReportProjection(snapshot: snapshot([.doseEvents: [
+            doseMeta("a", "dose1", "2026-03-08T01:00:00Z", metadata: #"{"time_precision":"approximate"}"#),
+            doseMeta("s", "dose2_skipped", "2026-03-08T04:00:00Z", metadata: nil)
+        ]]), now: now)
+        let skippedDay = try XCTUnwrap(skipped.doseDays.first)
+        XCTAssertEqual(skippedDay.state, .skipped)
+        XCTAssertEqual(skippedDay.dose1Precision, .approximate)
+        XCTAssertTrue(skippedDay.doseTimePresentation(slot: 1, timeZone: .gmt, locale: Locale(identifier: "en_US_POSIX")).displayValue.hasPrefix("Approximate · "))
     }
 }

@@ -26,7 +26,7 @@ enum DosePatternPresentation {
         guard !model.isLoading, model.doseReviewReadReady, model.contextReadReady, model.workContextReadReady,
               model.inspectionFilterIssue == nil, model.currentReportWindow != nil, model.workInspectionAsOf == model.reportingAsOf,
               model.reportingAsOf.timeIntervalSince1970.isFinite else { return nil }
-        struct Administration: Encodable { let id: String; let type: String; let occurredAtEpoch: Double; let amountMg: Double? }
+        struct Administration: Encodable { let id: String; let type: String; let occurredAtEpoch: Double?; let amountMg: Double? }
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]; encoder.dateEncodingStrategy = .secondsSince1970
         func json<T: Encodable>(_ value: T) throws -> String { String(decoding: try encoder.encode(value), as: UTF8.self) }
         func number(_ value: Double?) -> String { value.map { String($0) } ?? "" }
@@ -45,7 +45,7 @@ enum DosePatternPresentation {
         let body = try zip(rows, projections).map { night, projection in
             let context = night.contextStratum(for: model.sleepSource), pattern = night.dosePattern
             let administrations = night.doseEvents.filter { CanonicalDoseEventType(canonicalizing: $0.eventType)?.countsAsTakenDose == true }
-                .map { Administration(id: $0.id, type: $0.eventType, occurredAtEpoch: $0.timestamp.timeIntervalSince1970, amountMg: recordedAmountMg($0)) }
+                .map { Administration(id: $0.id, type: $0.eventType, occurredAtEpoch: $0.hasUnknownOccurrenceTime ? nil : $0.timestamp.timeIntervalSince1970, amountMg: recordedAmountMg($0)) }
             let work = model.workClassification(for: night.id)
             let included = context.status == .documentedReference && projection.summaryValue(includePartial: model.inspection.includePartialMetrics) != nil
             return ReportCSV.row([night.id, night.sessionDate, projection.source.rawValue, projection.definition.rawValue, projection.boundaryBasis.rawValue,
@@ -100,7 +100,7 @@ enum DosePatternPresentation {
             : night.outcome?.finalWakeAt != nil ? .reportedFinalAwakening
             : night.healthSummary?.finalWake != nil ? .providerLastObservedSleepEnd : .unresolved
         return .afterDose2(pattern: night.dosePattern, estimate: night.postDoseSleep, source: provider,
-                           freshness: freshness, boundaryBasis: basis, dose2At: night.dose2Time,
+                           freshness: freshness, boundaryBasis: basis, dose2At: night.measurableDose2Time,
                            endpointAt: night.outcome?.finalWakeAt ?? night.healthSummary?.finalWake)
     }
 

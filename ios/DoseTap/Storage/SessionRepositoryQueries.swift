@@ -1,6 +1,108 @@
 import Foundation
 import DoseCore
 
+// MARK: - Encrypted backup and restore
+
+@MainActor
+extension SessionRepository {
+    func createEncryptedBackup(passphrase: String, to url: URL) throws -> EncryptedBackupMetadata {
+        try storage.createEncryptedBackup(passphrase: passphrase, to: url)
+    }
+
+    struct RestoreConflict: LocalizedError {
+        var errorDescription: String? {
+            "Restore stopped. The backup could replace a newer dose, skip, snooze or final wake for tonight. Your records were kept. Choose a backup that includes these entries."
+        }
+    }
+
+    /// The file's display date does not establish that it contains a later dose.
+    /// Inspect the exact same encrypted bytes with the normal verified reader before
+    /// replacing a night with local evidence. No additional backup format or key.
+    func restoreKeepingTonight(from url: URL, passphrase: String) throws -> EncryptedBackupMetadata {
+        let current = storage.loadCurrentSessionState()
+        guard !current.readFailed, !lastStorageReadFailed, storage.databaseInitializationFailure == nil else {
+            throw ExportReadError.unreadable
+        }
+        let today = sessionKey(for: clock(), timeZone: timeZoneProvider(), rolloverHour: rolloverHour)
+        let dates = Set([today, activeSessionDate, current.sessionEnd == nil ? current.sessionDate : nil].compactMap { $0 })
+        let local = try dates.flatMap { try eventExportRecords(sessionDate: $0) }.filter {
+            $0.sourceTable == "dose_events" || normalizeStoredEventType($0.eventType) == "wake_final"
+        }
+        guard !local.isEmpty else {
+            guard current.sessionEnd != nil || (current.dose1Time == nil && current.dose2Time == nil && !current.dose2Skipped)
+                else { throw RestoreConflict() }
+            return try storage.restoreEncryptedBackup(from: url, passphrase: passphrase)
+        }
+        // Read the protected, migrated candidate while the restore transaction
+        // still owns it. No second import or unprotected preview database.
+        return try storage.restoreEncryptedBackup(from: url, passphrase: passphrase) { incoming in
+            let rows = try dates.flatMap { try incoming.eventExportRecords(sessionDate: $0) }
+            guard local.allSatisfy({ saved in
+                rows.contains { $0.sourceTable == saved.sourceTable && $0.id == saved.id &&
+                    $0.sessionDate == saved.sessionDate && $0.sessionId == saved.sessionId &&
+                    $0.eventType == saved.eventType && $0.timestampUTC == saved.timestampUTC && $0.details == saved.details }
+            }) else { throw RestoreConflict() }
+        }
+    }
+
+    /// A dose timestamp has no stored timezone in a legacy backup. Never inherit
+    /// another session's offset or infer the original zone from today's device.
+    func sessionPresentation(sessionID: String, date: String) throws -> (Date?, Bool) {
+        let source = try exportSourceSnapshot(sessionDate: date)
+        let unambiguous = !source.identityResolution.isRawOnly
+        func belongs(_ id: String?) -> Bool {
+            id == sessionID || (unambiguous && (id == nil || id == date))
+        }
+        let wakes = try eventExportRecords(sessionDate: date).filter {
+            $0.sourceTable == "sleep_events" && belongs($0.sessionId) && normalizeStoredEventType($0.eventType) == "wake_final"
+        }
+        let checkedIn = source.records.contains {
+            $0.sourceTable == "morning_checkins" && belongs($0.columns["session_id"]?.text)
+        }
+        return (wakes.map(\.timestampUTC).max(), checkedIn)
+    }
+
+    /// A read failure is not an empty night. Require the projection and ledger
+    /// to agree before allowing a restored schedule or an explicit new choice.
+    func restoredAlarmDose() throws -> StoredEventExportRecord? {
+        let snapshot = storage.loadCurrentSessionState()
+        guard !lastStorageReadFailed, !snapshot.readFailed, storage.databaseInitializationFailure == nil else {
+            throw ExportReadError.unreadable
+        }
+        guard snapshot.sessionEnd == nil, snapshot.terminalState == nil, snapshot.dose2Time == nil,
+              !snapshot.dose2Skipped, wakeFinalTime == nil, !checkInCompleted, let first = snapshot.dose1Time else { return nil }
+        guard let id = activeSessionId, let date = activeSessionDate, (snapshot.sessionId ?? snapshot.sessionDate) == id,
+              snapshot.sessionDate == date, dose1Time == first, snapshot.snoozeCount == snoozeCount,
+              dose2Time == nil, !dose2Skipped else { throw ExportReadError.unreadable }
+        let allRows = try eventExportRecords(sessionDate: date).filter { $0.sourceTable == "dose_events" }
+        let rows = allRows.filter { ($0.sessionId ?? date) == id }
+        if rows.count != allRows.count {
+            // Ignore only a separate, positively identified earlier session. An
+            // unlabeled legacy event could belong to the active session.
+            let sources = try exportSourceSnapshot(sessionDate: date)
+            let previous = sources.records.filter { $0.sourceTable == "sleep_sessions" }
+            for row in allRows where (row.sessionId ?? date) != id {
+                guard let key = row.sessionId, !key.isEmpty, key != date,
+                      let closed = previous.first(where: { $0.columns["session_id"]?.text == key }),
+                      let start = closed.columns["start_utc"]?.text.flatMap(AppFormatters.parseISO8601Flexible),
+                      let end = closed.columns["end_utc"]?.text.flatMap(AppFormatters.parseISO8601Flexible),
+                      start <= end, end <= first, row.timestampUTC <= end else { throw ExportReadError.unreadable }
+            }
+        }
+        let doses = rows.filter { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 }
+        guard doses.count == 1, let dose = doses.first, dose.timestampUTC == first,
+              (dose.sessionId ?? date) == id,
+              rows.allSatisfy({ row in
+                  switch CanonicalDoseEventType(canonicalizing: row.eventType) {
+                  case .dose1, .historyCorrection, .snooze: return true
+                  default: return false
+                  }
+              }), rows.filter({ CanonicalDoseEventType(canonicalizing: $0.eventType) == .snooze }).count == snoozeCount
+              else { throw ExportReadError.unreadable }
+        return dose
+    }
+}
+
 @MainActor
 public extension SessionRepository {
     struct NapSummary {
@@ -185,18 +287,48 @@ public extension SessionRepository {
 
     /// Fetch dose events for the active session (ordered by timestamp asc).
     func fetchDoseEventsForActiveSession() -> [DoseCore.StoredDoseEvent] {
-        let sessionDate = activeSessionDate ?? currentSessionKey
-        return loadDoseEvents(sessionId: activeSessionId, sessionDate: sessionDate)
+        checkedActiveDoseEvents
     }
 
     /// The active snapshot also holds sort keys for unknown times. Require the
     /// corresponding medication event before scheduling from that snapshot.
     var dose1TimeForReminders: Date? {
-        guard let dose1Time, activeSessionId != nil else { return nil }
-        let first = fetchDoseEventsForActiveSession().filter { $0.eventType == "dose1" }
+        guard !lastStorageReadFailed, let dose1Time, activeSessionId != nil else { return nil }
+        let first = fetchDoseEventsForActiveSession().filter {
+            CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1
+        }
         guard first.count == 1, !first[0].hasUnknownOccurrenceTime,
               abs(first[0].timestamp.timeIntervalSince(dose1Time)) < 0.001 else { return nil }
         return dose1Time
+    }
+
+    /// True when the active session's Dose 1 record has unknown or unverifiable occurrence time
+    /// so prospective countdowns, window-open guidance, and fallback alarm targets fail closed (DOSETAP-129 / P0-01).
+    public var isDose1TimeUnknown: Bool {
+        guard dose1Time != nil, activeSessionId != nil else { return false }
+        return dose1TimeForReminders == nil
+    }
+
+    /// True when the active session's Dose 2 record has unknown or unverifiable occurrence time (DOSETAP-129 / P0-01).
+    public var isDose2TimeUnknown: Bool {
+        guard let dose2Time, activeSessionId != nil else { return false }
+        guard !lastStorageReadFailed else { return true }
+        let second = fetchDoseEventsForActiveSession().filter {
+            CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2
+        }
+        guard second.count == 1, !second[0].hasUnknownOccurrenceTime,
+              abs(second[0].timestamp.timeIntervalSince(dose2Time)) < 0.001 else { return true }
+        return false
+    }
+
+    /// Measurable Dose 1 timestamp, or `nil` when absent or unknown-precision.
+    public var measurableDose1Time: Date? {
+        isDose1TimeUnknown ? nil : dose1Time
+    }
+
+    /// Measurable Dose 2 timestamp, or `nil` when absent or unknown-precision.
+    public var measurableDose2Time: Date? {
+        isDose2TimeUnknown ? nil : dose2Time
     }
 
     /// The confirmed treatment target is distinct from a later snoozed alarm.

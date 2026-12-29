@@ -32,6 +32,17 @@ struct MorningDoseHistoryReviewSection: View {
                 Text("Medication choices will not be reapplied. Retrying saves only your morning answers. Use History for further medication corrections.")
                     .font(.footnote)
                     .accessibilityIdentifier("morning-medication-review-saved")
+            } else if viewModel.doseReviewUnavailable {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Dose records unavailable", systemImage: "exclamationmark.triangle")
+                        .font(.headline)
+                    Text("We couldn’t verify this night’s records. Your other answers are still here.")
+                        .font(.footnote)
+                    Button("Retry dose review") { viewModel.retryDoseReview() }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("morning-retry-dose-review")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             } else if loaded, model.doseReviewReadReady, let night,
                       night.dosePattern.countComplete && night.dosePattern.pattern != .needsReview
                       && !viewModel.reconcileDose1Taken && viewModel.dose2Reconciliation == .leaveAsIs {
@@ -43,7 +54,11 @@ struct MorningDoseHistoryReviewSection: View {
                 MorningCheckInDoseReconciliationSection(viewModel: viewModel)
             }
 
-            if loaded, !model.doseReviewReadReady {
+            if !viewModel.hasCommittedDoseReconciliation && !viewModel.doseReviewUnavailable {
+                MorningDoseReasonSection(viewModel: viewModel)
+            }
+
+            if !viewModel.doseReviewUnavailable, loaded, !model.doseReviewReadReady {
                 HStack {
                     Text(model.errorMessage ?? "Dashboard dose reports could not be read.")
                         .font(.caption)
@@ -52,7 +67,7 @@ struct MorningDoseHistoryReviewSection: View {
                     Button("Retry") { Task { await reload() } }
                         .font(.caption)
                 }
-            } else if loaded, let night, Self.offersUnresolvedReview(night) {
+            } else if !viewModel.doseReviewUnavailable, loaded, let night, Self.offersUnresolvedReview(night) {
                 // Keep the separate dashboard-only count annotation tucked behind a disclosure
                 // so it never competes with recording actual doses above.
                 DisclosureGroup("Optional dashboard count note") {
@@ -75,7 +90,7 @@ struct MorningDoseHistoryReviewSection: View {
         .onReceive(SessionRepository.shared.sessionDidChange) { _ in
             Task { await reload() }
         }
-        .sheet(item: $reviewObservation) { DosePatternReviewSheet(model: model, night: $0, unansweredOnly: true) }
+        .sheet(item: $reviewObservation) { DosePatternReviewSheet(model: model, night: $0, unansweredOnly: true).nightModePresentation() }
     }
 
     private func reload() async {

@@ -175,10 +175,12 @@ struct DashboardRoot: View {
                 Button { selectedNight = night } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 6) { Text(night.treatmentDate).bold(); Text(night.status).font(.subheadline).foregroundStyle(.secondary) }
-                        Spacer(); Text(night.intervalMinutes.map(intervalText) ?? "Not calculable")
+                        Spacer(); Text(night.summaryIntervalLabel)
                         Image(systemName: "chevron.right").font(.caption)
                     }.padding(18).background(.quaternary, in: RoundedRectangle(cornerRadius: 14))
-                }.buttonStyle(.plain).accessibilityIdentifier("night-review-\(night.treatmentDate)")
+                }.buttonStyle(.plain)
+                    .accessibilityLabel(night.summaryAccessibilityLabel)
+                    .accessibilityIdentifier("night-review-\(night.treatmentDate)")
             }
         }
     }

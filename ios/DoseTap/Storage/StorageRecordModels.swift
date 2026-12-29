@@ -411,11 +411,17 @@ public struct SessionSummary: Identifiable {
     public let dose2Skipped: Bool
     public let dose1UnknownTime: Bool
     public let dose2UnknownTime: Bool
+    public let dose1ApproximateTime: Bool
+    public let dose2ApproximateTime: Bool
     public let snoozeCount: Int
     public let intervalMinutes: Int?
     public let sleepEvents: [StoredSleepEvent]
     public let eventCount: Int
     
+    // Retain the recorded slots for administration counts. Use exact endpoints for measurements.
+    var exactDose1Time: Date? { dose1UnknownTime || dose1ApproximateTime ? nil : dose1Time }
+    var exactDose2Time: Date? { dose2UnknownTime || dose2ApproximateTime ? nil : dose2Time }
+
     public var skipped: Bool { dose2Skipped || dose1Skipped }
     
     public init(
@@ -426,6 +432,8 @@ public struct SessionSummary: Identifiable {
         dose2Skipped: Bool = false,
         dose1UnknownTime: Bool = false,
         dose2UnknownTime: Bool = false,
+        dose1ApproximateTime: Bool = false,
+        dose2ApproximateTime: Bool = false,
         snoozeCount: Int = 0,
         sleepEvents: [StoredSleepEvent] = [],
         eventCount: Int? = nil
@@ -438,11 +446,14 @@ public struct SessionSummary: Identifiable {
         self.dose2Skipped = dose2Skipped
         self.dose1UnknownTime = dose1UnknownTime
         self.dose2UnknownTime = dose2UnknownTime
+        self.dose1ApproximateTime = dose1ApproximateTime
+        self.dose2ApproximateTime = dose2ApproximateTime
         self.snoozeCount = snoozeCount
         self.sleepEvents = sleepEvents
         self.eventCount = eventCount ?? sleepEvents.count
         
-        if let dose1Time, let dose2Time, !dose1UnknownTime, !dose2UnknownTime {
+        if let dose1Time, let dose2Time, !dose1UnknownTime, !dose2UnknownTime,
+           !dose1ApproximateTime, !dose2ApproximateTime, dose2Time > dose1Time {
             self.intervalMinutes = TimeIntervalMath.minutesBetween(start: dose1Time, end: dose2Time)
         } else {
             self.intervalMinutes = nil
@@ -574,6 +585,7 @@ public struct MorningTimingContext: Equatable {
     public let dose2TakenReason: String?
     public let dose2SkippedReason: String?
     public let dose2ReasonNotes: String?
+    public let dose2ReasonOutcome: String?
     public let wakeRequirement: String?
     public let shiftStartAtUTC: Date?
     public let shiftEndAtUTC: Date?
@@ -699,6 +711,7 @@ public extension StoredMorningCheckIn {
             dose2TakenReason: dose2TakenReason?.isEmpty == true ? nil : dose2TakenReason,
             dose2SkippedReason: dose2SkippedReason?.isEmpty == true ? nil : dose2SkippedReason,
             dose2ReasonNotes: dose2ReasonNotes?.isEmpty == true ? nil : dose2ReasonNotes,
+            dose2ReasonOutcome: json["dose2ReasonOutcome"] as? String,
             wakeRequirement: wakeRequirement?.isEmpty == true ? nil : wakeRequirement,
             shiftStartAtUTC: shiftStartAtUTC,
             shiftEndAtUTC: shiftEndAtUTC,

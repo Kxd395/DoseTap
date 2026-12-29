@@ -7,7 +7,13 @@ This file is a pointer map for the SSOT. The canonical spec lives in `docs/SSOT/
 
 Morning Check-In keeps one Complete Check-In action in the bottom safe area while
 answers scroll. History retains Review History Answers and its separate explicit
-confirmation. The keyboard must not cover the action; Close/Cancel never submits.
+confirmation. The keyboard must leave the action visible. Cancel never submits.
+The section menu jumps directly to Dose review for current check-ins, including
+when an unlogged dose puts the review at the top. The menu also reaches Sleep
+quality, Night context, Morning functioning, Symptoms and Notes. History answers
+omit the Dose review shortcut. Accessibility sizes use a scrollable list of links
+in place of a compact menu. The pinned reminder at these sizes uses
+short text and the full explanation stays in the form and VoiceOver label.
 
 On iPhone, Tonight places the Pre-Sleep Check entry immediately before the primary dose action, including its logged/edit state. Preparation precedes taking a dose; quick logs and statistics follow the nightly actions. Log Medication and Daytime check-in are not nightly dose actions; they appear last, under Other records, after the quick log and summaries (DOSETAP-90). When the Dose 2 alarm cannot be confirmed, Tonight shows a full-width warning with Retry Alarm instead of a caption. Optional bottle-opening recording remains available in Pre-Sleep Check. Tonight's Bottle & supply card exposes amount and unopened-stock status plus direct quantity setup/review; it does not record an opening or dose merely by being opened. All five tabs share a native toolbar with theme at the leading edge and current-page capture at the trailing edge. Timeline exposes capture in both Live and Review, even without records. Its separate review-summary capture stays within Review content. Global floating controls must not cover screen content or back navigation. The work-warning sheet separates its dated schedule summary, explicit recording action, and date-only adjustments.
 
@@ -120,6 +126,10 @@ refresh without losing unsaved edits. Unreadable state disables edits and Save
 until a valid retry.
 
 Settings → Daytime reminder provides one explicit Save for the master opt-in, selected weekdays, anchor, saved timezone, quiet hours and independent off-day rule. Clock anchors use a chosen clock time; main-wake anchors use an elapsed-minute offset; work anchors require reviewed shift endpoints or a saved break. “Use current timezone” is an explicit action; travel does not silently replace the saved zone. Enabling requires at least one weekday. Pausing remains available with an empty draft selection and retains the previous valid day selection. Status shows scheduled-through and expandable reasons for unscheduled dates. History keeps original intended time, anchor label and actual assessment time separate. Notification taps open an unanswered current check-in with immutable schedule protocol identity and label.
+
+## Bedtime exceptions (DOSETAP-128)
+
+Early and expired-window reviews open directly from Tonight. Both keep the warning and already-taken confirmation together. The hold takes three seconds. An explicit missed action remains separate. Earlier tonight reveals the time controls. Work-date adjustments are secondary. Reasons and notes belong in the morning dose audit. No medication is recorded by navigation, alarm dismissal or choosing how the person woke.
 
 ## Dose controls and alarm screen (DOSETAP-90, DOSETAP-91, DOSETAP-93)
 

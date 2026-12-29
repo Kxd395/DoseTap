@@ -9,6 +9,7 @@ import SwiftUI
 
 public enum DoseStatus: Equatable {
     case noDose1
+    case dose1TimeUnknown
     case beforeWindow
     case active
     case nearClose
@@ -19,6 +20,7 @@ public enum DoseStatus: Equatable {
     init(from phase: DoseWindowPhase) {
         switch phase {
         case .noDose1: self = .noDose1
+        case .dose1TimeUnknown: self = .dose1TimeUnknown
         case .beforeWindow: self = .beforeWindow
         case .active: self = .active
         case .nearClose: self = .nearClose
@@ -37,10 +39,20 @@ public protocol DoseTapSessionStateProviding: AnyObject {
     var dose1Time: Date? { get }
     var dose2Time: Date? { get }
     var snoozeCount: Int { get }
+    var doseWindowSnoozeLimit: Int { get }
     var dose2Skipped: Bool { get }
     var wakeFinalTime: Date? { get }
     var checkInCompleted: Bool { get }
+    var isDose1TimeUnknown: Bool { get }
+    var isDose2TimeUnknown: Bool { get }
     var sessionDidChange: PassthroughSubject<Void, Never> { get }
+}
+
+@available(iOS 13.0, macOS 10.15, watchOS 6.0, tvOS 13.0, *)
+public extension DoseTapSessionStateProviding {
+    var isDose1TimeUnknown: Bool { false }
+    var isDose2TimeUnknown: Bool { false }
+    var doseWindowSnoozeLimit: Int { DoseWindowConfig().maxSnoozes }
 }
 
 // MARK: - Core Bridge Class
@@ -65,19 +77,43 @@ public class DoseTapCore: ObservableObject {
     /// Full window context — use for snooze/skip state checks.
     /// All surfaces MUST use this instead of manual boolean checks per SSOT.
     public var windowContext: DoseWindowContext {
-        windowCalculator.context(
-            dose1At: sessionRepository?.dose1Time,
-            dose2TakenAt: sessionRepository?.dose2Time,
+        let dose1Unknown = isDose1TimeUnknown
+        let dose2Unknown = isDose2TimeUnknown
+        return windowCalculator.context(
+            dose1At: dose1Unknown ? nil : sessionRepository?.dose1Time,
+            dose2TakenAt: dose2Unknown ? nil : sessionRepository?.dose2Time,
             dose2Skipped: sessionRepository?.dose2Skipped ?? false,
             snoozeCount: sessionRepository?.snoozeCount ?? 0,
             wakeFinalAt: sessionRepository?.wakeFinalTime,
-            checkInCompleted: sessionRepository?.checkInCompleted ?? false
+            checkInCompleted: sessionRepository?.checkInCompleted ?? false,
+            dose1TimeUnknown: dose1Unknown,
+            dose2TimeUnknown: dose2Unknown
         )
     }
     
     /// Dose 1 time - computed from repository
     public var dose1Time: Date? {
         sessionRepository?.dose1Time
+    }
+
+    /// True when Dose 1 was logged without an exact/estimated time and only holds a synthetic ordering anchor (DOSETAP-124 / P0-01).
+    public var isDose1TimeUnknown: Bool {
+        sessionRepository?.isDose1TimeUnknown ?? false
+    }
+
+    /// True when Dose 2 was logged without an exact/estimated time and only holds a synthetic ordering anchor (DOSETAP-129 / P0-01).
+    public var isDose2TimeUnknown: Bool {
+        sessionRepository?.isDose2TimeUnknown ?? false
+    }
+
+    /// Measurable Dose 1 timestamp, or `nil` when absent or unknown-precision.
+    public var measurableDose1Time: Date? {
+        isDose1TimeUnknown ? nil : dose1Time
+    }
+
+    /// Measurable Dose 2 timestamp, or `nil` when absent or unknown-precision.
+    public var measurableDose2Time: Date? {
+        isDose2TimeUnknown ? nil : dose2Time
     }
     
     /// Dose 2 time - computed from repository
@@ -95,11 +131,19 @@ public class DoseTapCore: ObservableObject {
         sessionRepository?.dose2Skipped ?? false
     }
     
-    private let windowCalculator: DoseWindowCalculator
+    private var windowCalculator: DoseWindowCalculator {
+        let limit = sessionRepository?.doseWindowSnoozeLimit ?? DoseWindowConfig().maxSnoozes
+        return DoseWindowCalculator(config: DoseWindowConfig(maxSnoozes: limit), now: nowProvider)
+    }
+    private let nowProvider: () -> Date
     private var repositoryObserver: AnyCancellable?
     
     public init() {
-        self.windowCalculator = DoseWindowCalculator()
+        self.nowProvider = Date.init
+    }
+
+    public init(now: @escaping () -> Date) {
+        self.nowProvider = now
     }
     
     /// Set the session repository and observe changes

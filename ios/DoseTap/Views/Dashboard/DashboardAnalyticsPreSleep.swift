@@ -9,8 +9,8 @@ extension DashboardAnalyticsModel {
             guard night.preSleepLog?.completionState == "complete", let food = night.preSleepLog?.answers?.lastFood else { return report }
             report.lastFoodFinishedAt = food.finishedAt
             report.lastFoodHighFat = food.highFat
-            report.lastFoodToDose1Minutes = CollectedNightSummary.minutes(from: food.finishedAt, to: night.dose1Time)
-            report.lastFoodToDose2Minutes = CollectedNightSummary.minutes(from: food.finishedAt, to: night.dose2Time)
+            report.lastFoodToDose1Minutes = CollectedNightSummary.minutes(from: food.finishedAt, to: night.measurableDose1Time)
+            report.lastFoodToDose2Minutes = CollectedNightSummary.minutes(from: food.finishedAt, to: night.measurableDose2Time)
             if !night.outcomeReadFailed { report.sleepiness0To10 = night.outcome?.sleepiness }
             report.estimatedSleepAfterDose2Minutes = sleepSource == .appleHealth ? night.postDoseSleep?.asleepMinutes : nil
             return report

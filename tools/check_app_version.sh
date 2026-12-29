@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 PROJECT_PATH="$ROOT_DIR/ios/DoseTap.xcodeproj"
 SHOW_BUILD_SETTINGS_TIMEOUT="${SHOW_BUILD_SETTINGS_TIMEOUT:-240}"
-TARGETS=(DoseTap DoseTapStaging)
+TARGETS=(DoseTap DoseTapStaging DoseTapWatch)
 CONFIGURATIONS=(Debug Release)
 
 failures=0
@@ -132,6 +132,28 @@ check_target_configuration() {
   if [[ -n "$version" && -n "$build" ]]; then
     pass "$target $configuration -> $version ($build)"
   fi
+
+  if [[ "$target" == "DoseTapWatch" ]]; then
+    check_watch_identity "$configuration" "$settings"
+  fi
+}
+
+check_watch_identity() {
+  local configuration="$1"
+  local settings="$2"
+  local bundle_id companion_id sdkroot min_os skip_install
+
+  bundle_id="$(extract_setting "$settings" PRODUCT_BUNDLE_IDENTIFIER)"
+  companion_id="$(extract_setting "$settings" INFOPLIST_KEY_WKCompanionAppBundleIdentifier)"
+  sdkroot="$(extract_setting "$settings" SDKROOT)"
+  min_os="$(extract_setting "$settings" WATCHOS_DEPLOYMENT_TARGET)"
+  skip_install="$(extract_setting "$settings" SKIP_INSTALL)"
+
+  [[ "$bundle_id" == "com.dosetap.ios.watchkitapp" ]] || fail "DoseTapWatch $configuration PRODUCT_BUNDLE_IDENTIFIER mismatch: $bundle_id"
+  [[ "$companion_id" == "com.dosetap.ios" ]] || fail "DoseTapWatch $configuration INFOPLIST_KEY_WKCompanionAppBundleIdentifier mismatch: $companion_id"
+  grep -qi 'watchos' <<<"$sdkroot" || fail "DoseTapWatch $configuration SDKROOT mismatch: $sdkroot"
+  [[ "$min_os" == "10.0" ]] || fail "DoseTapWatch $configuration WATCHOS_DEPLOYMENT_TARGET mismatch: $min_os"
+  [[ "$skip_install" == "YES" ]] || fail "DoseTapWatch $configuration SKIP_INSTALL must be YES: $skip_install"
 }
 
 for target in "${TARGETS[@]}"; do

@@ -13,6 +13,36 @@ public extension SessionRepository {
         try storage.historySnapshot(sessionDate: sessionDate)
     }
 
+    /// A current_session timestamp can be an ordering anchor for an unknown
+    /// occurrence. Use the same complete ledger read for both time and precision.
+    internal func morningMedicationSnapshot(sessionID: String, sessionDate: String) throws -> HistoryRecordSnapshot {
+        try storage.withSQLiteTransaction {
+            let review = try storage.historySnapshot(sessionDate: sessionDate)
+            let current = storage.loadCurrentSessionState()
+            guard !current.readFailed, review.sessionDate == sessionDate,
+                  review.sessionId == sessionID || (review.isNew && review.events.isEmpty) else {
+                throw EventStorage.MedicationReadError.incomplete
+            }
+            let types = try review.events.map { event in
+                guard let type = CanonicalDoseEventType(canonicalizing: event.eventType) else {
+                    throw EventStorage.MedicationReadError.incomplete
+                }
+                return type
+            }
+            guard types.filter({ $0 == .dose1 || $0 == .dose1Skipped }).count <= 1,
+                  types.filter({ $0 == .dose2 || $0 == .dose2Skipped }).count <= 1 else {
+                throw EventStorage.MedicationReadError.incomplete
+            }
+            if current.sessionDate == sessionDate, current.sessionEnd == nil {
+                guard (current.sessionId ?? sessionDate) == sessionID,
+                      storage.activeDoseViolations(snapshot: current, events: review.events).isEmpty else {
+                    throw EventStorage.MedicationReadError.incomplete
+                }
+            }
+            return review
+        }
+    }
+
     internal func correctMorningDoseOrder(review: HistoryRecordSnapshot, firstTime: Date?,
                                           outsideWindowConfirmed: Bool,
                                           secondTime: Date? = nil,
@@ -24,7 +54,7 @@ public extension SessionRepository {
             outsideWindowConfirmed: outsideWindowConfirmed, secondTime: secondTime,
             surface: surface, source: source))
         if result.isCommitted {
-            if activeSessionId == review.sessionId { refreshForTimeChange() }
+            if activeSessionId == review.sessionId || review.sessionDate == currentSessionKey { refreshForTimeChange() }
             sessionDidChange.send()
         }
         return result
@@ -43,7 +73,7 @@ public extension SessionRepository {
             targetMinutes: activeDoseTargetMinutes
         ))
         if result.isCommitted {
-            if activeSessionId == review.sessionId { refreshForTimeChange() }
+            if activeSessionId == review.sessionId || review.sessionDate == currentSessionKey { refreshForTimeChange() }
             sessionDidChange.send()
         }
         return result
@@ -65,10 +95,22 @@ public extension SessionRepository {
             confirmed: confirmed, warningConfirmed: warningConfirmed, recordedAt: now,
             bounds: treatmentNightEstimateBounds(for: review.sessionDate, now: now)))
         if result.isCommitted {
-            if review.sessionId == activeSessionId { refreshForTimeChange() }
+            if review.sessionId == activeSessionId || review.sessionDate == currentSessionKey { refreshForTimeChange() }
             sessionDidChange.send()
         }
         return result
+    }
+
+    internal static func makeSharedRepository() -> SessionRepository {
+        #if DEBUG && targetEnvironment(simulator)
+        // The app delegate builds its container before DoseTapApp.init. Seed
+        // isolated prior-night evidence before the first checked projection.
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--uitesting") && args.contains("--uitesting-expired-session") {
+            prepareExpiredSessionUITestFixture()
+        }
+        #endif
+        return SessionRepository()
     }
 
     #if DEBUG && targetEnvironment(simulator)
@@ -113,17 +155,19 @@ public extension SessionRepository {
         }
         let id = UUID().uuidString
         let date = storage.sessionDateString(for: start)
-        _ = storage.saveDose1(timestamp: start, sessionId: id, sessionDateOverride: date, sessionStart: start)
+        let first = storage.saveDose1(timestamp: start, sessionId: id, sessionDateOverride: date, sessionStart: start)
+        precondition(first.isCommitted, "Could not prepare prior-night Dose 1")
         if ProcessInfo.processInfo.arguments.contains("--uitesting-in-window-dose") {
-            _ = storage.saveDose2(timestamp: start.addingTimeInterval(170 * 60), sessionId: id, sessionDateOverride: date)
+            let second = storage.saveDose2(timestamp: start.addingTimeInterval(170 * 60), sessionId: id, sessionDateOverride: date)
+            precondition(second.isCommitted, "Could not prepare prior-night Dose 2")
         }
     }
 
-    func prepareWorkWarningUITestSession(working: Bool = true) {
+    func prepareWorkWarningUITestSession(working: Bool = true, elapsedMinutes: Int = 180) {
         AlarmService.shared.resetForNewSession(closingSessionId: currentSessionIdString())
         clearTonight()
         let now = clock()
-        let firstDose = now.addingTimeInterval(-180 * 60)
+        let firstDose = now.addingTimeInterval(-Double(elapsedMinutes) * 60)
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZoneProvider()
         let firstMinutes = calendar.component(.hour, from: firstDose) * 60 + calendar.component(.minute, from: firstDose)
@@ -163,22 +207,6 @@ public extension SessionRepository {
         } catch {
             return failedMedicationMutation(operation: .workSchedule, detail: "Work schedule could not be saved. Your dose record has not changed.", sessionId: warning.sessionId)
         }
-    }
-
-    /// Undoes a just-recorded Dose 1 on the still-active session before Dose 2 or Skip occurs (N4).
-    @discardableResult
-    func undoRecentDose1IfActive(sessionId: String, dose1: Date) -> MedicationMutationResult {
-        refreshForTimeChange()
-        guard activeSessionId == sessionId,
-              dose1Time.map({ abs($0.timeIntervalSince(dose1)) < 0.001 }) == true,
-              dose2Time == nil, !dose2Skipped, !checkInCompleted else {
-            return failedMedicationMutation(
-                operation: .clearDoseSequence,
-                detail: "The session changed. Use History to edit tonight's doses.",
-                sessionId: activeSessionId
-            )
-        }
-        return clearDose1()
     }
 
     /// Valid treatment-night time bounds for morning dose estimates (M2):
@@ -229,7 +257,7 @@ public extension SessionRepository {
             onlyIfMorningOutcomeMissing: missingForSessionId != nil
         ))
         guard result.isCommitted else { return result }
-        if result.receipt?.sessionId == activeSessionId {
+        if result.receipt?.sessionId == activeSessionId || sessionDate == currentSessionKey {
             refreshForTimeChange()
         }
         sessionDidChange.send()
@@ -266,7 +294,7 @@ public extension SessionRepository {
             onlyIfMorningOutcomeMissing: missingForSessionId != nil
         ))
         guard result.isCommitted else { return result }
-        if result.receipt?.sessionId == activeSessionId {
+        if result.receipt?.sessionId == activeSessionId || sessionDate == currentSessionKey {
             refreshForTimeChange()
         }
         sessionDidChange.send()
@@ -308,7 +336,7 @@ public extension SessionRepository {
             onlyIfMorningOutcomeMissing: missingForSessionId != nil
         ))
         guard result.isCommitted else { return result }
-        if result.receipt?.sessionId == activeSessionId {
+        if result.receipt?.sessionId == activeSessionId || sessionDate == currentSessionKey {
             refreshForTimeChange()
         }
         sessionDidChange.send()

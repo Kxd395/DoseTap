@@ -141,6 +141,7 @@ extension AlarmRingingView {
 struct DetailsView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.isInSplitView) private var isInSplitView
+    @EnvironmentObject private var themeManager: ThemeManager
     @ObservedObject var core: DoseTapCore
     @ObservedObject var eventLogger: EventLogger
     @ObservedObject private var sessionRepo = SessionRepository.shared
@@ -227,6 +228,10 @@ struct DetailsView: View {
                 }
             }
             .navigationTitle("Timeline")
+            .background(themeManager.currentTheme.backgroundColor.ignoresSafeArea())
+            .toolbarBackground(themeManager.currentTheme.backgroundColor, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarColorScheme(themeManager.currentTheme.resolvedColorScheme, for: .navigationBar)
             .navigationBarTitleDisplayMode(isInSplitView ? .automatic : .inline)
             .toolbar(.visible, for: .navigationBar)
             .toolbar {
@@ -265,17 +270,21 @@ struct DetailsView: View {
                 )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+                .nightModePresentation()
             }
             .sheet(isPresented: $showReviewShareSheet) {
-                if let reviewShareImage {
-                    CapturePreviewSheet(
-                        title: "Review Capture",
-                        image: reviewShareImage
-                    ) {
-                        self.reviewShareImage = nil
-                        self.showReviewShareSheet = false
+                Group {
+                    if let reviewShareImage {
+                        CapturePreviewSheet(
+                            title: "Review Capture",
+                            image: reviewShareImage
+                        ) {
+                            self.reviewShareImage = nil
+                            self.showReviewShareSheet = false
+                        }
                     }
                 }
+                .nightModePresentation()
             }
             .alert("Unable to Share Review", isPresented: Binding(
                 get: { reviewShareErrorMessage != nil },

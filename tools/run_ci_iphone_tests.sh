@@ -10,6 +10,18 @@ case "$mode" in
     tests=(
       DoseTapUITests/DoseTapUITests/testDose1ReviewNoAlarm
       DoseTapUITests/DoseTapUITests/testDose2ConfirmationCancelBackgroundAndExplicitSave
+      DoseTapUITests/DoseTapUITests/testDose2ConfirmationFromAlarmScreen
+      DoseTapUITests/DoseTapUITests/testBedtimeLateNowRequiresFullHoldWithoutWakeAnswer
+      DoseTapUITests/DoseTapUITests/testBedtimeLateShortPressAndEarlierHold
+      DoseTapUITests/DoseTapUITests/testBedtimeEarlierHandoffPreservesWakeAndRequiresHold
+      DoseTapUITests/DoseTapUITests/testBedtimeLateCancelAndMissed
+      DoseTapUITests/DoseTapUITests/testBedtimeLateLargeText
+      DoseTapUITests/DoseTapUITests/testBedtimeEarlyHoldAndBackgroundCancellation
+      DoseTapUITests/DoseTapUITests/testBedtimeSkipConfirmOrCancelWithoutReason
+      DoseTapUITests/DoseTapUITests/testWorkWarningContinueKeepsNightAndHidesCompletedAlarm
+      DoseTapUITests/DoseTapUITests/testWorkWarningNonworkingExceptionDoesNotRecordDose
+      DoseTapUITests/DoseTapUITests/testWorkWarningWakeEditorKeepsSaveVisibleAndDosePending
+      DoseTapUITests/DoseTapUITests/testExpiredSessionLaunchDoesNotReenterRepository
       DoseTapUITests/DoseTapUITests/testQuickLogAvailabilityBeforeDose1
       DoseTapUITests/DoseTapUITests/testQuickLogAvailabilityBeforeDose2
       DoseTapUITests/DoseTapUITests/testResetCleanupWarningSurvivesSetupAndRelaunch
@@ -25,6 +37,7 @@ case "$mode" in
       DoseTapTests/ExportIntegrityTests/test_studioExport_preservesCheckInPayloadsAndInventoryRows
       DoseTapTests/ExportRecordFidelityTests/testConflictingSessionsExportAllSourcesWithoutCombinedSummariesOrRecordChanges
       DoseTapTests/ExportRecordFidelityTests/testMedicationOnlySessionReachesActualArchiveWithStoredFields
+      DoseTapTests/ExportRecordFidelityTests/testStoredDosePrecisionSurvivesDashboardTransferAndStudioExport
       DoseTapTests/ExportRecordFidelityTests/testEventIdentityAndProvenanceReachEveryArchiveRepresentation
       DoseTapTests/WHOOPExportStatusTests/testPartialRecoveryPreservesSleepAndFetchEvidenceInProductionArchive
       DoseTapTests/AppleHealthExportMissingnessTests/testBiometricOnlyEvidenceReachesProductionArchiveWithoutSleepClaims

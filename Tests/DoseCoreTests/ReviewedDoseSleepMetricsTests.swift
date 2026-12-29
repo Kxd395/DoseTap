@@ -67,6 +67,62 @@ final class ReviewedDoseSleepMetricsTests: XCTestCase {
             XCTAssertNil(value.dose2ToSleep.seconds)
         }
     }
+    func testNonExactDoseOnlyRemovesItsOwnEndpointsAndAssociation() throws {
+        let p = try projection(bands)
+        for (precision, reason) in [("unknown", ReviewedDoseSleepMetrics.Reason.unknownDoseTime),
+                                    ("approximate", .approximateDoseTime)] {
+            func report(_ slot: String, _ seconds: Double) -> StoredDoseEvent {
+                .init(id: slot, eventType: slot, timestamp: date(seconds), sessionDate: "2027-01-15",
+                      metadata: #"{"time_precision":"\#(precision)"}"#, sessionId: "night")
+            }
+            // Inside the matching band, outside the bounds, and on the wrong side of the other dose.
+            for time in [10080.0, -60, 14401] {
+                let value = ReviewedDoseSleepMetrics.calculate(projection: p,
+                    doses: [dose("dose1", 0), report("dose2", time)])
+                XCTAssertEqual(value.dose1ToSleep.seconds, 600)
+                for metric in [value.awakeningToDose2, value.dose2ToSleep, value.dose2Awakening] {
+                    XCTAssertEqual(metric.status, .missing)
+                    XCTAssertEqual(metric.reason, reason)
+                    XCTAssertNil(metric.seconds)
+                    XCTAssertNil(metric.start)
+                    XCTAssertNil(metric.end)
+                }
+            }
+            for time in [0.0, -60, 14401] {
+                let value = ReviewedDoseSleepMetrics.calculate(projection: p,
+                    doses: [report("dose1", time), dose("dose2", 10080)])
+                XCTAssertEqual(value.dose1ToSleep.reason, reason)
+                XCTAssertNil(value.dose1ToSleep.start)
+                XCTAssertNil(value.dose1ToSleep.end)
+                XCTAssertEqual(value.dose2Awakening.seconds, 1320)
+            }
+            let both = ReviewedDoseSleepMetrics.calculate(projection: p,
+                doses: [report("dose1", 0), report("dose2", 10080)])
+            XCTAssertEqual(both.dose1ToSleep.reason, reason)
+            XCTAssertEqual(both.dose2ToSleep.reason, reason)
+            for rows in [[report("dose2", 10080)], [report("dose1", 0), dose("dose1", 1)],
+                         [dose("dose1", 0), report("dose2", 10080), dose("dose2_skipped", 10081)]] {
+                XCTAssertEqual(ReviewedDoseSleepMetrics.calculate(projection: p, doses: rows)
+                    .dose2ToSleep.reason, .invalidDoseRecords)
+            }
+        }
+    }
+
+    func testOnlyCurrentPrecisionCanSupplyAnExactEndpoint() throws {
+        let p = try projection(bands)
+        let valid = [#"{"time_precision":"exact"}"#, #"{"correction":{"previous_events":[{"time_precision":"unknown"}]}}"#]
+        for metadata in valid + [#"{"time_precision":false}"#, #"{"time_precision":"other"}"#, "{"] {
+            let row = StoredDoseEvent(id: "d1", eventType: "dose1", timestamp: date(0),
+                                      sessionDate: "2027-01-15", metadata: metadata, sessionId: "night")
+            let metric = ReviewedDoseSleepMetrics.calculate(projection: p, doses: [row]).dose1ToSleep
+            if valid.contains(metadata) {
+                XCTAssertEqual(metric.seconds, 600)
+            } else {
+                XCTAssertEqual(metric.reason, .invalidDoseRecords)
+            }
+        }
+    }
+
     func testInvalidDoseRecordsFailClosed() throws {
         for doses in [[dose("dose1", 0), dose("dose1", 1)], [dose("dose2", 10080)],
                       [dose("dose1", 1), dose("dose2", 0)], [dose("dose1", -1)],

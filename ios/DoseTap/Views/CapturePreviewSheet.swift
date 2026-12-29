@@ -73,6 +73,7 @@ struct CapturePreviewSheet: View {
         }
         .sheet(isPresented: $showActivitySheet) {
             ActivityViewController(activityItems: [image])
+                .nightModePresentation()
         }
     }
 

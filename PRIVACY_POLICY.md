@@ -1,116 +1,93 @@
 # Privacy Policy for DoseTap
 
-**Last Updated:** September 2, 2025
+**Last Updated:** December 28, 2026
+**Status:** Repository privacy reference reviewed against app source on December 28, 2026. Hosted web deployment and legal review remain separate gates.
 
-## Introduction
+## Overview
 
-DoseTap ("we", "our", or "us") respects your privacy and is committed to protecting your personal information. This Privacy Policy explains how we collect, use, and safeguard your information when you use our DoseTap mobile application.
+DoseTap is a local-first nighttime medication diary and reminder app. DoseTap does not require an account and does not transmit your health records to DoseTap-operated servers.
 
-## Information We Collect
+DoseTap uses user-configured reminder schedules and local logging. It does not automatically adjust dose amounts or medication timing windows.
 
-### Health Data
-- **Apple Health Data**: Sleep analysis data to calculate optimal medication reminder timing
-- **WHOOP Data**: Sleep and recovery metrics (only if you connect your WHOOP account)
+## Data Stored Locally on Your Device
 
-### App Usage Data
-- Medication logging events (dose times, bathroom visits)
-- App usage patterns and preferences
-- Device information (iOS version, device type)
+When you use DoseTap on iPhone, the app stores the records you enter locally in its on-device SQLite database (using iOS after-first-unlock file protection on the database and WAL/SHM files) and app preferences in `UserDefaults`:
 
-### WHOOP Integration (Optional)
-- If you choose to connect your WHOOP account, we access:
-  - Sleep data and cycles
-  - Recovery metrics
-  - Basic profile information
+- Medication timing logs (Dose 1, Dose 2, explicit skips, snoozes, extra doses, edits, and corrections)
+- Sleep and quick-log events (such as bathroom logs, lights out, brief wakes, and naps)
+- Pre-sleep logs, morning check-ins, night-outcome entries, and independent daytime check-ins or reminders
+- Sleep and work/wake schedules, optional bottle/supply entries, saved medication presets, physician visit notes, and saved report previews
+- App settings and display preferences
 
-## How We Use Your Information
+## Optional Apple Health Access (Read-Only)
 
-### Primary Purpose
-- Calculate personalized medication reminder timing based on your sleep patterns
-- Provide adaptive notifications within safe time windows (2.5-4 hours post-dose)
-- Log medication events for your reference
+If you enable Apple Health in DoseTap Settings and grant permission in iOS, DoseTap requests **read-only** access to eight categories on demand while you use the app:
 
-### Data Processing
-- All health data processing occurs on-device
-- No personal health data is transmitted to our servers
-- WHOOP data is fetched directly from WHOOP's servers to your device
+- Sleep analysis
+- Heart rate
+- Respiratory rate
+- Heart rate variability (SDNN)
+- Resting heart rate
+- Blood oxygen (oxygen saturation)
+- Sleeping wrist temperature (iOS 16+)
+- Breathing disturbances (iOS 18+)
 
-## Data Storage and Security
+DoseTap never writes data to Apple Health and does not use HealthKit background delivery. Apple Health data is read for sleep and review context only. You can disable Apple Health use in DoseTap Settings or change or revoke access in iOS Settings > Privacy & Security > Health.
 
-### Local Storage Only
-- All data is stored locally on your device
-- No data is transmitted to external servers
-- You maintain full control of your information
+## Paired Device Transfers
 
-### Security Measures
-- Data encrypted using iOS built-in encryption
-- Access limited to the DoseTap application
-- No third-party data sharing
+### Apple Watch Companion (`DoseTapWatch`)
 
-## Data Sharing
+When `DoseTapWatch` is installed on a paired Apple Watch, iPhone activates Apple WatchConnectivity (`WCSession`) and sends local snapshots directly between your paired iPhone and Apple Watch without using a DoseTap server.
 
-We do **NOT** share your personal information with any third parties, including:
-- No advertising networks
-- No analytics companies
-- No data brokers
-- No social media platforms
+- Snapshots include current night status, dose timestamps and unknown-time flags, active alarm target and reminder state, snooze counts, recent nighttime sleep events, cooldowns, appearance/haptics settings, and recent command acknowledgments.
+- The Watch stores its latest cached snapshot (`snapshot.json`) and any pending non-medication sleep-event queue (`pending-queue.json`) locally in the Watch app container with after-first-unlock file protection.
+- Medication actions (`Dose 1`, `Dose 2`, `Snooze`, `Skip`) require a live reachable iPhone and are never queued offline. Non-medication sleep events (`Bathroom`, `Water`, `Brief Wake`, `Lights Out`) may queue on the Watch until iPhone receives them.
+- To stop paired Watch transfers, remove DoseTap from your Apple Watch in the Apple Watch app. Removing the app removes its local Watch cache; any Apple Watch backup created by iOS when unpairing is managed separately by Apple.
 
-The only external service we integrate with is WHOOP, and only if you explicitly authorize it.
+### Nearby iPad Dashboard (`Connect iPad Dashboard`)
 
-## Your Rights
+DoseTap includes an optional, user-initiated, foreground-only transfer over your local network to a separate read-only iPad dashboard app.
 
-### Data Control
-- View all logged medication events within the app
-- Export your data as CSV for personal records
-- Delete all app data by uninstalling the application
+- Connection starts only when you open Settings > Connect iPad Dashboard, accept the connection request, and confirm a matching six-digit pairing code on both devices.
+- The iPad receives a read-only reporting snapshot and cannot modify phone records or alarms.
+- Including recent Apple Health sleep evidence (previous 30 elapsed days of sleep stages, timestamps, and source/device descriptions) is optional and off by default for each connection.
+- Ending the connection, leaving the screen, or backgrounding the app stops the nearby session.
 
-### WHOOP Integration
-- Connect/disconnect WHOOP account at any time
-- Revoke access through WHOOP's website
-- WHOOP data access can be modified in your WHOOP account settings
+## Optional On-Device Diagnostics
 
-## Data Retention
+Both on-device diagnostic features are **off by default** and never upload data automatically:
 
-- Medication logs are retained until you delete them or uninstall the app
-- No automatic data deletion policies
-- You have full control over data retention
+- **On-Device Usage Diagnostics** stores up to 1,000 local app, dose, and sleep timing event records in `Documents/analytics_events.json`. Turning it off in Settings stops new entries immediately.
+- **Diagnostic Logging** writes per-session troubleshooting logs (`meta.json`, `events.jsonl`, `errors.jsonl`) to `Documents/diagnostics/sessions/`. Tier 1 records safety and lifecycle events (app lifecycle, dose and alarm timestamps, window phases, timezone changes, undo actions). Tier 2 (enabled by default when Diagnostic Logging is turned on, and toggleable separately in Settings) records session context (sleep-event types, pre-sleep logs, check-in timing, session flow).
+- Turning on the single toggle during first-run Setup enables both On-Device Usage Diagnostics and Diagnostic Logging (Tier 1 and Tier 2). You can control or disable each separately in Settings > Privacy & Diagnostics.
+- Diagnostic session logs exclude free-text diary notes and medication mg amounts. Session folders older than 14 days are pruned automatically on app launch, and you can delete all diagnostic session logs manually in Settings > Privacy & Diagnostics > Diagnostic Logging.
+- Diagnostic logs leave your device only if you explicitly choose Export Session Diagnostics and share the resulting ZIP file.
 
-## Third-Party Services
+## Other Integrations
 
-### Apple Health
-- We request permission to read sleep analysis data
-- Data access is controlled by iOS Health permissions
-- You can revoke access in iOS Settings > Privacy & Security > Health
+- **WHOOP:** WHOOP integration is disabled in shipping Release builds. No production WHOOP access or network transfer occurs in shipping builds. Integration code exists only in Debug development builds pending separate production review and token-brokering architecture.
+- **CloudKit Sync:** Automatic iCloud/CloudKit sync is disabled in the shipping local-first `DoseTap` target.
 
-### WHOOP
-- Optional integration for enhanced sleep analysis
-- Requires your explicit authorization
-- Data access governed by WHOOP's privacy policy
-- You can disconnect at any time
+## Exports, Backups, Retention, and Deletion
+
+- **Manual exports and encrypted backups:** Excel workbooks, Studio bundles, physician reports, diagnostic ZIPs, and passphrase-encrypted local backups are created only when you initiate them and shared only to destinations you choose through iOS.
+- **Scheduled local exports:** If you turn on Scheduled Export (off by default), iOS background processing writes local Studio ZIP subsets to `Documents/DoseTap Exports` on your device without external uploads or provider fetches.
+- **Retention and manual deletion:** Your diary and medication logs stay on your device until you delete them (individual nights, Clear Tonight's Events, Clear Data Older Than 30 Days, Clear All Event History, or Clear All Data in Settings) or uninstall the app. Finalized Watch command receipts prune after 14 days (capped at 1,000 entries), usage diagnostics cap at 1,000 entries, and diagnostic session folders prune after 14 days on launch.
+- **Scope of Clear All Data:** Clear All Data deletes local SQLite diary history and resets app preferences, while retaining existing diagnostic session files, local usage diagnostic files, exported files, and Apple Health records.
+- **Uninstalling and OS backups:** Deleting DoseTap removes its local app sandbox. iOS system device backups, Apple Watch unpairing backups, Apple Health records, and files you save to external destinations (such as Files, Mail, or iCloud Drive) are managed separately by iOS and your device settings.
+
+## No Third-Party Tracking or Data Sales
+
+DoseTap does not sell your personal or health information and does not include third-party advertising networks, third-party analytics SDKs, or data-broker sharing.
 
 ## Children's Privacy
 
-This app is not intended for children under 13. We do not knowingly collect personal information from children under 13.
+DoseTap is not directed to children under 13, and DoseTap does not operate user accounts or collect personal information on DoseTap servers.
 
-## Changes to This Policy
+## Contact
 
-We may update this Privacy Policy from time to time. We will notify you of any changes by posting the new Privacy Policy on this page and updating the "Last Updated" date.
+For support or privacy questions, contact:
 
-## Contact Us
-
-If you have any questions about this Privacy Policy, please contact us at:
-
-- Email: [kevindial@myyahoo.com](mailto:kevindial@myyahoo.com)
-- App Support: Through the DoseTap application
-
-## Compliance
-
-This application complies with:
-- Apple's App Store Review Guidelines
-- iOS HealthKit privacy requirements
-- WHOOP's developer terms of service
-- General data protection best practices
-
----
-
-*This privacy policy is designed to be transparent about our data practices while ensuring compliance with platform requirements and user privacy expectations.*
+- Email: [support@dosetap.app](mailto:support@dosetap.app)
+- In-app: Settings > About DoseTap > Support

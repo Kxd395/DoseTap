@@ -33,8 +33,14 @@ struct DashboardTabView: View {
 
     /// A user who never connected WHOOP is told so directly instead of being asked
     /// to widen a date range that cannot contain WHOOP data (DOSETAP-91).
-    static func whoopUnavailableDetail(isConnected: Bool) -> String {
-        isConnected
+    static func whoopUnavailableDetail(
+        isConnected: Bool,
+        whoopAvailable: Bool = WHOOPService.isAvailableInBuild
+    ) -> String {
+        guard whoopAvailable else {
+            return "WHOOP integration is not available in this release."
+        }
+        return isConnected
             ? "No WHOOP nights in this range. Check the WHOOP connection in Settings, then refresh or choose a wider range."
             : "WHOOP is not connected. WHOOP recovery data appears here only after you connect WHOOP in Settings."
     }
@@ -190,6 +196,7 @@ struct DashboardTabView: View {
                         .navigationTitle("Dashboard filters")
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showingInspection = false } } }
                 }
+                .nightModePresentation()
             }
             .sheet(item: $resolvingDuplicateGroup) { group in
                 DuplicateResolutionSheet(
@@ -213,6 +220,7 @@ struct DashboardTabView: View {
                         }
                     }
                 )
+                .nightModePresentation()
             }
             .alert("Cloud Sync", isPresented: Binding(
                 get: { cloudSyncError != nil },

@@ -75,8 +75,12 @@ final class PhysicianSourcePreparation: ObservableObject {
     func prepare(period: PhysicianReportPeriod, inspection: DashboardInspectionState,
                  sleepSource: DashboardSleepSource) async throws -> PhysicianPreparedSources {
         try period.validate(); try Task.checkCancellation()
-        guard let zone = TimeZone(identifier: period.timeZoneIdentifier) else { throw PhysicianReviewError.invalidPeriod }
-        let query = DashboardAnalyticsModel(now: clock, sessionRepo: repository, timeZone: { zone }, providerAccess: access, providerQueries: queries)
+        guard period.capturedAt <= clock(),
+              let zone = TimeZone(identifier: period.timeZoneIdentifier) else { throw PhysicianReviewError.invalidPeriod }
+        // The nap and daytime projections verify the exact reviewed cutoff.
+        // Reading the wall clock again during refresh changes that cutoff.
+        let query = DashboardAnalyticsModel(now: { period.capturedAt }, sessionRepo: repository,
+            timeZone: { zone }, providerAccess: access, providerQueries: queries)
         query.inspection = inspection; query.sleepSource = sleepSource
         try query.applyCustomReportingRange(start: period.start, endExclusive: period.endExclusive, timeZone: zone)
         // This new model has no view onChange subscription and no already-custom refresh task.
@@ -86,6 +90,7 @@ final class PhysicianSourcePreparation: ObservableObject {
               query.reportingPeriod?.timeZoneIdentifier == period.timeZoneIdentifier,
               query.inspectionFilterIssue == nil else { throw PhysicianReviewError.invalidPeriod }
         let capturedAt = clock()
+        guard capturedAt >= period.capturedAt else { throw PhysicianReviewError.invalidPeriod }
         let observations = try query.physicianReportObservations(for: period)
         var contexts = try query.physicianReportContexts(for: period, generatedAt: capturedAt)
         let lines = ["Source capture: " + ISO8601DateFormatter().string(from: capturedAt)] + Self.selectionLines(inspection, source: sleepSource)

@@ -177,20 +177,26 @@ struct DashboardWorkBlockView: View {
             .sheet(isPresented: $controlsVisible) {
                 NavigationStack { Form { comparisonControls }.navigationTitle("Work comparisons")
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { controlsVisible = false } } } }
+                    .nightModePresentation()
             }
             .sheet(item: $rosterEditor) { snapshot in
                 WorkContextEditor(document: snapshot.document) { try save($0, expectedRevision: snapshot.expectedRevision) }
+                    .nightModePresentation()
             }
             .sheet(item: $shiftEditor) { snapshot in
                 WorkShiftEventEditor(document: snapshot.document) { try save($0, expectedRevision: snapshot.expectedRevision) }
+                    .nightModePresentation()
             }
             .sheet(isPresented: $detailVisible) {
-                if let selected, let snapshot = editorSnapshot {
-                    WorkBlockRecordDetail(row: selected, grouping: grouping, siblings: rows, select: select, document: snapshot.document) {
-                        try save($0, expectedRevision: snapshot.expectedRevision)
+                Group {
+                    if let selected, let snapshot = editorSnapshot {
+                        WorkBlockRecordDetail(row: selected, grouping: grouping, siblings: rows, select: select, document: snapshot.document) {
+                            try save($0, expectedRevision: snapshot.expectedRevision)
+                        }
                     }
+                    else { Text("The selected observation is outside the current view. Its selection is retained.").padding() }
                 }
-                else { Text("The selected observation is outside the current view. Its selection is retained.").padding() }
+                .nightModePresentation()
             }
     }
     private var comparisonControls: some View {
@@ -448,6 +454,7 @@ private struct WorkBlockRecordDetail: View {
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
                 .sheet(isPresented: $reviewing, onDismiss: { dismiss() }) {
                     WorkSleepContextEditor(sleepID: row.id, sleepDate: row.sleepDate, document: document, save: save)
+                        .nightModePresentation()
                 }
         }
     }

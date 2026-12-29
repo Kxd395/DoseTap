@@ -10,7 +10,7 @@ extension DashboardNightAggregate {
         contextProjection = nil; contextAnnotations = []
         guard !identityNeedsReview, !outcomeReadFailed, healthSummary != nil || whoopSummary == nil else { return }
         // Dose/provider observations define the envelope; form completion and treatment dates do not.
-        var points = [dose1Time, dose2Time].compactMap { $0 }
+        var points = [measurableDose1Time, measurableDose2Time].compactMap { $0 }
         if let health = healthSummary {
             points += health.recordedIntervals.flatMap { [$0.start, $0.end] }
             points += [health.bedTime, health.sleepOnset, health.observationEnd, health.finalWake].compactMap { $0 }

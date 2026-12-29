@@ -44,13 +44,13 @@ final class DoseActionResultPresentationTests: XCTestCase {
 
     func test_blockedResultCreatesVisibleFeedback() {
         let presentation = DoseActionResultPresentation(
-            result: .blocked(reason: "Take Dose 1 first")
+            result: .blocked(reason: "No Dose 1 is recorded for this session.")
         )
 
         XCTAssertNil(presentation.confirmation)
         XCTAssertEqual(presentation.feedback?.kind, .blocked)
         XCTAssertEqual(presentation.feedback?.title, "Dose action blocked")
-        XCTAssertEqual(presentation.feedback?.message, "Take Dose 1 first")
+        XCTAssertEqual(presentation.feedback?.message, "No Dose 1 is recorded for this session.")
     }
 
     func test_successResultCreatesVisibleFeedback() {
@@ -464,7 +464,7 @@ final class URLRouterTests: XCTestCase {
         XCTAssertTrue(router.handle(url))
         XCTAssertEqual(router.lastAction, .skip)
         await router.waitForPendingActions()
-        XCTAssertEqual(router.feedbackMessage, "Take Dose 1 first")
+        XCTAssertEqual(router.feedbackMessage, "No Dose 1 is recorded for this session.")
         XCTAssertFalse(SessionRepository.shared.dose2Skipped)
     }
 

@@ -95,6 +95,7 @@ struct InsightBundleEvent: Codable, Hashable, Sendable {
     var timestampStoredUTC: String? = nil
     var createdAtStoredUTC: String? = nil
     var colorHex: String? = nil
+    var timePrecision: String? = nil
     let kind: String
     let eventType: String
     let occurredAtUTC: Date
@@ -135,6 +136,24 @@ struct InsightConsentState: Codable, Hashable, Sendable {
 }
 
 struct InsightSessionSupplement: Codable, Hashable, Sendable {
+    /// The source arrays retain original dates even when those dates only order rows.
+    var unknownDoseTypes: Set<EventType> {
+        var result = Set<EventType>()
+        func collect(_ raw: String?, _ details: String?, _ precision: String? = nil) {
+            guard let raw, let type = EventType(csvValue: raw),
+                  type == .dose1_taken || type == .dose2_taken,
+                  MedicationOccurrencePrecision.reportedDose(metadata: details, column: precision) == .unknown else { return }
+            result.insert(type)
+        }
+        for event in rawEvents + normalizedEvents where event.sourceTable == "dose_events" || event.kind == "dose" {
+            collect(event.eventType, event.details, event.timePrecision)
+        }
+        for row in rawSourceRecords ?? [] where row.sourceTable == "dose_events" {
+            collect(row.columns["event_type"]?.text, row.columns["metadata"]?.text)
+        }
+        return result
+    }
+
     var doseTimingReview: InsightDoseTimingReview? = nil
     let identityResolution: InsightIdentityResolution?
     let rawSourceRecords: [InsightRawSourceRecord]?
@@ -646,18 +665,18 @@ struct InsightSessionContext: Codable, Hashable, Sendable {
     let commuteMinutes: Int?
     let lateMealType: String?
     let lateMealEndedAtUTC: Date?
-    let lateMealMinutesBeforeDose1: Int?
-    let lateMealMinutesBeforeDose2: Int?
+    var lateMealMinutesBeforeDose1: Int?
+    var lateMealMinutesBeforeDose2: Int?
     let caffeineLastIntakeAtUTC: Date?
-    let caffeineMinutesBeforeDose1: Int?
+    var caffeineMinutesBeforeDose1: Int?
     let alcoholLastDrinkAtUTC: Date?
-    let alcoholMinutesBeforeDose1: Int?
+    var alcoholMinutesBeforeDose1: Int?
     let exerciseLastAtUTC: Date?
-    let exerciseMinutesBeforeDose1: Int?
+    var exerciseMinutesBeforeDose1: Int?
     let napLastEndAtUTC: Date?
-    let napMinutesBeforeDose1: Int?
+    var napMinutesBeforeDose1: Int?
     let screensLastUsedAtUTC: Date?
-    let screenMinutesBeforeDose1: Int?
+    var screenMinutesBeforeDose1: Int?
 
     enum CodingKeys: String, CodingKey {
         case nextMorningWeekdayIndex

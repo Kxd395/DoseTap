@@ -265,17 +265,20 @@ public struct MedicationMutationReceipt: Equatable, Sendable {
     public let sessionId: String
     public let sessionDate: String
     public let timestamp: Date?
+    public let eventID: String?
 
     public init(
         operation: MedicationMutationOperation,
         sessionId: String,
         sessionDate: String,
-        timestamp: Date?
+        timestamp: Date?,
+        eventID: String? = nil
     ) {
         self.operation = operation
         self.sessionId = sessionId
         self.sessionDate = sessionDate
         self.timestamp = timestamp
+        self.eventID = eventID
     }
 }
 

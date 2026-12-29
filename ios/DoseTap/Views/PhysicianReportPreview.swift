@@ -13,12 +13,24 @@ struct PhysicianReportPreview: View {
             List {
                 Section("Captured report") {
                     Text(snapshot.period.label)
-                    Text("\(date(snapshot.period.start)) – \(date(snapshot.period.endExclusive)) (end exclusive)")
+                    Text("\(date(snapshot.period.start)) to \(date(snapshot.period.endExclusive)) (end exclusive)")
                     Text("Timezone: \(snapshot.period.timeZoneIdentifier)")
-                    Text("\(snapshot.period.calendarDayCount) calendar days; captured \(date(snapshot.generatedAt))")
+                    Text("\(snapshot.period.calendarDayCount) calendar days, captured \(date(snapshot.generatedAt))")
                     Text(snapshot.coverageDescription).font(.caption)
                     Text(snapshot.includePartialMetrics == true ? "Partial values included by explicit selection." : "Partial values excluded from numeric summaries.").font(.caption)
                     Text("Not a diagnosis, treatment recommendation or clinical scale score.").font(.caption)
+                }
+                Section("Reviewed visit notes and questions") {
+                    ForEach(snapshot.notes) { note in
+                        VStack(alignment: .leading) {
+                            Text(note.activity).font(.headline)
+                            Text(note.opportunity.label)
+                            Text(note.comment)
+                            Text("Examples: \(note.evidenceIDs.joined(separator: ", "))").font(.caption)
+                            Text("Reviewed \(date(note.reviewedAt))").font(.caption)
+                        }
+                    }
+                    ForEach(Array(snapshot.questions.enumerated()), id: \.offset) { _, question in Text(question) }
                 }
                 Section("Full-period overview") {
                     if snapshot.summaries.isEmpty { Text("No numeric metric summaries available. Missing information is not zero.") }
@@ -40,18 +52,6 @@ struct PhysicianReportPreview: View {
                     Picker("Recent detail", selection: $recentDays) { Text("14 days").tag(14); Text("28 days").tag(28) }
                     ForEach(snapshot.recentDetail(days: recentDays).filter { $0.detailOnly != true }) { value in observationRow(value) }
                 }
-                Section("Reviewed visit notes and questions") {
-                    ForEach(snapshot.notes) { note in
-                        VStack(alignment: .leading) {
-                            Text(note.activity).font(.headline)
-                            Text(note.opportunity.label)
-                            Text(note.comment)
-                            Text("Examples: \(note.evidenceIDs.joined(separator: ", "))").font(.caption)
-                            Text("Reviewed \(date(note.reviewedAt))").font(.caption)
-                        }
-                    }
-                    ForEach(Array(snapshot.questions.enumerated()), id: \.offset) { _, question in Text(question) }
-                }
                 Section("All selected source detail") {
                     Text("Includes excluded, ambiguous and serious reported information. Unknown-time records remain unplaced and may fall outside this period.").font(.caption)
                     ForEach(snapshot.observations) { value in observationRow(value) }
@@ -67,7 +67,7 @@ struct PhysicianReportPreview: View {
                     ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
                     ToolbarItem(placement: .primaryAction) { Button("Share", action: prepareShare).accessibilityIdentifier("physician-share-report") }
                 }
-                .sheet(item: $share, onDismiss: cleanShare) { ActivityViewController(activityItems: $0.urls) }
+                .sheet(item: $share, onDismiss: cleanShare) { ActivityViewController(activityItems: $0.urls).nightModePresentation() }
                 .alert("Report could not be shared", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
                     Button("OK") { failure = nil }
                 } message: { Text(failure ?? "") }

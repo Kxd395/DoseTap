@@ -16,14 +16,17 @@ struct ReviewHeaderCard: View {
     }
 
     private var subtitleText: String {
-        let start = session.dose1Time ?? events.first?.timestamp
-        let end = events.last?.timestamp ?? session.dose2Time
+        let measurableDose1 = session.exactDose1Time
+        let measurableDose2 = session.exactDose2Time
+        let start = measurableDose1 ?? events.first?.timestamp
+        let end = events.last?.timestamp ?? measurableDose2
         let status = hasMorningCheckIn ? "Session complete" : "Session recorded"
 
         if let start, let end {
             return "\(status) • \(start.formatted(date: .omitted, time: .shortened))-\(end.formatted(date: .omitted, time: .shortened))"
         }
-        if session.dose1Time == nil, session.dose2Time == nil, events.isEmpty {
+        if session.dose1Time == nil, !session.dose1UnknownTime,
+           session.dose2Time == nil, !session.dose2UnknownTime, events.isEmpty {
             return "No manual logs for this night"
         }
         return status
@@ -66,13 +69,16 @@ struct ReviewStickyHeaderBar: View {
     }
 
     private var subtitleText: String {
-        let start = session.dose1Time ?? events.first?.timestamp
-        let end = events.last?.timestamp ?? session.dose2Time
+        let measurableDose1 = session.exactDose1Time
+        let measurableDose2 = session.exactDose2Time
+        let start = measurableDose1 ?? events.first?.timestamp
+        let end = events.last?.timestamp ?? measurableDose2
         let status = hasMorningCheckIn ? "Session complete" : "Session recorded"
         if let start, let end {
             return "\(status) • \(start.formatted(date: .omitted, time: .shortened))-\(end.formatted(date: .omitted, time: .shortened))"
         }
-        if session.dose1Time == nil, session.dose2Time == nil, events.isEmpty {
+        if session.dose1Time == nil, !session.dose1UnknownTime,
+           session.dose2Time == nil, !session.dose2UnknownTime, events.isEmpty {
             return "No manual logs for this night"
         }
         return status
@@ -204,8 +210,11 @@ struct CoachSummaryCard: View {
 struct MergedNightTimelineItem: Identifiable {
     let id: String
     let title: String
-    let time: Date
+    let time: Date?
+    let sortTime: Date
     let color: Color
+    var timeNote: String? = nil
+    var timeText: String { timeNote ?? time?.formatted(date: .omitted, time: .shortened) ?? "Time unknown" }
 }
 
 struct MergedNightTimelineCard: View {
@@ -218,16 +227,34 @@ struct MergedNightTimelineCard: View {
     var snapshotTimeline: ReviewSnapshotSleepTimeline?
     var allowLiveTimelineFallback: Bool = true
 
-    private var mergedItems: [MergedNightTimelineItem] {
+    static func buildItems(session: SessionSummary, events: [StoredSleepEvent]) -> [MergedNightTimelineItem] {
         var rows: [MergedNightTimelineItem] = []
 
-        if let dose1 = session.dose1Time {
-            rows.append(MergedNightTimelineItem(id: "dose1", title: "Dose 1", time: dose1, color: .blue))
-            rows.append(MergedNightTimelineItem(id: "window_open", title: "Window Opens", time: dose1.addingTimeInterval(150 * 60), color: .orange))
-            rows.append(MergedNightTimelineItem(id: "window_close", title: "Window Closes", time: dose1.addingTimeInterval(240 * 60), color: .red))
+        if let note = session.dose1TimeNote {
+            rows.append(MergedNightTimelineItem(
+                id: "dose1",
+                title: "Dose 1",
+                time: nil,
+                sortTime: session.dose1Time ?? .distantPast,
+                color: .orange, timeNote: note
+            ))
+        } else if let dose1 = session.exactDose1Time {
+            rows.append(MergedNightTimelineItem(id: "dose1", title: "Dose 1", time: dose1, sortTime: dose1, color: .blue))
+            let opens = dose1.addingTimeInterval(150 * 60)
+            let closes = dose1.addingTimeInterval(240 * 60)
+            rows.append(MergedNightTimelineItem(id: "window_open", title: "Window Opens", time: opens, sortTime: opens, color: .orange))
+            rows.append(MergedNightTimelineItem(id: "window_close", title: "Window Closes", time: closes, sortTime: closes, color: .red))
         }
-        if let dose2 = session.dose2Time {
-            rows.append(MergedNightTimelineItem(id: "dose2", title: "Dose 2", time: dose2, color: .green))
+        if let note = session.dose2TimeNote {
+            rows.append(MergedNightTimelineItem(
+                id: "dose2",
+                title: "Dose 2",
+                time: nil,
+                sortTime: session.dose2Time ?? .distantFuture,
+                color: .green, timeNote: note
+            ))
+        } else if let dose2 = session.exactDose2Time {
+            rows.append(MergedNightTimelineItem(id: "dose2", title: "Dose 2", time: dose2, sortTime: dose2, color: .green))
         }
 
         for event in events {
@@ -236,12 +263,17 @@ struct MergedNightTimelineCard: View {
                     id: event.id,
                     title: EventDisplayName.displayName(for: event.eventType),
                     time: event.timestamp,
+                    sortTime: event.timestamp,
                     color: Color(hex: event.colorHex ?? "#888888") ?? .gray
                 )
             )
         }
 
-        return rows.sorted(by: { $0.time < $1.time })
+        return rows.sorted(by: { $0.sortTime < $1.sortTime })
+    }
+
+    private var mergedItems: [MergedNightTimelineItem] {
+        Self.buildItems(session: session, events: events)
     }
 
     var body: some View {
@@ -298,7 +330,7 @@ struct MergedNightTimelineCard: View {
                         Text(item.title)
                             .font(.caption)
                         Spacer()
-                        Text(item.time.formatted(date: .omitted, time: .shortened))
+                        Text(item.timeText)
                             .font(.caption2)
                             .foregroundColor(.secondary)
                     }
@@ -340,7 +372,7 @@ struct ReviewKeyMetricsCard: View {
     private var wakeToDose1Metric: WakeToDose1Metric? {
         let allEvents = SessionRepository.shared.fetchAllSleepEvents(limit: 500)
         return buildWakeToDose1Metric(
-            dose1Time: session.dose1Time,
+            dose1Time: session.exactDose1Time,
             events: allEvents + events
         )
     }
@@ -494,7 +526,7 @@ struct TimelineDoseSleepCard: View {
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 16).fill(Color(.secondarySystemBackground)))
-        .sheet(isPresented: $showWindow) { NightOutcomeEditor(sessionDate: sessionDate) }
+        .sheet(isPresented: $showWindow) { NightOutcomeEditor(sessionDate: sessionDate).nightModePresentation() }
         .task(id: request) {
             guard request != nil else { return }
             await model.refresh(sessionDate: sessionDate) { await repo.reviewedNightSleep(sessionDate: $0) }

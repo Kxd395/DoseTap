@@ -98,14 +98,15 @@ struct ImportValidator {
                 continue
             }
             let sessionEvents: [DoseEvent] = (groupedEvents[key] ?? []).sorted { lhs, rhs in
-                lhs.occurredAtUTC < rhs.occurredAtUTC
+                (lhs.occurredAtUTC ?? .distantFuture) < (rhs.occurredAtUTC ?? .distantFuture)
             }
 
-            if let endedUTC = session.endedUTC, endedUTC < session.startedUTC {
+            let hasUnknownTime = sessionEvents.contains(where: \.unknownDoseTime)
+            if !hasUnknownTime, let endedUTC = session.endedUTC, endedUTC < session.startedUTC {
                 append("Session ended before it started", to: key, in: &flagsByDate)
             }
 
-            if let interval = session.windowActualMin {
+            if !hasUnknownTime, let interval = session.windowActualMin {
                 if interval < 0 {
                     append("Impossible negative interval", to: key, in: &flagsByDate)
                 } else if interval > 360 {
@@ -135,7 +136,7 @@ struct ImportValidator {
                 append("Conflicting Dose 2 taken and skipped events", to: key, in: &flagsByDate)
             }
 
-            if let dose1Time = dose1Events.first?.occurredAtUTC,
+            if !hasUnknownTime, let dose1Time = dose1Events.first?.occurredAtUTC,
                let dose2Time = dose2Events.first?.occurredAtUTC {
                 let eventInterval = Int(dose2Time.timeIntervalSince(dose1Time) / 60)
 

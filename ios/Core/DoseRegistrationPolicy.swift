@@ -26,6 +26,7 @@ public enum RegistrationSurface: String, Sendable, Equatable {
     case flic = "flic"
     case historyButton = "history_button"
     case notificationAction = "notification_action"
+    case watch = "watch"
 }
 
 // MARK: - Registration Decision
@@ -78,6 +79,20 @@ public struct DoseRegistrationInput: Equatable, Sendable {
     public let snoozeCount: Int
     public let windowPhase: DoseWindowPhase
     public let surface: RegistrationSurface
+    public let dose1TimeUnknown: Bool
+    public let dose2TimeUnknown: Bool
+
+    public var hasDose1: Bool {
+        dose1Time != nil || dose1TimeUnknown || windowPhase == .dose1TimeUnknown
+    }
+
+    public var hasDose2: Bool {
+        dose2Time != nil || dose2TimeUnknown
+    }
+
+    public var measurableDose1Time: Date? {
+        dose1TimeUnknown ? nil : dose1Time
+    }
 
     public init(
         dose1Time: Date?,
@@ -85,7 +100,9 @@ public struct DoseRegistrationInput: Equatable, Sendable {
         dose2Skipped: Bool,
         snoozeCount: Int,
         windowPhase: DoseWindowPhase,
-        surface: RegistrationSurface
+        surface: RegistrationSurface,
+        dose1TimeUnknown: Bool = false,
+        dose2TimeUnknown: Bool = false
     ) {
         self.dose1Time = dose1Time
         self.dose2Time = dose2Time
@@ -93,6 +110,8 @@ public struct DoseRegistrationInput: Equatable, Sendable {
         self.snoozeCount = snoozeCount
         self.windowPhase = windowPhase
         self.surface = surface
+        self.dose1TimeUnknown = dose1TimeUnknown
+        self.dose2TimeUnknown = dose2TimeUnknown
     }
 }
 
@@ -109,7 +128,7 @@ public enum DoseRegistrationPolicy {
         input: DoseRegistrationInput,
         at _: Date
     ) -> RegistrationDecision {
-        if input.dose1Time != nil {
+        if input.hasDose1 {
             return .blocked(reason: "Dose 1 already taken")
         }
         return .allowed
@@ -126,12 +145,12 @@ public enum DoseRegistrationPolicy {
     ) -> RegistrationDecision {
 
         // Rule: Dose 1 must exist
-        guard input.dose1Time != nil else {
-            return .blocked(reason: "Take Dose 1 first")
+        guard input.hasDose1 else {
+            return .blocked(reason: "No Dose 1 is recorded for this session.")
         }
 
         // Rule D: If Dose 2 already taken, this is an extra dose (3rd+)
-        if input.dose2Time != nil {
+        if input.hasDose2 {
             if overrideConfirmed {
                 return .allowed
             }
@@ -146,24 +165,45 @@ public enum DoseRegistrationPolicy {
             )
         }
 
+        if input.dose1TimeUnknown || input.windowPhase == .dose1TimeUnknown {
+            return .blocked(
+                reason: "Dose 1 was logged without a confirmed time. Use Edit tonight's doses to review Dose 1 or record Dose 2."
+            )
+        }
+
         // Phase-based routing
         switch input.windowPhase {
         case .noDose1:
-            return .blocked(reason: "Take Dose 1 first")
+            return .blocked(reason: "No Dose 1 is recorded for this session.")
+
+        case .dose1TimeUnknown:
+            return .blocked(
+                reason: "Dose 1 was logged without a confirmed time. Use Edit tonight's doses to review Dose 1 or record Dose 2."
+            )
 
         case .beforeWindow:
+            guard let dose1Time = input.measurableDose1Time else {
+                return .blocked(
+                    reason: "Dose 1 was logged without a confirmed time. Use Edit tonight's doses to review Dose 1 or record Dose 2."
+                )
+            }
             // Rule C: Early dose requires confirmation
             if overrideConfirmed {
                 return .allowed
             }
             let remaining = minutesUntilWindowOpen(
-                dose1Time: input.dose1Time!,
+                dose1Time: dose1Time,
                 minIntervalMin: 150,
                 at: decisionTime
             )
             return .requiresConfirmation(.earlyDose(minutesRemaining: remaining))
 
         case .active, .nearClose:
+            guard input.measurableDose1Time != nil else {
+                return .blocked(
+                    reason: "Dose 1 was logged without a confirmed time. Use Edit tonight's doses to review Dose 1 or record Dose 2."
+                )
+            }
             // Happy path — window is open
             return .allowed
 
@@ -194,20 +234,35 @@ public enum DoseRegistrationPolicy {
         warningConfirmed: Bool = false,
         config: DoseWindowConfig = DoseWindowConfig()
     ) -> RegistrationDecision {
-        guard occurrenceTime <= decisionTime else {
+        guard occurrenceTime.timeIntervalSince1970.isFinite, occurrenceTime <= decisionTime else {
             return .blocked(reason: "Dose 2 time cannot be in the future")
         }
 
-        guard let dose1Time = input.dose1Time else {
+        guard input.hasDose1 else {
+            return .blocked(reason: "Add the missing Dose 1 record first")
+        }
+
+        if input.hasDose2 {
+            return .blocked(reason: "Dose 2 is already recorded. Use Edit to correct it.")
+        }
+
+        if input.dose1TimeUnknown || input.windowPhase == .dose1TimeUnknown {
+            // Never validate or classify a retrospective Dose 2 against an unknown-time Dose 1 anchor.
+            if input.dose2Skipped, !warningConfirmed {
+                return .requiresConfirmation(.afterSkip)
+            }
+            if !warningConfirmed {
+                return .requiresConfirmation(.outsideWindowOccurrence)
+            }
+            return .allowed
+        }
+
+        guard let dose1Time = input.measurableDose1Time else {
             return .blocked(reason: "Add the missing Dose 1 record first")
         }
 
         guard occurrenceTime >= dose1Time else {
             return .blocked(reason: "Dose 2 time cannot be before Dose 1")
-        }
-
-        if input.dose2Time != nil {
-            return .blocked(reason: "Dose 2 is already recorded. Use Edit to correct it.")
         }
 
         if input.dose2Skipped, !warningConfirmed {
@@ -232,16 +287,19 @@ public enum DoseRegistrationPolicy {
         at _: Date,
         config: DoseWindowConfig = DoseWindowConfig()
     ) -> RegistrationDecision {
-        guard input.dose1Time != nil else {
-            return .blocked(reason: "Take Dose 1 first")
+        guard input.hasDose1 else {
+            return .blocked(reason: "No Dose 1 is recorded for this session.")
         }
-        guard input.dose2Time == nil, !input.dose2Skipped else {
+        guard !input.hasDose2, !input.dose2Skipped else {
             return .blocked(reason: "Dose 2 already taken or skipped")
+        }
+        guard !input.dose1TimeUnknown, input.measurableDose1Time != nil else {
+            return .blocked(reason: "Review the Dose 1 time before snoozing reminders.")
         }
 
         switch input.windowPhase {
         case .active:
-            if config.maxSnoozes > 0, input.snoozeCount >= config.maxSnoozes {
+            if input.snoozeCount >= config.maxSnoozes {
                 return .blocked(reason: "Snooze limit reached (\(config.maxSnoozes))")
             }
             return .allowed
@@ -260,10 +318,12 @@ public enum DoseRegistrationPolicy {
         at _: Date
     ) -> RegistrationDecision {
         evaluateSkipState(
-            dose1Time: input.dose1Time,
-            dose2Time: input.dose2Time,
+            dose1Time: input.measurableDose1Time,
+            dose2Time: input.dose2TimeUnknown ? nil : input.dose2Time,
             dose2Skipped: input.dose2Skipped,
-            windowPhase: input.windowPhase
+            windowPhase: input.windowPhase,
+            dose1TimeUnknown: input.dose1TimeUnknown,
+            dose2TimeUnknown: input.dose2TimeUnknown
         )
     }
 
@@ -274,25 +334,34 @@ public enum DoseRegistrationPolicy {
         dose1Time: Date?,
         dose2Time: Date?,
         dose2Skipped: Bool,
-        windowPhase: DoseWindowPhase
+        windowPhase: DoseWindowPhase,
+        dose1TimeUnknown: Bool = false,
+        dose2TimeUnknown: Bool = false
     ) -> RegistrationDecision {
-        guard dose1Time != nil else {
-            return .blocked(reason: "Take Dose 1 first")
+        let hasDose1 = dose1Time != nil || dose1TimeUnknown || windowPhase == .dose1TimeUnknown
+        let hasDose2 = dose2Time != nil || dose2TimeUnknown
+        guard hasDose1 else {
+            return .blocked(reason: "No Dose 1 is recorded for this session.")
         }
-        if dose2Time != nil {
+        if hasDose2 {
             return .blocked(reason: "Dose 2 already taken")
         }
         if dose2Skipped {
             return .blocked(reason: "Dose 2 already skipped")
         }
+        if dose1TimeUnknown && windowPhase != .completed && windowPhase != .finalizing {
+            return .blocked(reason: "Review Dose 1 time before skipping Dose 2")
+        }
 
         switch windowPhase {
         case .active, .nearClose, .closed:
             return .allowed
+        case .dose1TimeUnknown:
+            return .blocked(reason: "Review Dose 1 time before skipping Dose 2")
         case .beforeWindow:
             return .blocked(reason: "Dose 2 window has not opened")
         case .noDose1:
-            return .blocked(reason: "Take Dose 1 first")
+            return .blocked(reason: "No Dose 1 is recorded for this session.")
         case .completed, .finalizing:
             return .blocked(reason: "Session already complete")
         }

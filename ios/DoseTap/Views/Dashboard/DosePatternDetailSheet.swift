@@ -50,7 +50,8 @@ struct DosePatternDetailSheet: View {
                         ForEach(night.doseEvents) { event in
                             VStack(alignment: .leading) {
                                 Text(event.eventType)
-                                Text(timestamp(event.timestamp)).font(.caption).foregroundStyle(.secondary)
+                                Text(event.hasApproximateOccurrence ? "Approximate time" : (event.hasUnknownOccurrenceTime ? "Time unknown" : timestamp(event.timestamp)))
+                                    .font(.caption).foregroundStyle(.secondary)
                                 if CanonicalDoseEventType(canonicalizing: event.eventType)?.countsAsTakenDose == true {
                                     Text("Recorded amount: " + (DosePatternPresentation.recordedAmountMg(event).map { $0.formatted() + " mg" } ?? "unknown"))
                                         .font(.caption)
@@ -89,7 +90,7 @@ struct DosePatternDetailSheet: View {
             }
             .navigationTitle("Observation detail").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .sheet(item: $reviewObservation) { snapshot in DosePatternReviewSheet(model: model, night: snapshot) }
+            .sheet(item: $reviewObservation) { snapshot in DosePatternReviewSheet(model: model, night: snapshot).nightModePresentation() }
         }
     }
 

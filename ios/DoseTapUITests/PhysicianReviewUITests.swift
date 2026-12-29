@@ -12,15 +12,18 @@ final class PhysicianReviewUITests: XCTestCase {
         for _ in 0..<90 {
             if element.exists && element.isHittable { return }
             let up = !element.exists || element.frame.isEmpty ? scrollingUp : element.frame.midY > app.frame.midY
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.72 : 0.40)).press(forDuration: 0.1,
-                thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.40 : 0.72)))
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: up ? 0.72 : 0.40)).press(forDuration: 0.1,
+                thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: up ? 0.40 : 0.72)))
         }
         XCTFail("Report control could not be reached: \(element)")
     }
     private func enter(_ id: String, _ value: String, scrollingUp: Bool = true) {
         let field = app.descendants(matching: .any).matching(identifier: id).firstMatch
         reveal(field, scrollingUp: scrollingUp); field.tap(); field.typeText(value)
-        let done = app.buttons["physician-keyboard-done"]; if done.exists { done.tap() }
+        let done = app.buttons["physician-keyboard-done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5), "A focused report field needs a dismiss action")
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5), "Done must dismiss the keyboard before scrolling")
     }
     private func capture(_ name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot()); attachment.name = name
@@ -41,8 +44,18 @@ final class PhysicianReviewUITests: XCTestCase {
         let period = app.buttons["physician-report-period"]; reveal(period); period.tap()
         app.buttons["28 Days"].firstMatch.tap()
         let prepare = app.buttons["physician-prepare-period"]; reveal(prepare); XCTAssertTrue(prepare.isEnabled); prepare.tap()
-        let captureLabel = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Sources captured")).firstMatch
-        XCTAssertTrue(captureLabel.waitForExistence(timeout: 15)); capture("Explicit 28-day source preparation")
+        let captureLabel = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Sources captured")).firstMatch
+        // Form creates the receipt below the button lazily at larger text sizes.
+        // Surface a real preparation failure instead of scrolling behind its alert.
+        for _ in 0..<6 where !captureLabel.exists || !captureLabel.isHittable {
+            if app.alerts.firstMatch.exists { break }
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72)).press(forDuration: 0.1,
+                thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)))
+        }
+        XCTAssertFalse(app.alerts.firstMatch.exists, "Preparing a report must not show a source error")
+        XCTAssertTrue(captureLabel.waitForExistence(timeout: 15))
+        XCTAssertTrue(captureLabel.isHittable)
+        capture("Explicit 28-day source preparation")
         let visit = app.buttons["physician-save-visit"]; reveal(visit); visit.tap()
         enter("physician-note-activity", "Reading at home")
         enter("physician-note-comment", "Synthetic observation; uncertain duration")

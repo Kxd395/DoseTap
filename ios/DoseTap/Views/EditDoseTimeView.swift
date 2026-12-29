@@ -16,6 +16,7 @@ struct HistoryRecordsEditor: View {
     @State private var eventType = "dose1"
     @State private var selectedTime = Date()
     @State private var reason = ""
+    @State private var needsExactTimeEntry = false
     @State private var selectedDoseID: String?
     @State private var selectedSleep: StoredSleepEvent?
     @State private var requestID = UUID().uuidString
@@ -39,6 +40,10 @@ struct HistoryRecordsEditor: View {
     private var repo: SessionRepository { container.sessionRepository }
     private var isDose: Bool { HistoryDoseChange.doseTypes.contains(eventType) }
     private var isEditing: Bool { selectedDoseID != nil || selectedSleep != nil }
+    private var selectedReportLacksTime: Bool {
+        guard let selectedDoseID else { return false }
+        return review?.events.first { $0.id == selectedDoseID }?.hasNonExactOccurrenceTime == true
+    }
     private var change: HistoryDoseChange {
         HistoryDoseChange(eventType: eventType, timestamp: selectedTime,
                           replacingEventID: selectedDoseID, remove: removing, reason: reason)
@@ -52,6 +57,7 @@ struct HistoryRecordsEditor: View {
     }
     private var validation: String? {
         guard let review else { return "History must be loaded before saving." }
+        if needsExactTimeEntry { return "Enter an actual time to replace the saved report." }
         if isDose { return change.validationError(existing: review.events, now: container.dateProvider.now()) }
         if reason.count > 500 { return "Notes are limited to 500 characters." }
         return nil
@@ -142,10 +148,18 @@ struct HistoryRecordsEditor: View {
                         Picker("Record type", selection: $eventType) {
                             ForEach(choices, id: \.self) { Text(label($0)).tag($0) }
                         }.accessibilityIdentifier("history-record-type")
-                        DatePicker(eventType == "dose2_skipped" || eventType == "dose1_skipped" ? "Outcome time" : "Actual occurrence", selection: $selectedTime,
-                                   in: ...container.dateProvider.now(), displayedComponents: [.date, .hourAndMinute])
-                            .accessibilityIdentifier("history-occurrence-time")
-                        if !isEditing { Text("The initial time is a placeholder. Set the actual time you remember before confirming.").font(.footnote) }
+                        if needsExactTimeEntry {
+                            Text("No exact time was recorded. Keep the current report unless you know the actual time.")
+                                .font(.footnote)
+                            Button("Enter a correction time") { needsExactTimeEntry = false }
+                        } else {
+                            DatePicker(eventType == "dose2_skipped" || eventType == "dose1_skipped" ? "Outcome time" : "Actual occurrence", selection: $selectedTime,
+                                       in: ...container.dateProvider.now(), displayedComponents: [.date, .hourAndMinute])
+                                .accessibilityIdentifier("history-occurrence-time")
+                            if !isEditing || selectedReportLacksTime {
+                                Text("The initial time is a placeholder. Set the actual time you remember before confirming.").font(.footnote)
+                            }
+                        }
                         if isDose {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
@@ -167,7 +181,7 @@ struct HistoryRecordsEditor: View {
                         TextField(isDose ? "Reason required (or tap a chip above)" : "Optional notes", text: $reason, axis: .vertical)
                             .focused($notesFocused)
                             .lineLimit(2...5).accessibilityIdentifier("history-record-reason")
-                        if isDose, change.needsTimingWarning(existing: review.events) {
+                        if isDose, !needsExactTimeEntry, change.needsTimingWarning(existing: review.events) {
                             Text("This is an extra dose or timing outside the usual window. Confirm only that the record accurately describes what already happened.")
                                 .foregroundStyle(.orange)
                         }
@@ -223,13 +237,14 @@ struct HistoryRecordsEditor: View {
             }
             .onChange(of: eventType) { type in
                 guard !isEditing, ["dose2", "dose2_skipped", "extra_dose"].contains(type),
-                      let first = review?.events.first(where: { $0.eventType == "dose1" })?.timestamp else { return }
-                let base = type == "extra_dose" ? review?.events.first(where: { $0.eventType == "dose2" })?.timestamp ?? first : first
+                      let first = review?.events.first(where: { $0.eventType == "dose1" })?.exactOccurrenceTime else { return }
+                let base = type == "extra_dose" ? review?.events.first(where: { $0.eventType == "dose2" })?.exactOccurrenceTime ?? first : first
                 selectedTime = min(type == "extra_dose" ? base : base.addingTimeInterval(165 * 60), container.dateProvider.now())
             }
             .onChange(of: scenePhase) { if $0 != .active { confirming = false; removing = false } }
             .sheet(item: $questionnaire, onDismiss: { load(); onCommitted() }) { kind in
                 HistoryQuestionnaireEditor(sessionDate: sessionDate, kind: kind, onCommitted: onCommitted)
+                    .nightModePresentation()
             }
             .sheet(isPresented: $showNightDosesEditor) {
                 NightDosesEditorSheet(
@@ -261,6 +276,7 @@ struct HistoryRecordsEditor: View {
         catch { review = nil; self.error = error.localizedDescription }
     }
     private func resetDraft() {
+        needsExactTimeEntry = false
         notesFocused = false
         selectedDoseID = nil; selectedSleep = nil; reason = ""; removing = false; requestID = UUID().uuidString
         let types = Set(review?.events.map(\.eventType) ?? [])
@@ -270,10 +286,14 @@ struct HistoryRecordsEditor: View {
     }
     private func selectDose(_ row: DoseCore.StoredDoseEvent) {
         notesFocused = false
-        selectedDoseID = row.id; selectedSleep = nil; eventType = row.eventType; selectedTime = row.timestamp; reason = ""; removing = false; error = nil
+        selectedDoseID = row.id; selectedSleep = nil; eventType = row.eventType
+        needsExactTimeEntry = row.hasNonExactOccurrenceTime
+        selectedTime = row.exactOccurrenceTime ?? container.dateProvider.now()
+        reason = ""; removing = false; error = nil
     }
     private func selectSleep(_ row: StoredSleepEvent) {
         notesFocused = false
+        needsExactTimeEntry = false
         selectedDoseID = nil; selectedSleep = row; eventType = EventType(row.eventType).canonicalString; selectedTime = row.timestamp; removing = false; error = nil
         let notes = row.notes ?? ""
         if notes.hasPrefix("Manual history entry; recorded "), let separator = notes.range(of: ". ") {
@@ -287,10 +307,22 @@ struct HistoryRecordsEditor: View {
         default: return EventType(type).displayName
         }
     }
-    private func correctionSummary(_ row: DoseCore.StoredDoseEvent) -> String {
+    /// Each previous event has its own precision, independent of the effective replacement.
+    private func priorTime(_ event: [String: Any]) -> String {
+        guard let raw = event["timestamp"] as? String, let date = AppFormatters.parseISO8601Flexible(raw),
+              let kind = event["event_type"] as? String, let id = event["id"] as? String,
+              event["metadata"] == nil || event["metadata"] is NSNull || event["metadata"] is String
+        else { return "Time unavailable" }
+        let previous = DoseCore.StoredDoseEvent(id: id, eventType: kind, timestamp: date,
+            sessionDate: sessionDate, metadata: event["metadata"] as? String)
+        if previous.hasUnknownOccurrenceTime { return "Time unknown" }
+        if previous.hasApproximateOccurrence { return "Approximate time" }
+        return previous.exactOccurrenceTime == nil ? "Time unavailable" : raw
+    }
+    func correctionSummary(_ row: DoseCore.StoredDoseEvent) -> String {
         guard let data = row.metadata?.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let correction = object["correction"] as? [String: Any], let previous = correction["previous_events"] as? [[String: Any]] else { return "Correction preserved in export" }
-        let prior = previous.map { "\(label($0["event_type"] as? String ?? "Record")): \($0["timestamp"] as? String ?? "unknown time")" }.joined(separator: "; ")
+        let prior = previous.map { "\(label($0["event_type"] as? String ?? "Record")): \(priorTime($0))" }.joined(separator: "; ")
         return "\(row.eventType == "history_correction" ? "Removed" : "Corrected"): \(prior)\n\(object["reason_notes"] as? String ?? "")"
     }
     private func save() {
@@ -380,14 +412,17 @@ struct HistoryQuestionnaireEditor: View {
             .onAppear { if review == nil { load() } }
             .onChange(of: scenePhase) { if $0 != .active { confirming = false } }
             .sheet(isPresented: $formPresented, onDismiss: { if hasDraft && scenePhase == .active { confirming = true } }) {
-                if let review {
-                    if kind == .preSleep {
-                        PreSleepLogView(existingLog: preSleep, historyNight: sessionDate, historyReferenceTime: occurredAt,
-                            onComplete: { preSleepDraft = $0 }, onSkip: {})
-                    } else {
-                        MorningCheckInView(history: review, existing: morning, referenceTime: occurredAt) { morningDraft = $0 }
+                Group {
+                    if let review {
+                        if kind == .preSleep {
+                            PreSleepLogView(existingLog: preSleep, historyNight: sessionDate, historyReferenceTime: occurredAt,
+                                onComplete: { preSleepDraft = $0 }, onSkip: {})
+                        } else {
+                            MorningCheckInView(history: review, existing: morning, referenceTime: occurredAt) { morningDraft = $0 }
+                        }
                     }
                 }
+                .nightModePresentation()
             }
             .alert("Confirm Questionnaire History", isPresented: $confirming) {
                 Button("Cancel", role: .cancel) { }

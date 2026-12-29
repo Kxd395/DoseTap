@@ -94,7 +94,15 @@ extension DashboardAnalyticsModel {
     }
 
     var eligibleDose2OutcomeCount: Int {
-        dosingNights.filter { $0.dose1Time != nil && !$0.isPendingDose2(at: now()) }.count
+        dosingNights.filter { night in
+            guard night.dose1Time != nil else { return false }
+            if night.isPendingDose2(at: now()) { return false }
+            if night.sessionActive && !night.sessionClosed && night.measurableDose1Time == nil
+                && night.dose2Time == nil && !night.dose2Skipped {
+                return false
+            }
+            return true
+        }.count
     }
 
     var recordedDose2OutcomeCount: Int {

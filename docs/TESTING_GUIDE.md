@@ -99,6 +99,22 @@ swift test --package-path macos/DoseTapStudio
 
 Studio fixtures cover clean, shift-work, missing-data, duplicate-event, and contradictory-data imports. Passing fixtures prove the encoded cases only; they do not prove an owner export is complete or source-correct.
 
+## Apple Watch companion (`DoseTapWatch`)
+
+Build the watchOS target and verify embedding into the iPhone app bundle (without requiring signing):
+
+```bash
+xcodebuild build \
+  -project ios/DoseTap.xcodeproj \
+  -scheme DoseTapWatch \
+  -destination 'generic/platform=watchOS Simulator' \
+  CODE_SIGNING_ALLOWED=NO
+
+bash tools/check_watch_embedding.sh <built-DoseTap.app> <built-DoseTapStaging.app>
+```
+
+Core watch protocol, presentation, validator, session-boundary, cooldown, and queue logic are covered in `Tests/DoseCoreTests/` (`swift test` across default, UTC, and `America/New_York` timezones). iPhone WatchConnectivity routing, idempotency, snapshot building, and channel parity are covered in `ios/DoseTapTests/`. watchOS Simulator UI execution and paired physical watch/iPhone acceptance remain separate runtime and physical gates.
+
 ## Documentation and repository guards
 
 ```bash
@@ -189,14 +205,33 @@ The default per-test timeout is 180 seconds, with a 240-second maximum. The mult
 
 `ci-safety-studio.yml` runs the separate `DoseTapUITests` scheme for Dose 1 review without an alarm, Dose 2 cancel/background/explicit save, quick-log availability before each dose, and reset-cleanup warning persistence through setup, background/foreground, and restart, followed by explicit acknowledgment at standard and largest accessibility text sizes. The warning is an app-root panel so reset does not depend on a second modal being presented during confirmation dismissal. `tools/run_ci_iphone_tests.sh` requires each selected test to pass, applies execution timeouts, and retains the result bundle. These simulator checks do not establish signed-device alarm delivery or owner-observed acceptance.
 
+The safety job also opens Dose 2 from the alarm screen and checks both Now and
+Earlier tonight. It exercises the three-second hold, short releases, background
+cancellation, the optional wake answer, large text, and separate skipped and
+missed outcomes. Work-night checks cover continuing, changing a single date and
+editing the wake time without recording a dose. A relaunch with the same test
+database must preserve the prior night without inserting the fixture again.
+
+Each Dose 2 confirmation journey reuses its own isolated diary across launches.
+In the alarm case, the debug simulator exposes a one-time trigger only after
+startup reminder reconciliation and scene activation. The test checks that
+Dose 2 is pending, triggers the real in-app ringing presenter, opens review
+and cancels. This checks the alarm UI without scheduling a system alarm.
+The History journey selects a visible section by its measured menu row and
+checks the destination heading before scrolling to the saved wake answer.
+It uses the existing 240-second History allowance for two cold relaunches.
+At accessibility text sizes the questionnaire uses a scrollable section list.
+To exercise all six standard menu destinations without a follow-up scroll,
+run `DoseTapUITests/DoseTapUITests/testMorningSectionMenuJumps`.
+
 The same iPhone safety job verifies manual daytime authoring against an isolated
 file-backed database. It saves an explicit zero through Tonight, saves a
 correction from History, then relaunches and reopens both revisions. The
 build-108 fixture separately verifies that legacy records can still be opened.
 
-A separate iOS job exercises seven production exporter scenarios with synthetic records. XCTest archive attachments pass through `tools/export_studio_fixtures.py`, which rejects missing/ambiguous archives, unsafe paths, symlinks, duplicate members and oversized expansion. It supports XCTest's generated attachment names and the exporter's single-folder ZIP layout.
+A separate iOS job exercises eight production exporter scenarios covering eleven archives with synthetic records. XCTest archive attachments pass through `tools/export_studio_fixtures.py`, which rejects missing/ambiguous archives, unsafe paths, symlinks, duplicate members and oversized expansion. It supports XCTest's generated attachment names and the exporter's single-folder ZIP layout.
 
-`tools/run_ci_studio_tests.sh` requires all seven extracted payloads, builds Studio and runs its full suite. The iOS archive, build-108 upgrade, and raw-only identity round-trip tests must execute and pass; medication, stored-event, WHOOP and Apple Health fixtures also exercise their existing production-archive assertions. The two opt-in native preview tests remain a separate visual review gate.
+`tools/run_ci_studio_tests.sh` requires all eleven extracted payloads, builds Studio and runs its full suite. The iOS archive, build-108 upgrade, raw-only identity and dose-time precision round trips must pass. The four precision fixtures cover an exact pair and unknown times for Dose 1, Dose 2 or both. The medication, stored-event, WHOOP and Apple Health fixtures also exercise their existing production-archive assertions. The two opt-in native preview tests remain a separate visual review gate.
 
 Local reproduction (choose a fresh output directory for every run):
 

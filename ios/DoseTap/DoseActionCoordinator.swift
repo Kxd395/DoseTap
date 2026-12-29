@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import DoseCore
 import os.log
 #if canImport(SwiftUI)
@@ -13,7 +14,7 @@ private let coordinatorLog = Logger(subsystem: "com.dosetap.app", category: "Dos
 
 // MARK: - Dose Action Coordinator
 /// P0-4: Single entry point for all dose actions across every surface
-/// (CompactDoseButton, DoseButtonsSection, FlicButtonService, URLRouter).
+/// (CompactDoseButton, FlicButtonService, URLRouter).
 ///
 /// Centralises: validation → confirmation routing → persistence →
 /// alarm scheduling → event logging → undo registration.
@@ -35,13 +36,43 @@ final class DoseActionCoordinator: ObservableObject {
     let dateProvider: any DateProviding
     var eventLogger: EventLogger?
     var undoState: UndoStateManager?
-    var sessionRepo: SessionRepository?
+    private var sessionRepoObserver: AnyCancellable?
+    var sessionRepo: SessionRepository? {
+        didSet { observeSessionChanges() }
+    }
     var hapticObserver: ((FeedbackIntensity) -> Void)?
     private var pendingDose2Confirmation: Dose2Confirmation?
+
+    struct DoseCompletionCleanupNotice: Equatable, Identifiable {
+        enum Outcome: Equatable {
+            case taken(eventName: String)
+            case skipped
+        }
+
+        let id: UUID
+        let sessionId: String
+        let sessionDate: String
+        let doseEventId: String?
+        let outcome: Outcome
+        let message: String
+        var isRetrying: Bool = false
+
+        var title: String {
+            switch outcome {
+            case .taken(let eventName):
+                return "\(eventName) saved. Check dose reminders"
+            case .skipped:
+                return "Dose 2 skipped (not taken). Check dose reminders"
+            }
+        }
+    }
+
+    @Published private(set) var completionCleanupNotice: DoseCompletionCleanupNotice?
     private var pendingDose1Review: Dose1Review?
     private var dose1ReviewGeneration = 0
     private var dose1ReviewInFlight = false
-    private(set) var savedDose1Review: (reviewId: UUID, sessionId: String, occurrence: Date, recordedAt: Date)?
+    var hasPendingDose1Review: Bool { pendingDose1Review != nil || dose1ReviewInFlight }
+    private(set) var savedDose1Review: (reviewId: UUID, sessionId: String, occurrence: Date, recordedAt: Date, undo: MedicationUndo?)?
 
     struct Dose1Review: Equatable, Identifiable {
         let id = UUID()
@@ -54,7 +85,7 @@ final class DoseActionCoordinator: ObservableObject {
     func prepareDose1Review(surface: RegistrationSurface = .tonightButton) -> Dose1Review? {
         guard !dose1ReviewInFlight, let repo = sessionRepo else { return nil }
         repo.refreshForTimeChange()
-        guard repo.dose1Time == nil else { return nil }
+        guard repo.canStartOrdinaryDose1, !repo.isDose1TimeUnknown else { return nil }
         dose1ReviewGeneration += 1
         let review = Dose1Review(sessionId: repo.activeSessionId, sessionDate: repo.currentSessionKey,
             generation: dose1ReviewGeneration, surface: surface)
@@ -69,10 +100,209 @@ final class DoseActionCoordinator: ObservableObject {
         }
     }
 
+    private var lastRestoreReviewGeneration = 0
+
+    func reviewPredatesRestore(_ review: Dose1Review) -> Bool {
+        review.generation <= lastRestoreReviewGeneration
+    }
+
+    func invalidateAfterRestore() {
+        cancelDose1Review()
+        lastRestoreReviewGeneration = dose1ReviewGeneration
+        cancelDose2Confirmation()
+        cancelExtraDoseConfirmation()
+        completionCleanupNotice = nil
+        savedDose1Review = nil
+        undoState?.invalidateAfterRestore()
+    }
+
+    private func observeSessionChanges() {
+        sessionRepoObserver?.cancel()
+        sessionRepoObserver = sessionRepo?.sessionDidChange.sink { [weak self] _ in
+            self?.pruneStaleCompletionCleanupNotice()
+        }
+    }
+
+    private func completionNoticeMatchesCurrentState(
+        sessionId: String,
+        outcome: DoseCompletionCleanupNotice.Outcome,
+        eventId: String?
+    ) -> Bool {
+        guard let repo = sessionRepo,
+              !repo.lastStorageReadFailed,
+              repo.activeSessionId == sessionId,
+              repo.activeSessionEnd == nil,
+              !repo.checkInCompleted else {
+            return false
+        }
+        if let eventId,
+           !repo.checkedActiveDoseEvents.contains(where: { $0.id == eventId }) {
+            return false
+        }
+        switch outcome {
+        case .taken:
+            return repo.dose2Time != nil || repo.isDose2TimeUnknown
+        case .skipped:
+            return repo.dose2Skipped && repo.dose2Time == nil && !repo.isDose2TimeUnknown
+        }
+    }
+
+    private func pruneStaleCompletionCleanupNotice() {
+        guard let notice = completionCleanupNotice, let repo = sessionRepo else { return }
+        guard !repo.lastStorageReadFailed else { return }
+        if !completionNoticeMatchesCurrentState(
+            sessionId: notice.sessionId,
+            outcome: notice.outcome,
+            eventId: notice.doseEventId
+        ) {
+            completionCleanupNotice = nil
+        }
+    }
+
+    private func publishCompletionCleanupNotice(
+        sessionId: String,
+        sessionDate: String,
+        doseEventId: String?,
+        outcome: DoseCompletionCleanupNotice.Outcome,
+        message: String
+    ) {
+        guard let repo = sessionRepo else { return }
+        if !repo.lastStorageReadFailed,
+           !completionNoticeMatchesCurrentState(sessionId: sessionId, outcome: outcome, eventId: doseEventId) {
+            return
+        }
+        if repo.lastStorageReadFailed, repo.activeSessionId != sessionId {
+            return
+        }
+        completionCleanupNotice = DoseCompletionCleanupNotice(
+            id: UUID(),
+            sessionId: sessionId,
+            sessionDate: sessionDate,
+            doseEventId: doseEventId,
+            outcome: outcome,
+            message: message,
+            isRetrying: false
+        )
+    }
+
+    private func clearCompletionCleanupNotice(forSessionId sessionId: String) {
+        if completionCleanupNotice?.sessionId == sessionId {
+            completionCleanupNotice = nil
+        }
+    }
+
+    /// Retries verifying and cancelling Dose 2 reminders for a still-matching
+    /// completed or skipped active session. Never replays a medication write
+    /// and never cancels reminders on storage read failure or session change.
+    func retryCompletionReminderCleanup() async -> ActionResult {
+        guard let notice = completionCleanupNotice, !notice.isRetrying, let repo = sessionRepo else {
+            return .blocked(reason: "No reminder cleanup is pending.")
+        }
+        let noticeID = notice.id
+        completionCleanupNotice?.isRetrying = true
+
+        repo.refreshForTimeChange()
+        if repo.lastStorageReadFailed {
+            if completionCleanupNotice?.id == noticeID {
+                completionCleanupNotice?.isRetrying = false
+            }
+            return .attentionRequired(
+                message: "Records could not be read, so reminders were not changed. Unlock your phone, reload Tonight, and retry."
+            )
+        }
+
+        let expectedSessionId = notice.sessionId
+        let expectedOutcome = notice.outcome
+        let expectedEventId = notice.doseEventId
+        guard completionNoticeMatchesCurrentState(
+            sessionId: expectedSessionId,
+            outcome: expectedOutcome,
+            eventId: expectedEventId
+        ) else {
+            if completionCleanupNotice?.id == noticeID {
+                completionCleanupNotice = nil
+            }
+            return .blocked(reason: "The session or dose outcome changed. Review Tonight before changing reminders.")
+        }
+
+        let reminders = await alarmService.completeDose2Reminders(
+            sessionId: expectedSessionId,
+            activeSessionId: { [weak self] in
+                guard let self,
+                      self.completionNoticeMatchesCurrentState(
+                          sessionId: expectedSessionId,
+                          outcome: expectedOutcome,
+                          eventId: expectedEventId
+                      ) else {
+                    return nil
+                }
+                return expectedSessionId
+            }
+        )
+
+        if repo.lastStorageReadFailed {
+            if completionCleanupNotice?.id == noticeID {
+                completionCleanupNotice?.isRetrying = false
+            }
+            return .attentionRequired(message: "Records could not be read while checking reminders. Reload Tonight and retry.")
+        }
+
+        guard completionNoticeMatchesCurrentState(
+            sessionId: expectedSessionId,
+            outcome: expectedOutcome,
+            eventId: expectedEventId
+        ) else {
+            if completionCleanupNotice?.id == noticeID {
+                completionCleanupNotice = nil
+            }
+            return .blocked(reason: "The session or dose outcome changed during reminder cleanup. Review Tonight.")
+        }
+
+        switch reminders {
+        case .cancelled:
+            if completionCleanupNotice?.id == noticeID {
+                completionCleanupNotice = nil
+            }
+            switch expectedOutcome {
+            case .taken(let eventName):
+                return .success(message: "\(eventName) remains recorded. Dose reminders cancelled.")
+            case .skipped:
+                return .success(message: "Dose 2 remains skipped (not taken). Dose reminders cancelled.")
+            }
+        case .notApplicable:
+            if completionCleanupNotice?.id == noticeID {
+                completionCleanupNotice = nil
+            }
+            return .blocked(reason: "The session or dose outcome changed. Review Tonight before changing reminders.")
+        case .unverified:
+            let warning = reminders.warning ?? "Reminder cancellation could not be verified. Check DoseTap's alarm status in Settings."
+            let message: String
+            switch expectedOutcome {
+            case .taken(let eventName):
+                message = "\(eventName) recorded. \(warning) Do not log the dose again."
+            case .skipped:
+                message = "Dose 2 skipped (not taken). \(warning) Do not log a dose."
+            }
+            if completionCleanupNotice?.id == noticeID {
+                completionCleanupNotice = DoseCompletionCleanupNotice(
+                    id: noticeID,
+                    sessionId: notice.sessionId,
+                    sessionDate: notice.sessionDate,
+                    doseEventId: notice.doseEventId,
+                    outcome: notice.outcome,
+                    message: message,
+                    isRetrying: false
+                )
+            }
+            return .attentionRequired(message: message)
+        }
+    }
+
     func prepareDose1ReviewForRetry(_ original: Dose1Review) -> Dose1Review? {
+        guard !reviewPredatesRestore(original) else { return nil }
         guard let repo = sessionRepo else { return nil }
         repo.refreshForTimeChange()
-        guard repo.activeSessionId == original.sessionId, repo.currentSessionKey == original.sessionDate else { return nil }
+        guard repo.canStartOrdinaryDose1, repo.activeSessionId == original.sessionId, repo.currentSessionKey == original.sessionDate else { return nil }
         return prepareDose1Review(surface: original.surface)
     }
 
@@ -80,7 +310,7 @@ final class DoseActionCoordinator: ObservableObject {
         guard let repo = sessionRepo else { return false }
         repo.refreshForTimeChange()
         return review.generation == dose1ReviewGeneration && repo.activeSessionId == review.sessionId
-            && repo.currentSessionKey == review.sessionDate && repo.dose1Time == nil
+            && repo.currentSessionKey == review.sessionDate && repo.canStartOrdinaryDose1 && !repo.isDose1TimeUnknown
     }
 
     func confirmDose1(_ review: Dose1Review, occurrence: Date? = nil, targetMinutes: Int, reminderEnabled: Bool = true,
@@ -134,19 +364,20 @@ final class DoseActionCoordinator: ObservableObject {
 
     /// Directly undoes a just-recorded Dose 1 while the review sheet is still open,
     /// even if the background snackbar countdown elapsed while reading the alarm status (N4).
-    func undoRecentDose1(sessionId: String, dose1: Date) -> ActionResult {
-        guard dose1AlarmStillApplies(sessionId: sessionId, dose1: dose1),
-              let repo = sessionRepo else {
+    func undoRecentDose1(_ target: MedicationUndo) async -> ActionResult {
+        guard target.kind == .dose1, let repo = sessionRepo else {
             return .blocked(reason: "The session changed. Use History to edit tonight's doses.")
         }
-        let mutation = repo.undoRecentDose1IfActive(sessionId: sessionId, dose1: dose1)
+        let mutation = repo.undoMedication(target)
         guard mutation.isCommitted else {
             return retryResult(mutation, action: "Undo Dose 1")
         }
         alarmService.cancelAllAlarms()
         alarmService.clearDose2AlarmState()
-        undoState?.dismiss()
         playHaptic(.action)
+        guard await alarmService.verifyDose1UndoCancellation() else {
+            return .attentionRequired(message: "Dose 1 undone. A reminder may still sound. Check the alarm in Tonight.")
+        }
         return .success(message: "Dose 1 undone and reminders cancelled.")
     }
 
@@ -163,7 +394,7 @@ final class DoseActionCoordinator: ObservableObject {
     private func dose1AlarmStillApplies(sessionId: String, dose1: Date) -> Bool {
         guard let repo = sessionRepo else { return false }
         repo.refreshForTimeChange()
-        return repo.activeSessionId == sessionId && repo.dose1Time.map { abs($0.timeIntervalSince(dose1)) < 0.001 } == true
+        return !repo.lastStorageReadFailed && repo.activeSessionId == sessionId && repo.dose1Time.map { abs($0.timeIntervalSince(dose1)) < 0.001 } == true
             && repo.dose2Time == nil && !repo.dose2Skipped && !repo.checkInCompleted
     }
 
@@ -205,7 +436,7 @@ final class DoseActionCoordinator: ObservableObject {
         fileprivate let sessionId: String
         let dose1Time: Date
         fileprivate let override: DoseOverride
-        fileprivate let workWarning: WorkWakeWarning?
+        let workWarning: WorkWakeWarning?
         fileprivate let reason: String?
         fileprivate let reasonNotes: String?
         fileprivate let surface: RegistrationSurface
@@ -227,9 +458,10 @@ final class DoseActionCoordinator: ObservableObject {
         self.eventLogger = eventLogger
         self.undoState = undoState
         self.sessionRepo = sessionRepo
+        observeSessionChanges()
     }
 
-    // MARK: - Take Dose 1
+    // MARK: - Record Dose 1
 
     func takeDose1(surface: RegistrationSurface = .tonightButton) async -> ActionResult {
         guard let review = prepareDose1Review(surface: surface) else {
@@ -284,11 +516,13 @@ final class DoseActionCoordinator: ObservableObject {
             }
             metadata = String(decoding: data, as: UTF8.self)
         }
+        let undoRegistration = undoState?.registrationID
         let mutationResult = sessionRepo.setDose1Time(decisionTime, metadata: metadata, reviewedAlarmChoice: true)
         if mutationResult.isCommitted, let review, let sessionId = sessionRepo.activeSessionId {
-            savedDose1Review = (review.id, sessionId, decisionTime, recordedAt ?? decisionTime)
+            savedDose1Review = (review.id, sessionId, decisionTime, recordedAt ?? decisionTime,
+                sessionRepo.medicationUndo.flatMap { $0.eventID == mutationResult.receipt?.eventID ? $0 : nil })
         }
-        if mutationResult.isCommitted {
+        if mutationResult.isCommitted && !sessionRepo.lastStorageReadFailed {
             // The SQLite marker remains retryable if the process ends during handoff.
             do { try alarmService.adoptReviewedAlarmChoice(from: sessionRepo) }
             catch { coordinatorLog.error("Initial alarm handoff needs reconciliation") }
@@ -318,12 +552,12 @@ final class DoseActionCoordinator: ObservableObject {
         )
 
         // Undo
-        undoState?.register(.takeDose1(at: decisionTime))
+        undoState?.register(.takeDose1(at: decisionTime), receipt: mutationResult.receipt, in: sessionRepo, expected: undoRegistration)
 
         // Confirm the saved medication independently of the reminder choice.
         playHaptic(.dose)
         playConfirmationSound()
-        coordinatorLog.info("Dose 1 logged via coordinator from \(surface.rawValue, privacy: .public)")
+        coordinatorLog.info("Dose 1 logged via coordinator from \(surface.rawValue, privacy: .private)")
 
         // Schedule alarms
         let selectedTarget = targetMinutes ?? UserSettingsManager.shared.targetIntervalMinutes
@@ -353,7 +587,7 @@ final class DoseActionCoordinator: ObservableObject {
         return .success(message: "✓ Dose 1 logged")
     }
 
-    // MARK: - Take Dose 2
+    // MARK: - Record Dose 2
 
     /// Historical writes are not live-dose commands. Only a matching active
     /// night's existing alarm state is reconciled after the record commits.
@@ -368,9 +602,25 @@ final class DoseActionCoordinator: ObservableObject {
         guard result.isCommitted else { return .retryRequired(message: result.failure?.userMessage ?? "The correction could not be saved.") }
         if repo.activeSessionId == review.sessionId {
             cancelDose2Confirmation()
-            await undoState?.invalidateForHistoryReview()
+            guard repo.verifyMedicationForAction(), repo.activeSessionId == review.sessionId else {
+                return .attentionRequired(message: "Correction saved. Reload Tonight to verify your reminders.")
+            }
             let cleanup = await alarmService.completeDose2Reminders(sessionId: review.sessionId, activeSessionId: { repo.activeSessionId })
-            if let warning = cleanup.warning { return .attentionRequired(message: "Dose correction saved. " + warning) }
+            if let warning = cleanup.warning {
+                let message = "Dose correction saved. " + warning + " Do not log the dose again."
+                if repo.dose2Time != nil || repo.isDose2TimeUnknown {
+                    let eventId = repo.checkedActiveDoseEvents.first { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2 }?.id
+                    publishCompletionCleanupNotice(
+                        sessionId: review.sessionId,
+                        sessionDate: review.sessionDate,
+                        doseEventId: eventId,
+                        outcome: .taken(eventName: "Dose 2"),
+                        message: message
+                    )
+                }
+                return .attentionRequired(message: message)
+            }
+            clearCompletionCleanupNotice(forSessionId: review.sessionId)
         }
         return .success(message: "Dose correction saved.")
     }
@@ -381,124 +631,117 @@ final class DoseActionCoordinator: ObservableObject {
                                surface: String, source: String) async -> ActionResult {
         guard let repo = sessionRepo else { return .blocked(reason: "Session store unavailable.") }
         let wasActive = repo.activeSessionId == review.sessionId
-        if wasActive { await undoState?.invalidateForHistoryReview() }
         let result = repo.saveNightDoseEditPlan(plan, review: review, surface: surface, source: source)
         guard result.isCommitted else {
             return .retryRequired(message: result.failure?.detail ?? "The dose changes could not be saved.")
         }
         guard wasActive else { return .success(message: "Dose changes saved.") }
+        guard repo.verifyMedicationForAction(), repo.activeSessionId == review.sessionId else {
+            return .attentionRequired(message: "Changes saved. Reload Tonight to verify your reminders.")
+        }
         cancelDose2Confirmation()
-        undoState?.dismiss()
         if repo.dose2Time != nil || repo.dose2Skipped || repo.dose1TimeForReminders == nil {
             let cleanup = await alarmService.completeDose2Reminders(sessionId: review.sessionId, activeSessionId: { repo.activeSessionId })
-            if let warning = cleanup.warning { return .attentionRequired(message: "Dose changes saved. " + warning) }
+            if let warning = cleanup.warning {
+                if repo.dose2Time != nil || repo.isDose2TimeUnknown {
+                    let message = "Dose changes saved. \(warning) Do not log the dose again."
+                    let eventId = repo.checkedActiveDoseEvents.first { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2 }?.id
+                    publishCompletionCleanupNotice(
+                        sessionId: review.sessionId,
+                        sessionDate: review.sessionDate,
+                        doseEventId: eventId,
+                        outcome: .taken(eventName: "Dose 2"),
+                        message: message
+                    )
+                    return .attentionRequired(message: message)
+                }
+                if repo.dose2Skipped {
+                    let message = "Dose 2 skipped (not taken). \(warning) Do not log a dose."
+                    let eventId = repo.checkedActiveDoseEvents.first { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2Skipped }?.id
+                    publishCompletionCleanupNotice(
+                        sessionId: review.sessionId,
+                        sessionDate: review.sessionDate,
+                        doseEventId: eventId,
+                        outcome: .skipped,
+                        message: message
+                    )
+                    return .attentionRequired(message: message)
+                }
+                return .attentionRequired(message: "Dose changes saved. " + warning)
+            }
+            clearCompletionCleanupNotice(forSessionId: review.sessionId)
             if case .takenUnknownTime = plan.dose1, plan.dose2 == .unrecorded {
                 return .attentionRequired(message: "Dose changes saved. Without a Dose 1 time, Dose 2 reminders cannot be scheduled.")
             }
             return .success(message: "Dose changes saved.")
         }
-        alarmService.cancelAllAlarms()
-        guard repo.activeSessionId == review.sessionId, let first = repo.dose1TimeForReminders,
-              repo.dose2Time == nil, !repo.dose2Skipped else {
-            return .success(message: "Dose changes saved.")
-        }
-        if alarmService.dose2RemindersDisabled(sessionId: review.sessionId) {
-            return await disableDose1Reminders(sessionId: review.sessionId, dose1: first)
-        }
-        alarmService.allowDose2Reminders()
-        let target = first.addingTimeInterval(Double(repo.activeDoseTargetMinutes) * 60)
-        var failures: [String] = []
-        if target > dateProvider.now() {
-            let wake = await alarmService.scheduleDose2Alarm(at: target, dose1Time: first)
-            if let failure = wake.failure { failures.append(failure.userMessage) }
-        }
-        guard repo.activeSessionId == review.sessionId, repo.dose1TimeForReminders == first,
-              repo.dose2Time == nil, !repo.dose2Skipped else {
-            return .attentionRequired(message: "Dose changes saved. The active session changed during alarm reconciliation; review Tonight.")
-        }
-        let reminders = await alarmService.scheduleDose2Reminders(dose1Time: first)
-        if let failure = reminders.failure { failures.append(failure.userMessage) }
-        if !failures.isEmpty { return .attentionRequired(message: "Dose changes saved. \(failures.joined(separator: " "))") }
-        if target <= dateProvider.now() {
-            return .attentionRequired(message: "Dose changes saved. The original alarm time is past and was not replayed.")
-        }
-        return .success(message: "Dose changes saved and remaining reminders updated.")
+        return await reconcileEditedDose1(review, in: repo, saved: "Dose changes saved")
     }
 
     func saveHistoryDoseChange(_ change: HistoryDoseChange, review: HistoryRecordSnapshot,
                                confirmed: Bool, warningConfirmed: Bool) async -> ActionResult {
         guard let repo = sessionRepo else { return .blocked(reason: "Session store unavailable") }
         let wasActive = repo.activeSessionId == review.sessionId
-        if wasActive { await undoState?.invalidateForHistoryReview() }
         let result = repo.applyHistoryDoseChange(change, review: review, confirmed: confirmed, warningConfirmed: warningConfirmed)
         guard result.isCommitted else { return .retryRequired(message: result.failure?.detail ?? "History was not saved.") }
         guard wasActive else { return .success(message: "History record saved") }
+        guard repo.verifyMedicationForAction(), repo.activeSessionId == review.sessionId else {
+            return .attentionRequired(message: "Changes saved. Reload Tonight to verify your reminders.")
+        }
         cancelDose2Confirmation()
-        undoState?.dismiss()
-        alarmService.cancelAllAlarms()
-        guard repo.activeSessionId == review.sessionId, let first = repo.dose1TimeForReminders,
-              repo.dose2Time == nil, !repo.dose2Skipped else {
+        guard repo.dose1TimeForReminders != nil, repo.dose2Time == nil, !repo.dose2Skipped else {
+            alarmService.cancelAllAlarms()
             if let error = alarmService.lastSchedulingError { return .attentionRequired(message: "History saved. \(error)") }
             return .success(message: "History record saved")
         }
+        return await reconcileEditedDose1(review, in: repo, saved: "History saved")
+    }
+
+    private func reconcileEditedDose1(_ review: HistoryRecordSnapshot, in repo: SessionRepository, saved: String) async -> ActionResult {
+        let warning = ActionResult.attentionRequired(message: "\(saved). Reload Tonight to verify your reminders.")
+        guard repo.verifyMedicationForAction(), repo.activeSessionId == review.sessionId,
+              let first = repo.dose1TimeForReminders else { return warning }
         if alarmService.dose2RemindersDisabled(sessionId: review.sessionId) {
             return await disableDose1Reminders(sessionId: review.sessionId, dose1: first)
         }
-        alarmService.allowDose2Reminders()
-        let target = first.addingTimeInterval(Double(repo.activeDoseTargetMinutes) * 60)
-        var failures: [String] = []
-        if target > dateProvider.now() {
-            let wake = await alarmService.scheduleDose2Alarm(at: target, dose1Time: first)
-            if let failure = wake.failure { failures.append(failure.userMessage) }
-        }
-        guard repo.activeSessionId == review.sessionId, repo.dose1TimeForReminders == first,
-              repo.dose2Time == nil, !repo.dose2Skipped else {
-            return .attentionRequired(message: "History saved. The active session changed during alarm reconciliation; review Tonight.")
-        }
-        let reminders = await alarmService.scheduleDose2Reminders(dose1Time: first)
-        if let failure = reminders.failure { failures.append(failure.userMessage) }
-        if !failures.isEmpty { return .attentionRequired(message: "History saved. \(failures.joined(separator: " "))") }
+        let revision = repo.checkedActiveDoseEvents
+        guard let target = alarmService.stageEditedDose1Alarm(review, in: repo) else { return warning }
+        let report = await alarmService.reconcileSession(repo, reason: .manualRetry)
+        guard repo.verifyMedicationForAction(), repo.activeSessionId == review.sessionId,
+              repo.checkedActiveDoseEvents == revision, repo.dose1TimeForReminders == first,
+              repo.dose2Time == nil, !repo.dose2Skipped else { return warning }
+        let failures = [report.wakeResult, report.reminderResult].compactMap { $0.failure?.userMessage }
+        if !failures.isEmpty { return .attentionRequired(message: "\(saved). \(failures.joined(separator: " "))") }
         if target <= dateProvider.now() {
-            return .attentionRequired(message: "History saved. The original alarm time is past and was not replayed. Review Tonight's alarm status.")
+            return .attentionRequired(message: "\(saved). The original alarm time is past and was not replayed.")
         }
-        return .success(message: "History saved and remaining reminders updated")
+        return .success(message: "\(saved) and remaining reminders updated.")
     }
 
-    /// Re-arms remaining future Dose 2 alarm and window reminders after undoing Dose 2 or Skip on the active night.
-    /// Never replays past alarms and respects a session's explicit `No alarm` choice.
-    func reconcileActiveSessionRemindersAfterUndo(sessionId: String? = nil) async -> ActionResult {
-        guard let repo = sessionRepo else { return .blocked(reason: "Session store unavailable") }
-        repo.refreshForTimeChange()
-        let activeId = repo.activeSessionId
-        if let expected = sessionId, activeId != expected {
-            return .success(message: "Undo complete")
+    // Snooze spans a ledger write and a verified alarm change. A second command
+    // must not consume its receipt or snapshot a half-finished transition.
+    private var changingSnooze = false
+
+    func reconcileActiveSessionRemindersAfterUndo(sessionId: String? = nil, target: MedicationUndo? = nil,
+                                                   priorAlarm: AlarmService.OutcomeReminder? = nil) async -> ActionResult {
+        guard let repo = sessionRepo, let target, sessionId == target.sessionId, let priorAlarm else {
+            return .attentionRequired(message: "Undo saved. The prior alarm is unverified or already past. Check Tonight.")
         }
-        guard let first = repo.dose1TimeForReminders, repo.dose2Time == nil, !repo.dose2Skipped, !repo.checkInCompleted else {
-            return .success(message: "Undo complete")
+        changingSnooze = true
+        defer { changingSnooze = false }
+        if let warning = await alarmService.restoreOutcomeReminder(priorAlarm, for: target, in: repo) {
+            return .attentionRequired(message: "Undo saved. \(warning)")
         }
-        if let activeId, alarmService.dose2RemindersDisabled(sessionId: activeId) {
-            return .success(message: "Undo complete. No Dose 2 alarm is enabled for this session.")
-        }
-        alarmService.allowDose2Reminders()
-        let target = first.addingTimeInterval(Double(repo.activeDoseTargetMinutes) * 60)
-        var failures: [String] = []
-        if target > dateProvider.now() {
-            let wake = await alarmService.scheduleDose2Alarm(at: target, dose1Time: first)
-            if let failure = wake.failure { failures.append(failure.userMessage) }
-        }
-        guard repo.activeSessionId == activeId, repo.dose1TimeForReminders == first,
-              repo.dose2Time == nil, !repo.dose2Skipped else {
-            return .attentionRequired(message: "Undo saved, but the active session changed during alarm reconciliation. Review Tonight.")
-        }
-        let reminders = await alarmService.scheduleDose2Reminders(dose1Time: first)
-        if let failure = reminders.failure { failures.append(failure.userMessage) }
-        if !failures.isEmpty {
-            return .attentionRequired(message: "Undo saved. \(failures.joined(separator: " "))")
-        }
-        if target <= dateProvider.now() {
-            return .attentionRequired(message: "Undo saved. The original Dose 2 alarm time is already past and was not replayed.")
-        }
-        return .success(message: "Undo saved and remaining Dose 2 reminders restored")
+        return .success(message: "Undo saved")
+    }
+
+    /// Tonight can show the advisory in the same review as the explicit record button.
+    /// Other surfaces retain their independent work-warning response.
+    func reviewDose2OnTonight() async -> ActionResult {
+        sessionRepo?.refreshForTimeChange()
+        return await evaluateDose2(override: .none, acknowledgedWorkWarning: nil, reason: nil,
+                                   reasonNotes: nil, surface: .tonightButton, explicitlyConfirmed: false,
+                                   inlineWorkNotice: true)
     }
 
     func takeDose2(
@@ -519,10 +762,150 @@ final class DoseActionCoordinator: ObservableObject {
         )
     }
 
+    /// A single-use review for a reported exception, never permission to take a dose.
+    struct BedtimeDose2Review: Identifiable, Equatable {
+        let id = UUID()
+        let sessionId: String
+        let sessionDate: String
+        let dose1Time: Date
+        let openedAt: Date
+        let initialEarlier: Date?
+        let initialWake: Dose2WakeKind
+        let wasSkipped: Bool
+        let skipOnly: Bool
+        fileprivate let surface: RegistrationSurface
+        fileprivate let events: [StoredDoseEvent]
+        fileprivate let generation: UInt
+        fileprivate let schedule: WorkWakeSchedule?
+        fileprivate let target: Int
+
+        func warning(at occurrence: Date) -> WorkWakeWarning? {
+            schedule?.warning(sessionId: sessionId, sessionDate: sessionDate, dose1: dose1Time,
+                              now: occurrence, doseTargetMinutes: target, retrospective: true)
+        }
+    }
+
+    private var pendingBedtimeReview: BedtimeDose2Review?
+
+    func prepareBedtimeDose2Review(skipOnly: Bool = false, surface: RegistrationSurface = .tonightButton) -> BedtimeDose2Review? {
+        guard let repo = sessionRepo else { return nil }
+        repo.refreshForTimeChange()
+        let now = dateProvider.now()
+        guard let id = repo.activeSessionId, let date = repo.activeSessionDate,
+              let first = repo.dose1TimeForReminders, first < now,
+              repo.activeSessionEnd == nil, repo.wakeFinalTime == nil, !repo.checkInCompleted,
+              repo.dose2Time == nil, !skipOnly || !repo.dose2Skipped else { return nil }
+        let events = repo.fetchDoseEventsForActiveSession()
+        guard !events.isEmpty else { return nil }
+        let timing = MedicationTiming.classify(dose1: first, dose2: now)
+        guard skipOnly || repo.dose2Skipped || timing == .early || timing == .late else { return nil }
+        let review = BedtimeDose2Review(
+            sessionId: id, sessionDate: date, dose1Time: first, openedAt: now,
+            initialEarlier: nil, initialWake: .unknown, wasSkipped: repo.dose2Skipped, skipOnly: skipOnly, surface: surface,
+            events: events, generation: repo.dataResetGeneration,
+            schedule: skipOnly ? nil : try? repo.workWakeSchedule(), target: repo.activeDoseTargetMinutes)
+        pendingBedtimeReview = review
+        pendingDose2Confirmation = nil
+        return review
+    }
+
+    func cancelBedtimeDose2Review(_ review: BedtimeDose2Review) {
+        if pendingBedtimeReview == review { pendingBedtimeReview = nil }
+    }
+
+    private func consumeBedtimeReview(_ review: BedtimeDose2Review) -> Bool {
+        guard pendingBedtimeReview == review, let repo = sessionRepo else { return false }
+        pendingBedtimeReview = nil
+        repo.refreshForTimeChange()
+        return repo.dataResetGeneration == review.generation &&
+            repo.activeSessionId == review.sessionId && repo.activeSessionDate == review.sessionDate &&
+            repo.dose1TimeForReminders == review.dose1Time && repo.activeSessionEnd == nil &&
+            repo.wakeFinalTime == nil && !repo.checkInCompleted && repo.dose2Time == nil &&
+            repo.dose2Skipped == review.wasSkipped && repo.fetchDoseEventsForActiveSession() == review.events
+    }
+
+    func markBedtimeDose2Missed(_ review: BedtimeDose2Review) async -> ActionResult {
+        guard consumeBedtimeReview(review), !review.wasSkipped else {
+            return .blocked(reason: "This review expired. Reopen Tonight to check the current record.")
+        }
+        return await skipDose(surface: review.surface)
+    }
+
+    func confirmBedtimeDose2(_ review: BedtimeDose2Review, occurrence: Date? = nil,
+                             wakeMethod: Dose2WakeKind? = nil, warning: WorkWakeWarning? = nil) async -> ActionResult {
+        guard consumeBedtimeReview(review), !review.skipOnly, let repo = sessionRepo else {
+            return .blocked(reason: "This review expired. Reopen Tonight to check the current record.")
+        }
+        let now = dateProvider.now()
+        let actual = occurrence ?? now
+        guard actual.timeIntervalSince1970.isFinite, actual > review.dose1Time, actual <= now else {
+            return .blocked(reason: "Choose a time after Dose 1 and no later than now.")
+        }
+        guard MedicationTiming.classify(dose1: review.dose1Time, dose2: now)
+                == MedicationTiming.classify(dose1: review.dose1Time, dose2: review.openedAt) else {
+            return .blocked(reason: "The window changed. Reopen Tonight to check the timing.")
+        }
+        guard let schedule = try? repo.workWakeSchedule(), review.schedule != nil,
+              review.warning(at: actual) == warning,
+              schedule.warning(sessionId: review.sessionId, sessionDate: review.sessionDate,
+                               dose1: review.dose1Time, now: actual, doseTargetMinutes: repo.activeDoseTargetMinutes,
+                               retrospective: true) == warning else {
+            return .blocked(reason: "Your work schedule needs review. Reopen Tonight before recording.")
+        }
+        return await recordOccurrence(at: actual, decisionTime: now, warningConfirmed: true,
+                                      acknowledgedWorkWarning: warning, surface: review.surface, wakeMethod: wakeMethod)
+    }
+
+    func isDose2ConfirmationActive(_ confirmation: Dose2Confirmation) -> Bool {
+        pendingDose2Confirmation == confirmation
+    }
+
     func cancelDose2Confirmation(_ confirmation: Dose2Confirmation? = nil) {
+        if confirmation == nil { pendingBedtimeReview = nil }
         if confirmation == nil || pendingDose2Confirmation == confirmation {
             pendingDose2Confirmation = nil
         }
+    }
+
+    /// Transfers an active in-window confirmation to the three-second hold review
+    /// when the user picks an outside-window earlier time. Consumes ordinary consent.
+    func transitionToOutsideWindowReview(
+        from confirmation: Dose2Confirmation,
+        occurrence: Date,
+        wakeMethod: Dose2WakeKind = .unknown
+    ) -> BedtimeDose2Review? {
+        guard pendingDose2Confirmation == confirmation, let repo = sessionRepo else { return nil }
+        repo.refreshForTimeChange()
+        let now = dateProvider.now()
+        guard !repo.lastStorageReadFailed, !repo.isDose1TimeUnknown,
+              let id = repo.activeSessionId, id == confirmation.sessionId,
+              let date = repo.activeSessionDate,
+              let first = repo.dose1TimeForReminders, first == confirmation.dose1Time,
+              repo.activeSessionEnd == nil, repo.wakeFinalTime == nil, !repo.checkInCompleted,
+              repo.dose2Time == nil, !repo.dose2Skipped else {
+            pendingDose2Confirmation = nil
+            return nil
+        }
+        guard occurrence.timeIntervalSince1970.isFinite,
+              occurrence > first,
+              occurrence <= now else {
+            return nil
+        }
+        let timing = MedicationTiming.classify(dose1: first, dose2: occurrence)
+        guard timing == .early || timing == .late else { return nil }
+        let events = repo.fetchDoseEventsForActiveSession()
+        guard !events.isEmpty else { return nil }
+        pendingDose2Confirmation = nil
+        let review = BedtimeDose2Review(
+            sessionId: id, sessionDate: date, dose1Time: first, openedAt: now,
+            initialEarlier: occurrence, initialWake: wakeMethod, wasSkipped: false, skipOnly: false,
+            surface: confirmation.surface, events: events,
+            generation: repo.dataResetGeneration,
+            schedule: try? repo.workWakeSchedule(),
+            target: repo.activeDoseTargetMinutes
+        )
+        pendingBedtimeReview = review
+        return review
     }
 
     func confirmDose2(
@@ -533,17 +916,27 @@ final class DoseActionCoordinator: ObservableObject {
         guard pendingDose2Confirmation == confirmation else {
             return .blocked(reason: "This confirmation expired. Reopen Record Dose 2 and review it again.")
         }
-        // Consume before any suspension: duplicate taps cannot replay consent.
-        pendingDose2Confirmation = nil
         sessionRepo?.refreshForTimeChange()
-        guard let repository = sessionRepo,
+        guard let repository = sessionRepo, !repository.lastStorageReadFailed, !repository.isDose1TimeUnknown,
               repository.activeSessionId == confirmation.sessionId,
-              repository.dose1Time == confirmation.dose1Time,
+              repository.dose1TimeForReminders == confirmation.dose1Time,
+              repository.activeSessionEnd == nil, repository.wakeFinalTime == nil, !repository.checkInCompleted,
               repository.dose2Time == nil, !repository.dose2Skipped else {
+            pendingDose2Confirmation = nil
             return .blocked(reason: "The session changed. Review the current record before confirming Dose 2.")
         }
         if let occurrence {
             let now = dateProvider.now()
+            let currentTiming = MedicationTiming.classify(dose1: confirmation.dose1Time, dose2: now)
+            guard currentTiming == .inWindow else {
+                pendingDose2Confirmation = nil
+                let message = currentTiming == .late
+                    ? "The Dose 2 window has ended. Record a dose that already occurred, or mark it missed."
+                    : "The Dose 2 window changed. Close and review Record Dose 2 again."
+                return .blocked(reason: message)
+            }
+            // Prevalidate correctable earlier-time errors before consuming single-use consent,
+            // and never allow an in-window confirmation to bypass the 3-second hold.
             guard occurrence.timeIntervalSince1970.isFinite,
                   occurrence <= now,
                   occurrence > confirmation.dose1Time else {
@@ -551,13 +944,27 @@ final class DoseActionCoordinator: ObservableObject {
             }
             let timing = MedicationTiming.classify(dose1: confirmation.dose1Time, dose2: occurrence)
             guard timing == .inWindow else {
-                return .blocked(reason: "That time is outside the Dose 2 window. Use Resolve Dose 2 or History for outside-window times.")
+                return .blocked(reason: "That time is outside the Dose 2 window. Check the time you took it. Recording it requires a 3-second hold.")
             }
+            guard let date = repository.activeSessionDate,
+                  let schedule = try? repository.workWakeSchedule() else {
+                pendingDose2Confirmation = nil
+                return .retryRequired(message: "Your work schedule could not be read. Reopen Tonight and retry.")
+            }
+            let notice = schedule.warning(sessionId: confirmation.sessionId, sessionDate: date,
+                                          dose1: confirmation.dose1Time, now: occurrence,
+                                          doseTargetMinutes: repository.activeDoseTargetMinutes)
+            if let notice, notice != confirmation.workWarning {
+                pendingDose2Confirmation = nil
+                return .needsConfirm(.workWake(notice))
+            }
+            // Consume before any suspension: duplicate taps cannot replay consent.
+            pendingDose2Confirmation = nil
             return await performDose2(
                 at: occurrence,
                 eventName: "Dose 2",
                 isLate: false,
-                workWarning: confirmation.workWarning,
+                workWarning: notice,
                 isEarly: false,
                 entryMode: .retrospective,
                 recordedAt: now,
@@ -567,6 +974,8 @@ final class DoseActionCoordinator: ObservableObject {
                 wakeMethod: wakeMethod
             )
         }
+        // Consume before any suspension: duplicate taps cannot replay consent.
+        pendingDose2Confirmation = nil
         return await evaluateDose2(
             override: confirmation.override,
             acknowledgedWorkWarning: confirmation.workWarning,
@@ -579,7 +988,10 @@ final class DoseActionCoordinator: ObservableObject {
         let id = UUID()
         let sessionId: String
         let dose2Time: Date
+        let dose2TimeUnknown: Bool
         let surface: RegistrationSurface
+        fileprivate let events: [DoseCore.StoredDoseEvent]
+        fileprivate let generation: UInt
     }
 
     private var pendingExtraDoseConfirmation: ExtraDoseConfirmation?
@@ -587,8 +999,15 @@ final class DoseActionCoordinator: ObservableObject {
     func prepareExtraDoseConfirmation(surface: RegistrationSurface = .tonightButton) -> ExtraDoseConfirmation? {
         guard let repo = sessionRepo else { return nil }
         repo.refreshForTimeChange()
-        guard let sessionId = repo.activeSessionId, let dose2Time = repo.dose2Time else { return nil }
-        let token = ExtraDoseConfirmation(sessionId: sessionId, dose2Time: dose2Time, surface: surface)
+        guard !repo.lastStorageReadFailed, let sessionId = repo.activeSessionId, let dose2Time = repo.dose2Time else { return nil }
+        let token = ExtraDoseConfirmation(
+            sessionId: sessionId,
+            dose2Time: dose2Time,
+            dose2TimeUnknown: repo.isDose2TimeUnknown,
+            surface: surface,
+            events: repo.fetchDoseEventsForActiveSession(),
+            generation: repo.dataResetGeneration
+        )
         pendingExtraDoseConfirmation = token
         return token
     }
@@ -609,9 +1028,12 @@ final class DoseActionCoordinator: ObservableObject {
         }
         pendingExtraDoseConfirmation = nil
         sessionRepo?.refreshForTimeChange()
-        guard let repo = sessionRepo,
+        guard let repo = sessionRepo, !repo.lastStorageReadFailed,
               repo.activeSessionId == confirmation.sessionId,
-              repo.dose2Time == confirmation.dose2Time else {
+              repo.dose2Time == confirmation.dose2Time,
+              repo.isDose2TimeUnknown == confirmation.dose2TimeUnknown,
+              repo.dataResetGeneration == confirmation.generation,
+              repo.fetchDoseEventsForActiveSession() == confirmation.events else {
             return .blocked(reason: "The session changed. Review Tonight before recording an extra dose.")
         }
         return await performExtraDose(
@@ -629,13 +1051,20 @@ final class DoseActionCoordinator: ObservableObject {
         reasonNotes: String?,
         surface: RegistrationSurface,
         explicitlyConfirmed: Bool,
-        wakeMethod: Dose2WakeKind? = nil
+        wakeMethod: Dose2WakeKind? = nil,
+        inlineWorkNotice: Bool = false
     ) async -> ActionResult {
         let sig = DoseSignpost.begin(.takeDose2, "override=\(override),surface=\(surface.rawValue)")
         defer { DoseSignpost.end(.takeDose2, sig) }
 
-        guard sessionRepo != nil else {
-            return .blocked(reason: "Session store unavailable")
+        guard let activeRepo = sessionRepo, !activeRepo.lastStorageReadFailed else {
+            return .blocked(reason: "Medication records are unavailable. Reload Tonight before continuing.")
+        }
+
+        // P0-01: An unknown-time Dose 1 carries only a synthetic ordering anchor and must never
+        // drive prospective window eligibility or one-tap in-window Dose 2 registration.
+        if activeRepo.isDose1TimeUnknown && activeRepo.dose2Time == nil && !activeRepo.dose2Skipped {
+            return .blocked(reason: "Dose 1 was logged without a confirmed time. Use Edit tonight's doses to review Dose 1 or record Dose 2.")
         }
 
         let decisionTime = dateProvider.now()
@@ -650,16 +1079,18 @@ final class DoseActionCoordinator: ObservableObject {
         ) {
         case .allowed:
             var workWarning: WorkWakeWarning?
-            if input.dose2Time == nil, let first = input.dose1Time, let repo = sessionRepo,
+            if !input.hasDose2, let first = input.measurableDose1Time, let repo = sessionRepo,
                let identity = repo.activeSessionId, let sessionDate = repo.activeSessionDate {
                 do {
                     workWarning = try repo.workWakeSchedule().warning(sessionId: identity, sessionDate: sessionDate, dose1: first, now: decisionTime, doseTargetMinutes: repo.activeDoseTargetMinutes)
                 } catch {
                     return .retryRequired(message: "Your work schedule could not be read. Review it in Weekly Schedule and retry.")
                 }
-                if let warning = workWarning, warning != acknowledgedWorkWarning { return .needsConfirm(.workWake(warning)) }
+                if let warning = workWarning, warning != acknowledgedWorkWarning, !inlineWorkNotice {
+                    return .needsConfirm(.workWake(warning))
+                }
             }
-            if input.dose2Time != nil {
+            if input.hasDose2 {
                 guard override == .extraDoseConfirmed else {
                     return .needsConfirm(.extraDose)
                 }
@@ -673,7 +1104,7 @@ final class DoseActionCoordinator: ObservableObject {
             // The early path already has a warning and an explicit hold-to-confirm
             // screen. Ordinary in-window requests have no such consent yet.
             if !explicitlyConfirmed && override != .earlyConfirmed {
-                guard let sessionId = sessionRepo?.activeSessionId, let firstDose = input.dose1Time else {
+                guard let sessionId = sessionRepo?.activeSessionId, let firstDose = input.measurableDose1Time else {
                     return .blocked(reason: "Reload the current session before recording Dose 2.")
                 }
                 let confirmation = Dose2Confirmation(
@@ -681,6 +1112,7 @@ final class DoseActionCoordinator: ObservableObject {
                     workWarning: workWarning, reason: reason, reasonNotes: reasonNotes,
                     surface: surface
                 )
+                pendingBedtimeReview = nil
                 pendingDose2Confirmation = confirmation
                 return .needsConfirm(.dose2Record(confirmation))
             }
@@ -728,11 +1160,20 @@ final class DoseActionCoordinator: ObservableObject {
         surface: RegistrationSurface = .tonightButton,
         wakeMethod: Dose2WakeKind? = nil
     ) async -> ActionResult {
-        guard sessionRepo != nil else {
-            return .blocked(reason: "Session store unavailable")
+        await recordOccurrence(at: occurrenceTime, decisionTime: dateProvider.now(), warningConfirmed: warningConfirmed,
+                               acknowledgedWorkWarning: acknowledgedWorkWarning, reason: reason, reasonNotes: reasonNotes,
+                               surface: surface, wakeMethod: wakeMethod)
+    }
+
+    private func recordOccurrence(
+        at occurrenceTime: Date, decisionTime: Date, warningConfirmed: Bool,
+        acknowledgedWorkWarning: WorkWakeWarning?, reason: String? = nil, reasonNotes: String? = nil,
+        surface: RegistrationSurface, wakeMethod: Dose2WakeKind?
+    ) async -> ActionResult {
+        guard let repository = sessionRepo, repository.verifyMedicationForAction() else {
+            return .blocked(reason: "Medication records are unavailable. Reload Tonight before continuing.")
         }
 
-        let decisionTime = dateProvider.now()
         let input = registrationInput(surface: surface, at: decisionTime)
 
         switch DoseRegistrationPolicy.evaluateRetrospectiveDose2(
@@ -742,7 +1183,28 @@ final class DoseActionCoordinator: ObservableObject {
             warningConfirmed: warningConfirmed
         ) {
         case .allowed:
-            guard let dose1Time = input.dose1Time else {
+            if input.dose1TimeUnknown || input.windowPhase == .dose1TimeUnknown {
+                guard let sessionDate = repository.activeSessionDate else {
+                    return .blocked(reason: "Reload the current session before recording Dose 2.")
+                }
+                let bounds = repository.treatmentNightEstimateBounds(for: sessionDate, now: decisionTime)
+                guard bounds.contains(occurrenceTime) else {
+                    return .blocked(reason: "Choose a Dose 2 time within this treatment night.")
+                }
+                return await performDose2(
+                    at: occurrenceTime,
+                    eventName: "Dose 2 (Recorded Later)",
+                    isLate: false,
+                    workWarning: nil,
+                    isEarly: false,
+                    entryMode: .retrospective,
+                    recordedAt: decisionTime,
+                    reason: reason,
+                    reasonNotes: reasonNotes,
+                    surface: surface, wakeMethod: wakeMethod
+                )
+            }
+            guard let dose1Time = input.measurableDose1Time else {
                 return .blocked(reason: "Add the missing Dose 1 record first")
             }
             var workWarning: WorkWakeWarning?
@@ -792,14 +1254,16 @@ final class DoseActionCoordinator: ObservableObject {
         let sig = DoseSignpost.begin(.snooze)
         defer { DoseSignpost.end(.snooze, sig) }
 
-        guard let sessionRepo else {
-            return .blocked(reason: "Session store unavailable")
+        guard let sessionRepo, sessionRepo.verifyMedicationForAction(), !sessionRepo.isDose1TimeUnknown else {
+            return .blocked(reason: "Review the current medication record and Dose 1 time before continuing.")
         }
 
         let decisionTime = dateProvider.now()
+        let policyConfig = DoseCore.DoseWindowConfig(maxSnoozes: alarmService.maxSnoozesAllowed)
         switch DoseRegistrationPolicy.evaluateSnooze(
-            input: registrationInput(surface: surface, at: decisionTime),
-            at: decisionTime
+            input: registrationInput(surface: surface, at: decisionTime, config: policyConfig),
+            at: decisionTime,
+            config: policyConfig
         ) {
         case .allowed:
             break
@@ -809,20 +1273,33 @@ final class DoseActionCoordinator: ObservableObject {
             return .blocked(reason: reason)
         }
 
-        guard let dose1Time = sessionRepo.dose1Time else {
-            return .blocked(reason: "Take Dose 1 first")
+        guard let dose1Time = sessionRepo.dose1TimeForReminders else {
+            return .blocked(
+                reason: sessionRepo.dose1Time == nil
+                    ? "No Dose 1 is recorded for this session."
+                    : "Review the Dose 1 time before snoozing reminders."
+            )
         }
-
-        guard sessionRepo.dose1TimeForReminders != nil else {
-            return .blocked(reason: "Review the Dose 1 time before snoozing reminders.")
+        guard !changingSnooze, alarmService.canStartSnooze(in: sessionRepo) else {
+            return .blocked(reason: "Check the current alarm in Tonight before snoozing again.")
         }
+        changingSnooze = true
+        defer { changingSnooze = false }
+        let undoRegistration = undoState?.registrationID
         let snoozeMutation = sessionRepo.incrementSnoozeMutationIfActive()
         guard snoozeMutation.isCommitted else {
             return retryResult(snoozeMutation, action: "Snooze")
         }
 
-        guard let newTime = await alarmService.snoozeAlarm(dose1Time: dose1Time) else {
-            let rollbackResult = sessionRepo.decrementSnoozeCount()
+        guard !sessionRepo.lastStorageReadFailed else {
+            return .attentionRequired(message: "Snooze was recorded. Reload Tonight to verify the alarm.")
+        }
+        let firstID = sessionRepo.checkedActiveDoseEvents.first { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 }?.id
+        guard let newTime = await alarmService.snoozeAlarm(dose1Time: dose1Time, receipt: snoozeMutation.receipt, dose1EventID: firstID) else {
+            guard let target = sessionRepo.medicationUndo, target.eventID == snoozeMutation.receipt?.eventID else {
+                return .attentionRequired(message: "Snooze changed during alarm setup. Review Tonight.")
+            }
+            let rollbackResult = sessionRepo.undoMedication(target)
             if !rollbackResult.isCommitted {
                 return retryResult(
                     rollbackResult,
@@ -832,9 +1309,11 @@ final class DoseActionCoordinator: ObservableObject {
             return .blocked(reason: "No alarm available to snooze")
         }
 
-        undoState?.register(.snooze(minutes: alarmService.snoozeDurationMinutes))
+        if alarmService.canOfferSnoozeUndo {
+            undoState?.register(.snooze(minutes: alarmService.snoozeDurationMinutes), receipt: snoozeMutation.receipt, in: sessionRepo, expected: undoRegistration)
+        }
         let formatted = newTime.formatted(date: .omitted, time: .shortened)
-        coordinatorLog.info("Snoozed to \(formatted, privacy: .public) from \(surface.rawValue, privacy: .public)")
+        coordinatorLog.info("Snoozed to \(formatted, privacy: .private) from \(surface.rawValue, privacy: .private)")
         playHaptic(.action)
         return .success(message: "✓ Snoozed to \(formatted)")
     }
@@ -850,8 +1329,8 @@ final class DoseActionCoordinator: ObservableObject {
         let sig = DoseSignpost.begin(.skipDose)
         defer { DoseSignpost.end(.skipDose, sig) }
 
-        guard let sessionRepo else {
-            return .blocked(reason: "Session store unavailable")
+        guard let sessionRepo, sessionRepo.verifyMedicationForAction(), !sessionRepo.isDose1TimeUnknown else {
+            return .blocked(reason: "Review the current medication record and Dose 1 time before continuing.")
         }
 
         let decisionTime = dateProvider.now()
@@ -871,20 +1350,25 @@ final class DoseActionCoordinator: ObservableObject {
             return .needsConfirm(.skipDose(surface: surface))
         }
 
+        guard !changingSnooze else { return .blocked(reason: "Alarm update in progress. Try again in a moment.") }
         let diagnosticActionId = UUID().uuidString
         let diagnosticSessionId = sessionRepo.currentSessionIdString()
-        await DiagnosticLogger.shared.logDoseAction(
+        // Do not suspend between the final consent check and the SQLite transaction.
+        async let attempted: Void = DiagnosticLogger.shared.logDoseAction(
             .doseActionAttempted,
             sessionId: diagnosticSessionId,
             actionId: diagnosticActionId,
             action: "dose2_skip",
             surface: surface.rawValue
         )
+        let undoRegistration = undoState?.registrationID
+        var priorAlarm = alarmService.captureOutcomeReminder(in: sessionRepo)
         let mutationResult = sessionRepo.skipDose2(
             reason: reason,
             reasonNotes: reasonNotes,
             surface: surface
         )
+        await attempted
         await logDoseMutationResult(
             mutationResult,
             sessionId: diagnosticSessionId,
@@ -895,20 +1379,49 @@ final class DoseActionCoordinator: ObservableObject {
         guard mutationResult.isCommitted else {
             return retryResult(mutationResult, action: "Dose 2 skip")
         }
+        let committedSessionId = mutationResult.receipt?.sessionId ?? diagnosticSessionId
+        let committedSessionDate = mutationResult.receipt?.sessionDate ?? sessionRepo.activeSessionDate ?? sessionRepo.currentSessionKey
+        let committedEventId = mutationResult.receipt?.eventID
+        guard sessionRepo.verifyMedicationForAction() else {
+            let message = "Dose 2 skipped (not taken). Reminder cancellation could not be verified. Reload Tonight and retry reminder check. Do not log a dose."
+            publishCompletionCleanupNotice(
+                sessionId: committedSessionId,
+                sessionDate: committedSessionDate,
+                doseEventId: committedEventId,
+                outcome: .skipped,
+                message: message
+            )
+            return .attentionRequired(message: message)
+        }
         let reminders = await alarmService.completeDose2Reminders(
-            sessionId: mutationResult.receipt?.sessionId ?? diagnosticSessionId,
-            activeSessionId: { sessionRepo.activeSessionId })
+            sessionId: committedSessionId,
+            activeSessionId: {
+                sessionRepo.checkedActiveDoseEvents.contains { $0.id == committedEventId } ? sessionRepo.activeSessionId : nil
+            })
+        priorAlarm?.needsCleanup = reminders != .cancelled
 
         eventLogger?.logEvent(
             name: "Skip Dose 2", color: .orange,
             cooldownSeconds: 3600 * 8, persist: false
         )
 
-        undoState?.register(.skipDose(sequence: 2, reason: reason))
+        undoState?.register(.skipDose(sequence: 2, reason: reason), receipt: mutationResult.receipt, in: sessionRepo,
+                            expected: undoRegistration, priorAlarm: priorAlarm)
         playHaptic(.action)
 
-        coordinatorLog.info("Dose 2 skipped via coordinator from \(surface.rawValue, privacy: .public)")
-        if let warning = reminders.warning { return .attentionRequired(message: "Dose 2 skipped (not taken). \(warning)") }
+        coordinatorLog.info("Dose 2 skipped via coordinator from \(surface.rawValue, privacy: .private)")
+        if let warning = reminders.warning {
+            let message = "Dose 2 skipped (not taken). \(warning) Do not log a dose."
+            publishCompletionCleanupNotice(
+                sessionId: committedSessionId,
+                sessionDate: committedSessionDate,
+                doseEventId: committedEventId,
+                outcome: .skipped,
+                message: message
+            )
+            return .attentionRequired(message: message)
+        }
+        clearCompletionCleanupNotice(forSessionId: committedSessionId)
         return .success(message: reminders == .cancelled ? "Dose 2 skipped. Dose reminders cancelled." : "Dose 2 skipped.")
     }
 
@@ -931,16 +1444,20 @@ final class DoseActionCoordinator: ObservableObject {
             return .blocked(reason: "Session store unavailable")
         }
 
+        guard !changingSnooze else { return .blocked(reason: "Alarm update in progress. Try again in a moment.") }
         let diagnosticActionId = UUID().uuidString
         let diagnosticSessionId = sessionRepo.currentSessionIdString()
         let diagnosticAction = isEarly ? "dose2_early" : (isLate ? "dose2_late" : "dose2")
-        await DiagnosticLogger.shared.logDoseAction(
+        // Do not suspend between the final consent check and the SQLite transaction.
+        async let attempted: Void = DiagnosticLogger.shared.logDoseAction(
             .doseActionAttempted,
             sessionId: diagnosticSessionId,
             actionId: diagnosticActionId,
             action: diagnosticAction,
             surface: surface.rawValue
         )
+        let undoRegistration = undoState?.registrationID
+        var priorAlarm = alarmService.captureOutcomeReminder(in: sessionRepo)
         let mutationResult = sessionRepo.setDose2Time(
             decisionTime,
             isEarly: isEarly,
@@ -952,6 +1469,7 @@ final class DoseActionCoordinator: ObservableObject {
             reason: reason,
             reasonNotes: reasonNotes, wakeMethod: wakeMethod
         )
+        await attempted
         await logDoseMutationResult(
             mutationResult,
             sessionId: diagnosticSessionId,
@@ -963,9 +1481,26 @@ final class DoseActionCoordinator: ObservableObject {
             return retryResult(mutationResult, action: eventName)
         }
 
+        let committedSessionId = mutationResult.receipt?.sessionId ?? diagnosticSessionId
+        let committedSessionDate = mutationResult.receipt?.sessionDate ?? sessionRepo.activeSessionDate ?? sessionRepo.currentSessionKey
+        let committedEventId = mutationResult.receipt?.eventID
+        guard sessionRepo.verifyMedicationForAction() else {
+            let message = "\(eventName) recorded. Reminder cancellation could not be verified. Reload Tonight and retry reminder check. Do not log the dose again."
+            publishCompletionCleanupNotice(
+                sessionId: committedSessionId,
+                sessionDate: committedSessionDate,
+                doseEventId: committedEventId,
+                outcome: .taken(eventName: eventName),
+                message: message
+            )
+            return .attentionRequired(message: message)
+        }
         let reminders = await alarmService.completeDose2Reminders(
-            sessionId: mutationResult.receipt?.sessionId ?? diagnosticSessionId,
-            activeSessionId: { sessionRepo.activeSessionId })
+            sessionId: committedSessionId,
+            activeSessionId: {
+                sessionRepo.checkedActiveDoseEvents.contains { $0.id == committedEventId } ? sessionRepo.activeSessionId : nil
+            })
+        priorAlarm?.needsCleanup = reminders != .cancelled
 
         eventLogger?.logEvent(
             name: eventName,
@@ -974,13 +1509,25 @@ final class DoseActionCoordinator: ObservableObject {
             persist: false
         )
 
-        undoState?.register(.takeDose2(at: decisionTime))
+        undoState?.register(.takeDose2(at: decisionTime), receipt: mutationResult.receipt, in: sessionRepo,
+                            expected: undoRegistration, priorAlarm: priorAlarm)
 
         playHaptic(.dose)
         playConfirmationSound()
 
-        coordinatorLog.info("\(eventName, privacy: .public) logged via coordinator")
-        if let warning = reminders.warning { return .attentionRequired(message: "\(eventName) recorded. \(warning) Do not log the dose again.") }
+        coordinatorLog.info("\(eventName, privacy: .private) logged via coordinator")
+        if let warning = reminders.warning {
+            let message = "\(eventName) recorded. \(warning) Do not log the dose again."
+            publishCompletionCleanupNotice(
+                sessionId: committedSessionId,
+                sessionDate: committedSessionDate,
+                doseEventId: committedEventId,
+                outcome: .taken(eventName: eventName),
+                message: message
+            )
+            return .attentionRequired(message: message)
+        }
+        clearCompletionCleanupNotice(forSessionId: committedSessionId)
         return .success(message: reminders == .cancelled ? "\(eventName) recorded. Dose reminders cancelled." : "\(eventName) recorded.")
     }
 
@@ -996,7 +1543,8 @@ final class DoseActionCoordinator: ObservableObject {
 
         let diagnosticActionId = UUID().uuidString
         let diagnosticSessionId = sessionRepo.currentSessionIdString()
-        await DiagnosticLogger.shared.logDoseAction(
+        // Do not suspend between the final consent check and the SQLite transaction.
+        async let attempted: Void = DiagnosticLogger.shared.logDoseAction(
             .doseActionAttempted,
             sessionId: diagnosticSessionId,
             actionId: diagnosticActionId,
@@ -1010,6 +1558,7 @@ final class DoseActionCoordinator: ObservableObject {
             reason: reason,
             reasonNotes: reasonNotes
         )
+        await attempted
         await logDoseMutationResult(
             mutationResult,
             sessionId: diagnosticSessionId,
@@ -1036,19 +1585,24 @@ final class DoseActionCoordinator: ObservableObject {
 
     private func registrationInput(
         surface: RegistrationSurface,
-        at decisionTime: Date
+        at decisionTime: Date,
+        config: DoseCore.DoseWindowConfig = DoseCore.DoseWindowConfig()
     ) -> DoseRegistrationInput {
-        let dose1Time = sessionRepo?.dose1Time
-        let dose2Time = sessionRepo?.dose2Time
+        let dose1TimeUnknown = sessionRepo?.isDose1TimeUnknown ?? false
+        let dose2TimeUnknown = sessionRepo?.isDose2TimeUnknown ?? false
+        let dose1Time = dose1TimeUnknown ? nil : sessionRepo?.dose1Time
+        let dose2Time = dose2TimeUnknown ? nil : sessionRepo?.dose2Time
         let dose2Skipped = sessionRepo?.dose2Skipped ?? false
         let snoozeCount = sessionRepo?.snoozeCount ?? 0
-        let context = DoseWindowCalculator(now: { decisionTime }).context(
+        let context = DoseWindowCalculator(config: config, now: { decisionTime }).context(
             dose1At: dose1Time,
             dose2TakenAt: dose2Time,
             dose2Skipped: dose2Skipped,
             snoozeCount: snoozeCount,
             wakeFinalAt: sessionRepo?.wakeFinalTime,
-            checkInCompleted: sessionRepo?.checkInCompleted ?? false
+            checkInCompleted: sessionRepo?.checkInCompleted ?? false,
+            dose1TimeUnknown: dose1TimeUnknown,
+            dose2TimeUnknown: dose2TimeUnknown
         )
         return DoseRegistrationInput(
             dose1Time: dose1Time,
@@ -1056,7 +1610,9 @@ final class DoseActionCoordinator: ObservableObject {
             dose2Skipped: dose2Skipped,
             snoozeCount: snoozeCount,
             windowPhase: context.phase,
-            surface: surface
+            surface: surface,
+            dose1TimeUnknown: dose1TimeUnknown,
+            dose2TimeUnknown: dose2TimeUnknown
         )
     }
 
@@ -1106,7 +1662,7 @@ final class DoseActionCoordinator: ObservableObject {
     }
 
     private func remainingMinutesToWindowOpen(at decisionTime: Date) -> Int {
-        guard let dose1Time = sessionRepo?.dose1Time else { return 0 }
+        guard let dose1Time = sessionRepo?.measurableDose1Time else { return 0 }
         let windowOpen = dose1Time.addingTimeInterval(150 * 60)
         let remaining = windowOpen.timeIntervalSince(decisionTime)
         return max(1, Int(ceil(remaining / 60)))
@@ -1249,6 +1805,48 @@ struct DoseActionFeedbackBanner: View {
         case .warning, .blocked:
             return .orange
         }
+    }
+}
+
+@available(iOS 15.0, *)
+struct DoseCompletionCleanupBanner: View {
+    let notice: DoseActionCoordinator.DoseCompletionCleanupNotice
+    let onRetry: () -> Void
+    @ObservedObject private var themeManager = ThemeManager.shared
+
+    var body: some View {
+        let theme = themeManager.currentTheme
+        VStack(alignment: .leading, spacing: 8) {
+            Label(notice.title, systemImage: "exclamationmark.triangle.fill")
+                .font(.subheadline.bold())
+                .foregroundColor(theme.warningBannerTitleColor)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("tonight-completion-cleanup-title")
+            Text(notice.message)
+                .font(.footnote)
+                .foregroundColor(theme.warningBannerBodyColor)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("tonight-completion-cleanup-message")
+            Button(notice.isRetrying ? "Checking reminders…" : "Retry reminder check", action: onRetry)
+                .buttonStyle(.bordered)
+                .disabled(notice.isRetrying)
+                .accessibilityIdentifier("tonight-retry-completion-cleanup")
+                .accessibilityHint("Rechecks the saved session and retries cancelling Dose 2 reminders without recording another dose.")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(theme.warningBannerBackground)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(theme == .night ? Color.clear : Color.orange.opacity(0.12))
+                )
+        )
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.warningBannerBorder, lineWidth: 1))
+        .cornerRadius(10)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("tonight-completion-cleanup-warning")
     }
 }
 #endif

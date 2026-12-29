@@ -1,0 +1,129 @@
+[
+  {
+    "commandId": "10000000-0000-0000-0000-000000000001",
+    "expectation": {
+      "dose2Recorded": false,
+      "dose2Skipped": false,
+      "sessionDate": "2026-12-23",
+      "sessionId": "session-golden-1",
+      "snapshotRevision": 42,
+      "snoozeCount": 0
+    },
+    "issuedAt": 1798073100,
+    "kind": "logSleepEvent",
+    "occurredAt": 1798073100,
+    "payload": {
+      "sleepEvent": {
+        "_0": "bathroom"
+      }
+    },
+    "schemaVersion": 1
+  },
+  {
+    "commandId": "10000000-0000-0000-0000-000000000002",
+    "expectation": {
+      "dose2Recorded": false,
+      "dose2Skipped": false
+    },
+    "issuedAt": 1798073102,
+    "kind": "undoSleepEvent",
+    "payload": {
+      "undoSleepEvent": {
+        "targetCommandId": "10000000-0000-0000-0000-000000000001"
+      }
+    },
+    "schemaVersion": 1
+  },
+  {
+    "commandId": "10000000-0000-0000-0000-000000000003",
+    "expectation": {
+      "dose2Recorded": false,
+      "dose2Skipped": false,
+      "sessionDate": "2026-12-23",
+      "snapshotRevision": 1
+    },
+    "issuedAt": 1798063200,
+    "kind": "confirmDose1",
+    "payload": {
+      "dose1": {
+        "reminder": {
+          "interval": {
+            "minutes": 180
+          }
+        }
+      }
+    },
+    "schemaVersion": 1
+  },
+  {
+    "commandId": "10000000-0000-0000-0000-000000000004",
+    "expectation": {
+      "dose1Time": 1798063200,
+      "dose2Recorded": false,
+      "dose2Skipped": false,
+      "sessionDate": "2026-12-23",
+      "sessionId": "session-golden-1",
+      "snapshotRevision": 42,
+      "snoozeCount": 1
+    },
+    "issuedAt": 1798073100,
+    "kind": "confirmDose2",
+    "payload": {
+      "dose2": {
+        "wakeMethod": "natural"
+      }
+    },
+    "schemaVersion": 1
+  },
+  {
+    "commandId": "10000000-0000-0000-0000-000000000005",
+    "expectation": {
+      "dose1Time": 1798063200,
+      "dose2Recorded": false,
+      "dose2Skipped": false,
+      "sessionDate": "2026-12-23",
+      "sessionId": "session-golden-1",
+      "snapshotRevision": 42,
+      "snoozeCount": 1
+    },
+    "issuedAt": 1798073100,
+    "kind": "snooze",
+    "payload": {
+      "snooze": {}
+    },
+    "schemaVersion": 1
+  },
+  {
+    "commandId": "10000000-0000-0000-0000-000000000006",
+    "expectation": {
+      "dose1Time": 1798063200,
+      "dose2Recorded": false,
+      "dose2Skipped": false,
+      "sessionDate": "2026-12-23",
+      "sessionId": "session-golden-1",
+      "snapshotRevision": 42,
+      "snoozeCount": 1
+    },
+    "issuedAt": 1798073100,
+    "kind": "skipDose2",
+    "payload": {
+      "skipDose2": {
+        "userConfirmed": true
+      }
+    },
+    "schemaVersion": 1
+  },
+  {
+    "commandId": "10000000-0000-0000-0000-000000000007",
+    "expectation": {
+      "dose2Recorded": false,
+      "dose2Skipped": false
+    },
+    "issuedAt": 1798073100,
+    "kind": "requestSnapshot",
+    "payload": {
+      "snapshotRequest": {}
+    },
+    "schemaVersion": 1
+  }
+]

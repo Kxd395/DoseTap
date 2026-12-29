@@ -14,64 +14,102 @@ struct LiveNextActionCard: View {
         sessionRepo.awaitingRolloverMessage != nil
     }
 
+    struct Copy: Equatable {
+        let headline: String
+        let detail: String
+    }
+
     private var isPreDoseLogging: Bool {
-        core.dose1Time == nil && hasLoggedEvents && !isFinalizing
+        core.dose1Time == nil && !core.isDose1TimeUnknown && hasLoggedEvents && !isFinalizing
     }
 
     private var wakeLoggedAt: Date? {
         events.first(where: { EventType($0.name) == .wakeFinal })?.time
     }
 
-    private var headline: String {
+    static func copy(
+        status: DoseStatus,
+        isFinalizing: Bool,
+        isPreDoseLogging: Bool,
+        wakeLoggedAt: Date?,
+        eventCount: Int,
+        awaitingRolloverMessage: String?,
+        measurableDose1Time: Date?
+    ) -> Copy {
         if isFinalizing {
-            return "Next Action: Complete Morning Check-In"
+            let detail: String
+            if let wakeLoggedAt {
+                detail = "Wake logged at \(wakeLoggedAt.formatted(date: .omitted, time: .shortened)). Complete the morning check-in to close the session and reconcile missed doses."
+            } else {
+                detail = awaitingRolloverMessage ?? "Complete the morning check-in to close the session."
+            }
+            return Copy(headline: "Next Action: Complete Morning Check-In", detail: detail)
         }
         if isPreDoseLogging {
-            return "Pre-Dose Tracking Active"
+            let countLabel = eventCount > 0 ? "\(eventCount) logged event\(eventCount == 1 ? "" : "s")" : "pre-dose logging"
+            return Copy(
+                headline: "Pre-Dose Tracking Active",
+                detail: "Tonight includes \(countLabel). Recording Dose 1 keeps those events with this night."
+            )
         }
-        switch core.currentStatus {
+        switch status {
         case .noDose1:
-            return "Next Action: Take Dose 1"
+            return Copy(
+                headline: "Record Dose 1",
+                detail: "Log Dose 1 after you have taken it. You can record events before Dose 1."
+            )
+        case .dose1TimeUnknown:
+            return Copy(
+                headline: "Next Action: Review Dose 1 Time",
+                detail: "Dose 1 was logged without a confirmed time. Use Edit tonight's doses on Tonight to confirm a time or record Dose 2."
+            )
         case .beforeWindow:
-            return "Next Action: Wait for Dose 2 Window"
+            let detail: String
+            if let dose1 = measurableDose1Time {
+                let windowOpen = dose1.addingTimeInterval(150 * 60)
+                detail = "Dose 2 window opens at \(windowOpen.formatted(date: .omitted, time: .shortened))."
+            } else {
+                detail = "Confirm Dose 1 time in Edit tonight's doses to calculate the Dose 2 window."
+            }
+            return Copy(headline: "Before the Dose 2 Window", detail: detail)
         case .active, .nearClose:
-            return "Next Action: Take Dose 2"
+            let detail: String
+            if let dose1 = measurableDose1Time {
+                let windowOpen = dose1.addingTimeInterval(150 * 60)
+                let windowClose = dose1.addingTimeInterval(240 * 60)
+                detail = "Planned Dose 2 window: \(windowOpen.formatted(date: .omitted, time: .shortened)) - \(windowClose.formatted(date: .omitted, time: .shortened))."
+            } else {
+                detail = "Confirm Dose 1 time in Edit tonight's doses to calculate the Dose 2 window."
+            }
+            return Copy(headline: "Dose 2 Window", detail: detail)
         case .closed:
-            return "Next Action: Complete Dose 2 Record"
+            let detail: String
+            if let dose1 = measurableDose1Time {
+                let windowClose = dose1.addingTimeInterval(240 * 60)
+                detail = "The planned window ended at \(windowClose.formatted(date: .omitted, time: .shortened)). Record what actually happened."
+            } else {
+                detail = "The planned window ended. Record what actually happened."
+            }
+            return Copy(headline: "Next Action: Complete Dose 2 Record", detail: detail)
         case .completed, .finalizing:
-            return "Session Complete"
+            return Copy(headline: "Session Complete", detail: "Review this night in History.")
         }
     }
 
-    private var detail: String {
-        if isFinalizing {
-            if let wakeLoggedAt {
-                return "Wake logged at \(wakeLoggedAt.formatted(date: .omitted, time: .shortened)). Complete the morning check-in to close the session and reconcile missed doses."
-            }
-            return sessionRepo.awaitingRolloverMessage ?? "Complete the morning check-in to close the session."
-        }
-        if isPreDoseLogging {
-            let countLabel = hasLoggedEvents ? "\(events.count) logged event\(events.count == 1 ? "" : "s")" : "pre-dose logging"
-            return "You already have \(countLabel). Take Dose 1 to unlock dose-window guidance while keeping those events attached to tonight."
-        }
-        guard let dose1 = core.dose1Time else {
-            return "Take Dose 1 when you're ready to begin. Pre-dose events can still be logged before the session formally starts."
-        }
-        let windowOpen = dose1.addingTimeInterval(150 * 60)
-        let windowClose = dose1.addingTimeInterval(240 * 60)
-        switch core.currentStatus {
-        case .beforeWindow:
-            return "Dose 2 window opens at \(windowOpen.formatted(date: .omitted, time: .shortened))."
-        case .active, .nearClose:
-            return "Sleep window: \(windowOpen.formatted(date: .omitted, time: .shortened)) - \(windowClose.formatted(date: .omitted, time: .shortened))."
-        case .closed:
-            return "The planned window ended at \(windowClose.formatted(date: .omitted, time: .shortened)). Record what actually happened."
-        case .completed, .finalizing:
-            return "Review last night for tonight's adjustments."
-        case .noDose1:
-            return "Take Dose 1 when you're ready to begin."
-        }
+    private var resolvedCopy: Copy {
+        Self.copy(
+            status: core.currentStatus,
+            isFinalizing: isFinalizing,
+            isPreDoseLogging: isPreDoseLogging,
+            wakeLoggedAt: wakeLoggedAt,
+            eventCount: events.count,
+            awaitingRolloverMessage: sessionRepo.awaitingRolloverMessage,
+            measurableDose1Time: core.measurableDose1Time
+        )
     }
+
+    private var headline: String { resolvedCopy.headline }
+    private var detail: String { resolvedCopy.detail }
 
     private var accent: Color {
         if isFinalizing {
@@ -81,6 +119,8 @@ struct LiveNextActionCard: View {
             return .indigo
         }
         switch core.currentStatus {
+        case .dose1TimeUnknown:
+            return .orange
         case .active:
             return .green
         case .nearClose:
@@ -115,7 +155,8 @@ struct LiveNextActionCard: View {
 struct LiveTimelineItem: Identifiable {
     let id: String
     let title: String
-    let time: Date
+    let time: Date?
+    let sortTime: Date
     let color: Color
     let isUpcoming: Bool
 }
@@ -129,27 +170,44 @@ struct TonightTimelineProgressCard: View {
         if sessionRepo.awaitingRolloverMessage != nil {
             return "Session Timeline"
         }
-        if core.dose1Time == nil {
+        if core.dose1Time == nil && !core.isDose1TimeUnknown {
             return "Pre-Dose Timeline"
         }
         return "Tonight Timeline (So Far)"
     }
 
     private var emptyStateText: String {
-        if core.dose1Time == nil {
+        if core.dose1Time == nil && !core.isDose1TimeUnknown {
             return "No events logged yet. Quick log works before Dose 1."
         }
         return "No timeline events yet."
     }
 
-    private var items: [LiveTimelineItem] {
+    static func buildItems(
+        dose1Time: Date?,
+        isDose1TimeUnknown: Bool,
+        dose2Time: Date?,
+        isDose2TimeUnknown: Bool,
+        events: [LoggedEvent],
+        now: Date = Date()
+    ) -> [LiveTimelineItem] {
         var markers: [LiveTimelineItem] = []
 
-        if let dose1 = core.dose1Time {
+        if isDose1TimeUnknown {
+            markers.append(LiveTimelineItem(
+                id: "dose1",
+                title: "Dose 1 (time unknown)",
+                time: nil,
+                sortTime: dose1Time ?? .distantPast,
+                color: .orange,
+                isUpcoming: false
+            ))
+        } else if let dose1 = dose1Time {
             markers.append(LiveTimelineItem(
                 id: "dose1",
                 title: "Dose 1",
                 time: dose1,
+                sortTime: dose1,
                 color: .blue,
                 isUpcoming: false
             ))
@@ -160,23 +218,35 @@ struct TonightTimelineProgressCard: View {
                 id: "window_open",
                 title: "Window Opens",
                 time: windowOpen,
+                sortTime: windowOpen,
                 color: .orange,
-                isUpcoming: windowOpen > Date()
+                isUpcoming: windowOpen > now
             ))
             markers.append(LiveTimelineItem(
                 id: "window_close",
                 title: "Window Closes",
                 time: windowClose,
+                sortTime: windowClose,
                 color: .red,
-                isUpcoming: windowClose > Date()
+                isUpcoming: windowClose > now
             ))
         }
 
-        if let dose2 = core.dose2Time {
+        if isDose2TimeUnknown {
+            markers.append(LiveTimelineItem(
+                id: "dose2",
+                title: "Dose 2 (time unknown)",
+                time: nil,
+                sortTime: dose2Time ?? .distantFuture,
+                color: .green,
+                isUpcoming: false
+            ))
+        } else if let dose2 = dose2Time {
             markers.append(LiveTimelineItem(
                 id: "dose2",
                 title: "Dose 2",
                 time: dose2,
+                sortTime: dose2,
                 color: .green,
                 isUpcoming: false
             ))
@@ -187,12 +257,23 @@ struct TonightTimelineProgressCard: View {
                 id: event.id.uuidString,
                 title: EventDisplayName.displayName(for: event.name),
                 time: event.time,
+                sortTime: event.time,
                 color: event.color,
                 isUpcoming: false
             ))
         }
 
-        return markers.sorted(by: { $0.time < $1.time })
+        return markers.sorted(by: { $0.sortTime < $1.sortTime })
+    }
+
+    private var items: [LiveTimelineItem] {
+        Self.buildItems(
+            dose1Time: core.dose1Time,
+            isDose1TimeUnknown: core.isDose1TimeUnknown,
+            dose2Time: core.dose2Time,
+            isDose2TimeUnknown: core.isDose2TimeUnknown,
+            events: events
+        )
     }
 
     var body: some View {
@@ -213,7 +294,7 @@ struct TonightTimelineProgressCard: View {
                         Text(item.title)
                             .font(.subheadline)
                         Spacer()
-                        Text(item.time.formatted(date: .omitted, time: .shortened))
+                        Text(item.time.map { $0.formatted(date: .omitted, time: .shortened) } ?? "Time unknown")
                             .font(.caption)
                             .foregroundColor(.secondary)
                         if item.isUpcoming {

@@ -44,7 +44,7 @@ public enum MedicationTiming: Equatable, Sendable {
     }
 }
 
-public enum DoseActionPrimaryCTA: Equatable {
+public enum DoseActionPrimaryCTA: Equatable, Sendable {
     case takeNow
     case takeBeforeWindowEnds(remaining: TimeInterval)
     case waitingUntilEarliest(remaining: TimeInterval)
@@ -54,7 +54,7 @@ public enum DoseActionPrimaryCTA: Equatable {
     case disabled(String)
 }
 
-public enum DoseSecondaryActionState: Equatable {
+public enum DoseSecondaryActionState: Equatable, Sendable {
     case snoozeEnabled(remaining: TimeInterval)
     case snoozeDisabled(reason: String)
     case skipEnabled
@@ -63,6 +63,7 @@ public enum DoseSecondaryActionState: Equatable {
 
 public enum DoseWindowPhase: Equatable, Sendable {
     case noDose1
+    case dose1TimeUnknown  // Dose 1 confirmed taken, but occurrence time is unknown
     case beforeWindow
     case active
     case nearClose
@@ -71,9 +72,9 @@ public enum DoseWindowPhase: Equatable, Sendable {
     case finalizing  // User pressed Wake Up, awaiting morning check-in
 }
 
-public enum DoseWindowError: Equatable, Error { case windowExceeded, dose1Required, snoozeLimitReached }
+public enum DoseWindowError: Equatable, Error, Sendable { case windowExceeded, dose1Required, snoozeLimitReached }
 
-public struct DoseWindowContext: Equatable {
+public struct DoseWindowContext: Equatable, Sendable {
     public let phase: DoseWindowPhase
     public let primary: DoseActionPrimaryCTA
     public let snooze: DoseSecondaryActionState
@@ -91,13 +92,28 @@ public struct DoseWindowCalculator {
         self.config = config; self.now = now
     }
 
-    public func context(dose1At: Date?, dose2TakenAt: Date?, dose2Skipped: Bool, snoozeCount: Int, wakeFinalAt: Date? = nil, checkInCompleted: Bool = false) -> DoseWindowContext {
+    public func context(
+        dose1At: Date?,
+        dose2TakenAt: Date?,
+        dose2Skipped: Bool,
+        snoozeCount: Int,
+        wakeFinalAt: Date? = nil,
+        checkInCompleted: Bool = false,
+        dose1TimeUnknown: Bool = false,
+        dose2TimeUnknown: Bool = false
+    ) -> DoseWindowContext {
+        let measurableDose1At: Date? = dose1TimeUnknown ? nil : dose1At
+        let measurableDose2At: Date? = dose2TimeUnknown ? nil : dose2TakenAt
+        let hasDose2Taken = dose2TakenAt != nil || dose2TimeUnknown
+
         func canonicalSkipState(for phase: DoseWindowPhase) -> DoseSecondaryActionState {
             switch DoseRegistrationPolicy.evaluateSkipState(
-                dose1Time: dose1At,
-                dose2Time: dose2TakenAt,
+                dose1Time: measurableDose1At,
+                dose2Time: measurableDose2At,
                 dose2Skipped: dose2Skipped,
-                windowPhase: phase
+                windowPhase: phase,
+                dose1TimeUnknown: dose1TimeUnknown,
+                dose2TimeUnknown: dose2TimeUnknown
             ) {
             case .allowed:
                 return .skipEnabled
@@ -110,18 +126,25 @@ public struct DoseWindowCalculator {
 
         // If wake final logged but check-in not done, we're in finalizing state
         if wakeFinalAt != nil && !checkInCompleted {
-            return DoseWindowContext(phase: .finalizing, primary: .disabled("Complete Check-In"), snooze: .snoozeDisabled(reason: "Session ending"), skip: canonicalSkipState(for: .finalizing), elapsedSinceDose1: elapsed(from: dose1At), remainingToMax: nil, errors: [], snoozeCount: snoozeCount)
+            return DoseWindowContext(phase: .finalizing, primary: .disabled("Complete Check-In"), snooze: .snoozeDisabled(reason: "Session ending"), skip: canonicalSkipState(for: .finalizing), elapsedSinceDose1: elapsed(from: measurableDose1At), remainingToMax: nil, errors: [], snoozeCount: snoozeCount)
         }
         
         // If check-in is completed, session is done
         if checkInCompleted {
-            return DoseWindowContext(phase: .completed, primary: .disabled("Session Complete"), snooze: .snoozeDisabled(reason: "Completed"), skip: canonicalSkipState(for: .completed), elapsedSinceDose1: elapsed(from: dose1At), remainingToMax: nil, errors: [], snoozeCount: snoozeCount)
+            return DoseWindowContext(phase: .completed, primary: .disabled("Session Complete"), snooze: .snoozeDisabled(reason: "Completed"), skip: canonicalSkipState(for: .completed), elapsedSinceDose1: elapsed(from: measurableDose1At), remainingToMax: nil, errors: [], snoozeCount: snoozeCount)
         }
-        
-        if dose2TakenAt != nil || dose2Skipped {
-            return DoseWindowContext(phase: .completed, primary: .disabled("Completed"), snooze: .snoozeDisabled(reason: "Completed"), skip: canonicalSkipState(for: .completed), elapsedSinceDose1: elapsed(from: dose1At), remainingToMax: nil, errors: [], snoozeCount: snoozeCount)
+
+        if hasDose2Taken || dose2Skipped {
+            return DoseWindowContext(phase: .completed, primary: .disabled("Completed"), snooze: .snoozeDisabled(reason: "Completed"), skip: canonicalSkipState(for: .completed), elapsedSinceDose1: elapsed(from: measurableDose1At), remainingToMax: nil, errors: [], snoozeCount: snoozeCount)
         }
-        guard let d1 = dose1At else {
+
+        // Unknown-time Dose 1 is a distinct canonical state: never derive prospective timing
+        // windows, countdowns, or expiry from a storage ordering anchor (DOSETAP-129 / P0-01).
+        if dose1TimeUnknown {
+            return DoseWindowContext(phase: .dose1TimeUnknown, primary: .disabled("Review Dose 1 time"), snooze: .snoozeDisabled(reason: "Dose 1 time unconfirmed"), skip: canonicalSkipState(for: .dose1TimeUnknown), elapsedSinceDose1: nil, remainingToMax: nil, errors: [], snoozeCount: snoozeCount)
+        }
+
+        guard let d1 = measurableDose1At else {
             return DoseWindowContext(phase: .noDose1, primary: .disabled("Log Dose 1 first"), snooze: .snoozeDisabled(reason: "Dose 1 required"), skip: canonicalSkipState(for: .noDose1), elapsedSinceDose1: nil, remainingToMax: nil, errors: [.dose1Required], snoozeCount: snoozeCount)
         }
         let current = now(); let elapsed = current.timeIntervalSince(d1)
@@ -142,7 +165,7 @@ public struct DoseWindowCalculator {
             snoozeState = .snoozeDisabled(reason: "<\(config.nearWindowThresholdMin)m left")
             return DoseWindowContext(phase: .nearClose, primary: .takeBeforeWindowEnds(remaining: remaining), snooze: snoozeState, skip: canonicalSkipState(for: .nearClose), elapsedSinceDose1: elapsed, remainingToMax: remaining, errors: [], snoozeCount: snoozeCount)
         } else {
-            if config.maxSnoozes > 0 && snoozeCount >= config.maxSnoozes {
+            if snoozeCount >= config.maxSnoozes {
                 snoozeState = .snoozeDisabled(reason: "Snooze limit")
             } else {
                 snoozeState = .snoozeEnabled(remaining: remaining)
@@ -161,10 +184,14 @@ public struct DoseWindowCalculator {
     public func shouldPromptForUnresolvedDose2(
         dose1At: Date?,
         dose2TakenAt: Date?,
-        dose2Skipped: Bool
+        dose2Skipped: Bool,
+        dose1TimeUnknown: Bool = false,
+        dose2TimeUnknown: Bool = false
     ) -> Bool {
-        guard let d1 = dose1At,
+        guard !dose1TimeUnknown,
+              let d1 = dose1At,
               dose2TakenAt == nil,
+              !dose2TimeUnknown,
               !dose2Skipped else {
             return false
         }
@@ -269,13 +296,17 @@ public struct DoseWindowCalculator {
         dose1At: Date?,
         dose2TakenAt: Date?,
         dose2Skipped: Bool,
-        snoozeCount: Int
+        snoozeCount: Int,
+        dose1TimeUnknown: Bool = false,
+        dose2TimeUnknown: Bool = false
     ) -> Int? {
         let ctx = context(
             dose1At: dose1At,
             dose2TakenAt: dose2TakenAt,
             dose2Skipped: dose2Skipped,
-            snoozeCount: snoozeCount
+            snoozeCount: snoozeCount,
+            dose1TimeUnknown: dose1TimeUnknown,
+            dose2TimeUnknown: dose2TimeUnknown
         )
         guard let remaining = ctx.remainingToMax else { return nil }
         return Int(remaining / 60)

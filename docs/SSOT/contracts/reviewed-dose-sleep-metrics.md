@@ -8,6 +8,10 @@ The separate [awakening-count implementation contract](reviewed-awakening-counts
 
 Use canonical explicit dose events and the fresh, locally revalidated `ReviewedNightSleepProjection` from the repository loader. Preserve the reviewed window, its stable session identity, generation time, projection/evidence versions and original evidence alongside results. No medication, questionnaire, provider or preference writes occur. Local changes, disabled Health access, cancellation, failed reads, changed bounds and stale asynchronous results invalidate the entire displayed result using the existing loader/view lifecycle. Refresh queries can remove prior observations; no cached successful metric survives an unsuccessful refresh.
 
+Use only exact occurrences for dose ordering, window inclusion, a Dose 1 window suggestion, final-wake lower bounds and measured endpoints. A reported Dose 2 still supports a wake answer when its time is unavailable. Check any remaining exact primary dose against final wake. Structural checks on the ledger, session identity, duplicates, skips and missing dependencies still apply.
+
+Unknown and approximate times have separate missing reasons. Omit the affected endpoints and elapsed values, including the whole matched awakening and its display association when Dose 2 lacks an exact time. Keep the independent sleep observations and any metrics supported by the other exact dose. A later confirmed correction takes effect on the next check.
+
 WHOOP stage aggregates, manual quick-log taps, alarm callbacks and final-wake estimates are not interval evidence for this first consumer. Apple Health consensus may include multiple Health source apps; its raw provenance remains with the checked evidence, not a claimed new public export.
 
 ## Durations and boundary rules

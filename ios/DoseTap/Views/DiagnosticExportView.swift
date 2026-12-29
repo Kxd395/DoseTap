@@ -17,6 +17,7 @@ struct DiagnosticExportView: View {
     @State private var availableSessions: [String] = []
     @State private var selectedSession: String?
     @State private var isExporting = false
+    @State private var showExportConsentAlert = false
     @State private var showShareSheet = false
     @State private var exportURL: URL?
     @State private var errorMessage: String?
@@ -24,15 +25,15 @@ struct DiagnosticExportView: View {
     var body: some View {
         List {
             Section {
-                Text("Export diagnostic logs to share with support or review locally. Logs contain session state transitions and timing data. No personal health data is included.")
+                Text("Export local diagnostic logs to review or share with support. Logs stay on your device unless you share them. They include session IDs, dose timestamps, dosing window phases, timezone offsets, and (when Tier 2 is enabled) sleep-event and check-in timing metadata.")
                     .font(.footnote)
                     .foregroundColor(.secondary)
                 
-                Text("Exported as a .zip file containing meta.json, events.jsonl, and errors.jsonl.")
+                Text("Exported as a .zip file containing meta.json, events.jsonl, and errors.jsonl. Review the contents before sharing.")
                     .font(.caption)
                     .foregroundColor(.secondary)
                 
-                Text("Tip: Use 'Save to Files' to save the zip file, or share via email/messages.")
+                Text("Tip: Use 'Save to Files' to inspect the archive locally before sending it anywhere.")
                     .font(.caption)
                     .foregroundColor(.blue)
             }
@@ -70,11 +71,11 @@ struct DiagnosticExportView: View {
             if selectedSession != nil {
                 Section {
                     Button {
-                        exportSession()
+                        showExportConsentAlert = true
                     } label: {
                         HStack {
                             Image(systemName: "square.and.arrow.up")
-                            Text("Export Selected Session")
+                            Text("Review & Export Selected Session")
                         }
                     }
                     .disabled(isExporting)
@@ -91,18 +92,18 @@ struct DiagnosticExportView: View {
             
             Section("What's Included") {
                 VStack(alignment: .leading, spacing: 8) {
-                    DiagnosticInfoRow(icon: "doc.text", title: "meta.json", description: "Device, app version, timezone")
-                    DiagnosticInfoRow(icon: "list.bullet.rectangle", title: "events.jsonl", description: "Phase transitions, dose times")
-                    DiagnosticInfoRow(icon: "exclamationmark.triangle", title: "errors.jsonl", description: "Errors and warnings only")
+                    DiagnosticInfoRow(icon: "doc.text", title: "meta.json", description: "Device model, app version, timezone offset")
+                    DiagnosticInfoRow(icon: "list.bullet.rectangle", title: "events.jsonl", description: "Dose timestamps, window phases, alarm events, and (Tier 2) sleep-event types")
+                    DiagnosticInfoRow(icon: "exclamationmark.triangle", title: "errors.jsonl", description: "Warnings and errors from events.jsonl")
                 }
                 .padding(.vertical, 4)
             }
             
-            Section("Privacy") {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Local export only - no cloud upload", systemImage: "lock.shield")
-                    Label("No personal health data included", systemImage: "heart.slash")
-                    Label("Session timing and state only", systemImage: "clock")
+            Section("Privacy & Disclosure") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("Local export only — no automatic cloud upload", systemImage: "lock.shield")
+                    Label("Includes dose and sleep timing metadata — review before sharing", systemImage: "exclamationmark.shield")
+                    Label("Excludes free-text diary notes and medication mg amounts", systemImage: "text.badge.xmark")
                 }
                 .font(.footnote)
                 .foregroundColor(.secondary)
@@ -112,10 +113,21 @@ struct DiagnosticExportView: View {
         .onAppear {
             loadAvailableSessions()
         }
-        .sheet(isPresented: $showShareSheet) {
-            if let url = exportURL {
-                ActivityViewController(activityItems: [url])
+        .alert("Share Diagnostic Logs?", isPresented: $showExportConsentAlert) {
+            Button("Cancel", role: .cancel) {}
+            Button("Continue to Export") {
+                exportSession()
             }
+        } message: {
+            Text("This diagnostic zip includes dose timestamps, window phases, timezone info, and (if Tier 2 logging was enabled) sleep-event types and check-in timing. Only share it with recipients you trust.")
+        }
+        .sheet(isPresented: $showShareSheet) {
+            Group {
+                if let url = exportURL {
+                    ActivityViewController(activityItems: [url])
+                }
+            }
+            .nightModePresentation()
         }
     }
     

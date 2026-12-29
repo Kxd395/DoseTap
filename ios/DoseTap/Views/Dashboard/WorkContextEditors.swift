@@ -180,6 +180,7 @@ struct WorkSleepContextEditor: View {
             }.navigationTitle("Review sleep context")
                 .sheet(isPresented: $eventEditor) {
                     WorkSleepEventEditor(sleepID: sleepID, sleepDate: sleepDate, document: document) { try save($0); dismiss() }
+                        .nightModePresentation()
                 }
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

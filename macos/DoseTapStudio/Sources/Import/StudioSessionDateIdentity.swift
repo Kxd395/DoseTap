@@ -16,8 +16,18 @@ enum StudioSessionDateIdentity {
         for event: DoseEvent,
         timeZone: TimeZone = legacyFallbackTimeZone
     ) -> String {
-        validatedSessionDate(event.deviceTime)
-            ?? key(for: event.occurredAtUTC, timeZone: timeZone)
+        if let day = validatedSessionDate(event.deviceTime) ?? validatedSessionDate(event.sessionDate)
+            ?? validatedSessionDate(event.fallbackSessionDate) { return day }
+        if let occurrence = event.occurredAtUTC { return key(for: occurrence, timeZone: timeZone) }
+        // Preserve the legacy UTC grouping key only. Never use this clock for a measurement.
+        if let stored = event.timestampStoredUTC {
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let original = iso.date(from: stored) ?? ISO8601DateFormatter().date(from: stored) {
+                return key(for: original, timeZone: timeZone)
+            }
+        }
+        return "unplaced:" + event.id.uuidString
     }
 
     static func key(
@@ -27,8 +37,8 @@ enum StudioSessionDateIdentity {
     ) -> String {
         if let date = validatedSessionDate(session.sourceSessionDate) { return date }
         if let dose1 = events.first(where: {
-            $0.eventType == .dose1_taken
-                && abs($0.occurredAtUTC.timeIntervalSince(session.startedUTC)) < 1
+            guard $0.eventType == .dose1_taken, let time = $0.occurredAtUTC else { return false }
+            return abs(time.timeIntervalSince(session.startedUTC)) < 1
         }) {
             return key(for: dose1, timeZone: timeZone)
         }

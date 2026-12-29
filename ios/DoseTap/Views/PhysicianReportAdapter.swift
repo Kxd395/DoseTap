@@ -5,9 +5,18 @@ import DoseCore
 @MainActor
 extension DashboardAnalyticsModel {
     var physicianCoverageDescription: String {
+        physicianCoverageDescription(whoopAvailable: WHOOPService.isAvailableInBuild)
+    }
+
+    func physicianCoverageDescription(whoopAvailable: Bool) -> String {
         let health = healthSnapshot?.description(provider: "Apple Health") ?? "Apple Health: no successful query snapshot."
-        let whoop = whoopSnapshot?.description(provider: "WHOOP") ?? "WHOOP: no successful query snapshot."
-        return health + "\n" + whoop + "\nThe report period is independent of provider query coverage. Missing provider data is not zero sleep. Local and daytime records are independent of provider availability."
+        var lines = [health]
+        if whoopAvailable || whoopSnapshot != nil || sleepSource == .whoop {
+            let whoop = whoopSnapshot?.description(provider: "WHOOP") ?? "WHOOP: no successful query snapshot."
+            lines.append(whoop)
+        }
+        lines.append("The report period is independent of provider query coverage. Missing provider data is not zero sleep. Local and daytime records are independent of provider availability.")
+        return lines.joined(separator: "\n")
     }
 
     func physicianReportObservations(for period: PhysicianReportPeriod) throws -> [PhysicianReportObservation] {
@@ -35,7 +44,7 @@ extension DashboardAnalyticsModel {
         for night in visibleInspectionNights {
             metricContext = night.contextStratum
             let pattern = night.dosePattern
-            let at = night.dose1Time ?? night.dose2Time
+            let at = night.measurableDose1Time ?? night.measurableDose2Time
             for (basis, contexts) in [(WorkContextBasis.planned, plannedContexts), (.confirmed, confirmedContexts)] {
                 let context = contexts[night.id]
                 let association = contextDocument?.association(for: night.id, asOf: reportingAsOf)
@@ -57,10 +66,18 @@ extension DashboardAnalyticsModel {
                 state: .notApplicable, unit: "record", source: "Reported administration occurrences", version: DashboardDosePattern.version,
                 detail: detail, ids: pattern.evidenceIDs, review: night.identityNeedsReview || pattern.pattern == .needsReview, detailOnly: true)
             for event in night.doseEvents {
-                add("administration:" + event.id, at: event.timestamp, metric: "Reported dose event detail", value: nil,
+                let precisionNote: String
+                if event.hasUnknownOccurrenceTime {
+                    precisionNote = "Time precision: unknown (stored timestamp is an ordering anchor, not a measured administration time). "
+                } else if event.hasApproximateOccurrence {
+                    precisionNote = "Time precision: approximate (patient-estimated time). "
+                } else {
+                    precisionNote = ""
+                }
+                add("administration:" + event.id, at: event.hasUnknownOccurrenceTime ? nil : event.timestamp, metric: "Reported dose event detail", value: nil,
                     state: .notApplicable, unit: "record", source: "Patient administration event ledger", version: "dose-event.v1",
-                    detail: "Type: \(event.eventType); session: \(event.sessionId ?? "unresolved"); treatment date: \(event.sessionDate). Actual amounts remain unknown unless explicitly recorded in the source metadata.\n" + (event.metadata ?? "No administration metadata recorded."),
-                    ids: [event.id], review: night.identityNeedsReview, detailOnly: true)
+                    detail: "\(precisionNote)Type: \(event.eventType); session: \(event.sessionId ?? "unresolved"); treatment date: \(event.sessionDate). Actual amounts remain unknown unless explicitly recorded in the source metadata.\n" + (event.metadata ?? "No administration metadata recorded."),
+                    ids: [event.id], review: night.identityNeedsReview || event.hasNonExactOccurrenceTime, detailOnly: true)
             }
             let replay = replaySnapshot(for: night)
             for preset in DashboardIntervalPreset.allCases where preset != .dose1ToDose2 {

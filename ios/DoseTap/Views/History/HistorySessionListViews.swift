@@ -84,8 +84,8 @@ struct SessionRow: View {
                 Text(TimeIntervalMath.formatMinutes(interval))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            } else if session.dose1Time != nil && session.dose2Time != nil && (session.dose1UnknownTime || session.dose2UnknownTime) {
-                Text("Time unknown")
+            } else if session.dose1Time != nil && session.dose2Time != nil, let note = session.intervalTimeNote {
+                Text(note)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -102,7 +102,7 @@ struct SessionSearchResultRow: View {
         if session.dose2Skipped { return ("Skipped", .orange) }
         guard let interval = session.intervalMinutes else {
             if session.dose1Time != nil && session.dose2Time != nil {
-                return ("Time Unknown", .secondary)
+                return (session.intervalTimeNote ?? "Needs review", .secondary)
             }
             if session.dose1Time != nil { return ("Needs review", .orange) }
             return ("No Doses", .gray)
@@ -128,12 +128,12 @@ struct SessionSearchResultRow: View {
 
             HStack(spacing: 12) {
                 if let dose1Time = session.dose1Time {
-                    Label(session.dose1UnknownTime ? "Time unknown" : dose1Time.formatted(date: .omitted, time: .shortened), systemImage: "1.circle.fill")
+                    Label(session.dose1TimeNote ?? dose1Time.formatted(date: .omitted, time: .shortened), systemImage: "1.circle.fill")
                         .font(.caption)
                         .foregroundStyle(.blue)
                 }
                 if let dose2Time = session.dose2Time {
-                    Label(session.dose2UnknownTime ? "Time unknown" : dose2Time.formatted(date: .omitted, time: .shortened), systemImage: "2.circle.fill")
+                    Label(session.dose2TimeNote ?? dose2Time.formatted(date: .omitted, time: .shortened), systemImage: "2.circle.fill")
                         .font(.caption)
                         .foregroundStyle(.green)
                 }

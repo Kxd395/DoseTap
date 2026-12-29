@@ -26,25 +26,34 @@ private extension ReviewedWindowAssessment.Reason {
 /// Local selection only. The enclosing dose confirmation owns the eventual write.
 struct Dose2WakeSelection: View {
     @Binding var selection: Dose2WakeKind
+    @Environment(\.dynamicTypeSize) private var textSize
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("How did you wake for Dose 2?").font(.headline)
-            HStack(spacing: 12) {
+            let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
+            layout {
                 option(.natural, "Woke naturally")
                 option(.alarm, "Woke to an alarm")
             }
-            Text("Optional. Leave both unchecked if unsure; you can add or correct this in the morning.")
-                .font(.caption).foregroundStyle(.secondary)
+            Text("Optional. You can answer in the morning.")
+                .font(.footnote).foregroundStyle(.primary)
         }
     }
     private func option(_ kind: Dose2WakeKind, _ title: String) -> some View {
         Button { selection = selection == kind ? .unknown : kind } label: {
-            Label(title, systemImage: selection == kind ? "checkmark.square.fill" : "square")
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            Label {
+                Text(title)
+            } icon: {
+                Image(systemName: selection == kind ? "checkmark.square.fill" : "square")
+            }
+            .foregroundStyle(Color.primary)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
         .accessibilityIdentifier("dose2-wake-\(kind.rawValue)")
         .accessibilityValue(selection == kind ? "Selected" : "Not selected")
+        .accessibilityAddTraits(selection == kind ? .isSelected : [])
     }
 }
 
@@ -61,7 +70,7 @@ struct NightOutcomeButton: View {
                 .font(.subheadline).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         }
         .accessibilityIdentifier(accessibilityID)
-        .sheet(isPresented: $showing, onDismiss: load) { NightOutcomeEditor(sessionDate: sessionDate) }
+        .sheet(isPresented: $showing, onDismiss: load) { NightOutcomeEditor(sessionDate: sessionDate).nightModePresentation() }
         .task(id: sessionDate) { load() }
         .onReceive(repo.sessionDidChange) { load() }
     }
@@ -139,7 +148,7 @@ struct NightOutcomeEditor: View {
                     }
                     .pickerStyle(.segmented)
                     .accessibilityIdentifier("night-wake-method")
-                    .disabled(review?.history.events.contains(where: { $0.eventType == "dose2" }) != true)
+                    .disabled(review?.doses.second == nil)
                     Picker("Backup alarm set", selection: $answers.backupAlarmSet) {
                         Text("Unknown").tag(nil as Bool?)
                         Text("Yes").tag(true as Bool?)
@@ -278,7 +287,7 @@ struct NightOutcomeEditor: View {
             rating = answers.sleepiness ?? 5; reason = ""; error = nil
             let window = answers.reviewedSleepWindow
             windowEnabled = window != nil
-            windowStart = window?.start ?? snapshot.history.events.first(where: { $0.eventType == "dose1" })?.timestamp ?? Date()
+            windowStart = snapshot.suggestedWindowStart ?? answers.finalWakeAt ?? Date()
             windowEnd = window?.end ?? answers.finalWakeAt ?? windowStart
             windowZone = window.flatMap { TimeZone(identifier: $0.entryTimeZoneID) } ?? .current
             windowReviewedAt = window?.reviewedAt ?? Date(); windowConfirmed = false
@@ -331,6 +340,8 @@ struct ReviewedDoseSleepMetricsView: View {
     private func reason(_ value: ReviewedDoseSleepMetrics.Reason?) -> String {
         switch value {
         case .missingDose: return "Dose not recorded. Missing does not mean skipped."
+        case .unknownDoseTime: return "Dose taken. The time is unknown."
+        case .approximateDoseTime: return "Dose taken. An approximate time cannot establish this interval."
         case .invalidDoseRecords: return "Dose records need review."
         case .invalidProjection: return "The sleep timeline needs another coverage check."
         case .alreadyAsleep: return "Sleep was observed before or across this dose; a new onset cannot be assumed."

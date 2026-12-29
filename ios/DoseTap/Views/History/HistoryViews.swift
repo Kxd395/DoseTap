@@ -42,6 +42,7 @@ enum HistoryFilter: String, CaseIterable, Identifiable {
 struct HistoryView: View {
     @Environment(\.isInSplitView) private var isInSplitView
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @EnvironmentObject private var themeManager: ThemeManager
     @State private var selectedDate = HistoryView.initialDate
     @State private var showHistoryEditor = false
     @State private var pastSessions: [SessionSummary] = []
@@ -127,6 +128,10 @@ struct HistoryView: View {
                 compactHistoryLayout
             }
         }
+        .background(themeManager.currentTheme.backgroundColor.ignoresSafeArea())
+        .toolbarBackground(themeManager.currentTheme.backgroundColor, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarColorScheme(themeManager.currentTheme.resolvedColorScheme, for: .navigationBar)
         .navigationTitle("History")
         .navigationBarTitleDisplayMode(isInSplitView ? .automatic : .inline)
         .toolbar(.visible, for: .navigationBar)
@@ -140,6 +145,7 @@ struct HistoryView: View {
             HistoryRecordsEditor(sessionDate: AppFormatters.sessionDate.string(from: selectedDate)) {
                 refreshTrigger.toggle(); loadHistory()
             }
+            .nightModePresentation()
         }
         .searchable(text: $searchText, prompt: "Search sessions, events…")
         .onChange(of: searchText) { _ in

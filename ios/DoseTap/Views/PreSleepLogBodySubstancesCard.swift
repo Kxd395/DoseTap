@@ -4,6 +4,8 @@ import SwiftUI
 
 // MARK: - Card 2: Body + Substances
 struct Card2BodySubstances: View {
+    static let plannedAmountHelp = "This is a plan. Record the amounts you actually took separately in Morning Check-In or Edit Night Doses."
+
     @Environment(\.dynamicTypeSize) private var typeSize
     @Binding var answers: PreSleepLogAnswers
     let medicationSessionKey: String
@@ -145,7 +147,7 @@ struct Card2BodySubstances: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
-                Text("Set the total for the night, then adjust the split percentage. These planned amounts prefill the morning reconciliation flow if you miss a dose tap overnight.")
+                Text(Self.plannedAmountHelp)
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -454,6 +456,7 @@ struct Card2BodySubstances: View {
         }
         .sheet(isPresented: $showMedicationPicker) {
             MedicationPickerView()
+                .nightModePresentation()
         }
         .sheet(item: $painEditor) { request in
             GranularPainEntryEditorView(initialEntry: request.entry, replacesInitialEntry: !request.usesSavedPattern,
@@ -465,6 +468,7 @@ struct Card2BodySubstances: View {
                 }
             }
             .id(request.id)
+            .nightModePresentation()
         }
         .alert("Saved pain patterns", isPresented: Binding(
             get: { painPreferenceError != nil },

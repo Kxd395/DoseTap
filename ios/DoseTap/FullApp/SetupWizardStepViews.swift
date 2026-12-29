@@ -7,7 +7,7 @@ struct SleepScheduleStepView: View {
         VStack(alignment: .leading, spacing: 20) {
             StepHeaderView(
                 title: "Sleep Schedule",
-                subtitle: "Help us understand your typical sleep pattern for optimal dose timing"
+                subtitle: "Set your usual sleep and wake times for reminders."
             )
 
             VStack(spacing: 16) {
@@ -32,7 +32,7 @@ struct SleepScheduleStepView: View {
                         .font(.subheadline)
 
                     if config.varyBedtime {
-                        Text("We'll provide flexible timing recommendations")
+                        Text("You can change your reminder times later.")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
@@ -59,7 +59,7 @@ struct SleepScheduleStepView: View {
             }
 
             InfoBoxView(
-                message: "Your sleep schedule helps determine safe dosing windows. XYWAV should only be taken when you can remain in bed for at least 4 hours.",
+                message: "DoseTap records your routine. It cannot tell you whether it is safe to take a dose. Follow your prescriber's instructions and Medication Guide.",
                 type: .info
             )
         }
@@ -154,7 +154,7 @@ struct DoseWindowStepView: View {
         VStack(alignment: .leading, spacing: 20) {
             StepHeaderView(
                 title: "Dose Timing",
-                subtitle: "Customize your dose window preferences within safe medical limits"
+                subtitle: "Choose when you want a reminder for Dose 2."
             )
 
             VStack(spacing: 16) {
@@ -165,7 +165,7 @@ struct DoseWindowStepView: View {
 
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("\(config.minMinutes) min")
+                            Text("Window: \(config.minMinutes)–\(config.maxMinutes) min")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
 
@@ -174,25 +174,17 @@ struct DoseWindowStepView: View {
                             Text("\(config.defaultTargetMinutes) min")
                                 .font(.headline)
                                 .fontWeight(.semibold)
-
-                            Spacer()
-
-                            Text("\(config.maxMinutes) min")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
                         }
 
-                        Slider(
-                            value: Binding(
-                                get: { Double(config.defaultTargetMinutes) },
-                                set: { config.defaultTargetMinutes = Int($0) }
-                            ),
-                            in: Double(config.minMinutes)...Double(config.maxMinutes),
-                            step: 5
-                        )
-                        .accentColor(.blue)
+                        Picker("Dose 2 Target Interval", selection: $config.defaultTargetMinutes) {
+                            ForEach(UserSettingsManager.shared.validTargetOptions, id: \.self) { minutes in
+                                Text("\(minutes)m").tag(minutes)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .accessibilityLabel("Dose 2 target interval")
 
-                        Text("Time between Dose 1 and Dose 2")
+                        Text("Reminder target inside the 150–240 minute window")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
@@ -225,7 +217,6 @@ struct DoseWindowStepView: View {
                             Text("1").tag(1)
                             Text("2").tag(2)
                             Text("3").tag(3)
-                            Text("5").tag(5)
                         }
                         .pickerStyle(SegmentedPickerStyle())
                         .accessibilityLabel("Max snoozes")
@@ -237,7 +228,7 @@ struct DoseWindowStepView: View {
             }
 
             InfoBoxView(
-                message: "The 150-240 minute window is medically required for XYWAV safety. Your target time can be adjusted within this range.",
+                message: "DoseTap tracks a window of 150 to 240 minutes after Dose 1. Choose a reminder between 165 and 225 minutes. Follow your prescriber's instructions for when to take your medication.",
                 type: .warning
             )
         }
@@ -252,7 +243,7 @@ struct NotificationStepView: View {
         VStack(alignment: .leading, spacing: 20) {
             StepHeaderView(
                 title: "Notifications",
-                subtitle: "Configure alerts and reminders for safe medication timing"
+                subtitle: "Choose how you want to receive reminders."
             )
 
             VStack(spacing: 16) {
@@ -288,13 +279,15 @@ struct NotificationStepView: View {
                 .cornerRadius(12)
 
                 if config.notificationsAuthorized {
-                    // Only choices that the app applies are shown here. Auto-snooze and
-                    // sound choices were removed because nothing read them (DOSETAP-91).
+                    // Only choices that the app applies are shown here. Auto-snooze, sound
+                    // choices, and the unbacked Focus/DND critical-alert override were removed
+                    // because they did not reflect an active entitlement (DOSETAP-91, DOSETAP-127).
                     VStack(alignment: .leading, spacing: 12) {
-                        Toggle("Override Focus/Do Not Disturb", isOn: $config.focusModeOverride)
+                        Label("Standard iOS reminders enabled", systemImage: "bell.badge.fill")
                             .font(.subheadline)
+                            .fontWeight(.medium)
 
-                        Text("Snooze length and count are set in the previous step. Reminder sound uses the iOS notification sound.")
+                        Text("Snooze length and count are set in the previous step. Focus and Do Not Disturb delivery follows your iOS notification settings; on supported iOS versions, configure Locked-Phone Alarms in Settings after setup.")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
@@ -303,7 +296,7 @@ struct NotificationStepView: View {
                     .cornerRadius(12)
                 } else {
                     VStack(alignment: .leading, spacing: 12) {
-                        Label("Notifications are strongly recommended for safety-critical reminders.", systemImage: "exclamationmark.triangle.fill")
+                        Label("Notifications are recommended so scheduled Dose 2 reminders can fire.", systemImage: "exclamationmark.triangle.fill")
                             .font(.caption)
                             .foregroundColor(.orange)
 
@@ -315,19 +308,27 @@ struct NotificationStepView: View {
                     .cornerRadius(12)
                 }
             }
-
-            if config.focusModeOverride {
-                InfoBoxView(
-                    message: "Critical alerts require special permission and are intended for medical safety. This feature requires App Store approval.",
-                    type: .warning
-                )
-            }
         }
     }
 }
 
 struct PrivacyStepView: View {
     @Binding var config: PrivacyConfig
+
+    static let diagnosticsConsentDescription = "Optional and off by default. Turning this on during setup enables both On-Device Usage Diagnostics and local Diagnostic Logging (Tier 1 safety/lifecycle events plus Tier 2 sleep-event and check-in timing context). Logs record session IDs, dose and alarm timestamps, window phases, and timezone info on this device with no automatic upload. You can turn them off separately or delete diagnostic logs anytime in Settings > Privacy & Diagnostics."
+
+    static func storageNotice(
+        cloudSyncAvailable: Bool,
+        whoopAvailable: Bool = WHOOPService.isAvailableInBuild
+    ) -> String {
+        let sourceText = whoopAvailable
+            ? "Apple Health and Debug WHOOP connections are optional. Health information can appear in exports you choose to share."
+            : "Apple Health access is optional and read-only. Health information can appear in exports you choose to share."
+        if cloudSyncAvailable {
+            return sourceText + " This build can sync DoseTap records through your private iCloud account when you use the manual sync controls."
+        }
+        return sourceText + " DoseTap does not require an account or upload health data to DoseTap servers. Paired Apple Watch snapshots transfer directly between your paired devices when the Watch app is installed, and Nearby iPad sharing is optional and user-initiated."
+    }
 
     private var cloudSyncAvailable: Bool {
         Bundle.main.object(forInfoDictionaryKey: "DoseTapCloudSyncEnabled") as? Bool ?? false
@@ -348,7 +349,7 @@ struct PrivacyStepView: View {
                         .font(.subheadline)
                         .fontWeight(.medium)
 
-                    Text("Your records stay on this device until you delete them in Settings. DoseTap does not delete history automatically.")
+                    Text("DoseTap saves your diary on this device until you delete it. Deleting it does not remove copies you exported or shared.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -357,11 +358,11 @@ struct PrivacyStepView: View {
                 .background(Color(UIColor.secondarySystemGroupedBackground))
                 .cornerRadius(12)
 
-                VStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 12) {
                     Toggle("On-Device Usage Diagnostics", isOn: $config.analyticsEnabled)
                         .font(.subheadline)
 
-                    Text("Keep local diagnostic event logs on this device to help with exports and troubleshooting.")
+                    Text(Self.diagnosticsConsentDescription)
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -371,9 +372,7 @@ struct PrivacyStepView: View {
             }
 
             InfoBoxView(
-                message: cloudSyncAvailable
-                    ? "HealthKit and WHOOP data stay on your device. This build can sync DoseTap records through your private iCloud account when you use the manual sync controls."
-                    : "HealthKit and WHOOP data stay on your device. DoseTap does not require an account or transmit health data to third parties.",
+                message: Self.storageNotice(cloudSyncAvailable: cloudSyncAvailable),
                 type: .info
             )
         }

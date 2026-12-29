@@ -212,11 +212,12 @@ struct SleepNapsDashboardView: View {
             .onReceive(model.sessionRepo.sessionDidChange) { _ in napCheck.invalidate(); mainCheck.invalidate(); load() }
             .onReceive(model.providerAccess.changes) { _ in napCheck.invalidate(); mainCheck.invalidate(); exportText = nil }
             .onReceive(model.$nights) { _ in napCheck.invalidate(); mainCheck.invalidate(); exportText = nil }
-            .sheet(isPresented: $adding) { NapEpisodeEditor(original: nil, candidates: all, source: nil, day: day, zone: zone, save: saveEpisode) }
-            .sheet(item: $editing) { row in NapEpisodeEditor(original: row, candidates: all, source: timers.first { $0.id == row.id }, persistedRevision: document?.episodes.contains { $0.revision == row.revision } == true ? row.revision : nil, day: row.day, zone: row.timeZoneID, save: saveEpisode) }
+            .sheet(isPresented: $adding) { NapEpisodeEditor(original: nil, candidates: all, source: nil, day: day, zone: zone, save: saveEpisode).nightModePresentation() }
+            .sheet(item: $editing) { row in NapEpisodeEditor(original: row, candidates: all, source: timers.first { $0.id == row.id }, persistedRevision: document?.episodes.contains { $0.revision == row.revision } == true ? row.revision : nil, day: row.day, zone: row.timeZoneID, save: saveEpisode).nightModePresentation() }
             .sheet(isPresented: Binding(get: { exportText != nil }, set: { if !$0 { exportText = nil } })) {
                 NavigationStack { ScrollView { VStack { Text(exportText ?? "").font(.caption.monospaced()).accessibilityIdentifier("nap-export-csv"); ShareLink("Share CSV text", item: exportText ?? "") }.padding() }
                     .navigationTitle("Nap export preview").toolbar { Button("Close") { exportText = nil } } }
+                    .nightModePresentation()
             }
     }
     private func minutes(_ value: Double?) -> String { value.map { String(format: "%.1f min", $0) } ?? "unavailable" }

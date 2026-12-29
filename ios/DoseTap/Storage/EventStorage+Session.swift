@@ -122,31 +122,31 @@ extension EventStorage {
         }
     }
 
-    /// Quarantine an invalid active session so startup can recover without deleting evidence rows.
-    public func markCurrentSessionInvalid(sessionDate: String, sessionId: String, endedAt: Date, terminalState: String) {
-        let endStr = isoFormatter.string(from: endedAt)
-        let updateSQL = """
-        UPDATE current_session
-        SET session_id = COALESCE(session_id, ?),
-            session_end_utc = ?,
-            terminal_state = ?,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE id = 1 AND session_date = ?
-        """
-
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, updateSQL, -1, &stmt, nil) == SQLITE_OK else { return }
-        defer { sqlite3_finalize(stmt) }
-
-        sqlite3_bind_text(stmt, 1, sessionId, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 2, endStr, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 3, terminalState, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 4, sessionDate, -1, SQLITE_TRANSIENT)
-        sqlite3_step(stmt)
-
-        upsertSleepSession(sessionId: sessionId, sessionDate: sessionDate, start: nil, end: endedAt, terminalState: terminalState)
+    /// Called only in the transaction that proved the contradiction. Both writes
+    /// and the checked readback must succeed before any recovery is published.
+    private func markCurrentSessionInvalid(sessionDate: String, sessionId: String, endedAt: Date) throws {
+        let end = isoFormatter.string(from: endedAt)
+        try executeMedicationStatement("""
+            UPDATE current_session
+            SET session_id = ?1, session_end_utc = ?2, terminal_state = 'invalid_dose_state',
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = 1 AND session_date = ?3 AND COALESCE(session_id, session_date) = ?1
+              AND session_end_utc IS NULL
+            """, at: .update, requireChanges: true) { row in
+            sqlite3_bind_text(row, 1, sessionId, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_text(row, 2, end, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_text(row, 3, sessionDate, -1, SQLITE_TRANSIENT)
+        }
+        try executeMedicationStatement("""
+            INSERT INTO sleep_sessions (session_id, session_date, start_utc, end_utc, terminal_state)
+            SELECT session_id, session_date, COALESCE(session_start_utc, session_end_utc),
+                   session_end_utc, terminal_state FROM current_session WHERE id = 1
+            ON CONFLICT(session_id) DO UPDATE SET end_utc = excluded.end_utc,
+                terminal_state = excluded.terminal_state, updated_at = CURRENT_TIMESTAMP
+            WHERE sleep_sessions.session_date = excluded.session_date
+            """, at: .update, requireChanges: true)
     }
-    
+
     private func upsertSleepSession(
         sessionId: String,
         sessionDate: String,
@@ -327,67 +327,198 @@ extension EventStorage {
         }
     }
     
-    /// Load current session state from database (includes session metadata).
-    public func loadCurrentSessionState() -> CurrentSessionState {
-        let sql = """
+    enum MedicationReadError: Error { case incomplete }
+
+    /// A read failure throws. A successful read can be empty, valid or contradictory.
+    /// An effective History row outside the active projection never reopens that night.
+    struct MedicationEvidence {
+        let snapshot: CurrentSessionState
+        let activeEvents: [DoseCore.StoredDoseEvent]
+        let hasUnprojectedMedication: Bool
+        let isVerifiedMorningClosed: Bool
+        let violations: [DoseStateInvariantViolation]
+        var recoveredSessionID: String?
+
+        var activeID: String? {
+            snapshot.sessionEnd == nil ? (snapshot.sessionId ?? snapshot.sessionDate) : nil
+        }
+    }
+
+    private func medicationText(_ row: OpaquePointer, _ column: Int32) throws -> String? {
+        if sqlite3_column_type(row, column) == SQLITE_NULL { return nil }
+        guard sqlite3_column_type(row, column) == SQLITE_TEXT,
+              let pointer = sqlite3_column_text(row, column),
+              let value = String(bytes: UnsafeBufferPointer(start: pointer,
+                count: Int(sqlite3_column_bytes(row, column))), encoding: .utf8),
+              !value.isEmpty, !value.utf8.contains(0) else { throw MedicationReadError.incomplete }
+        return value
+    }
+
+    private func validMedicationDay(_ text: String) -> Bool {
+        let parts = text.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3, text.range(of: #"^\d{4}-\d\d-\d\d\z"#, options: .regularExpression) != nil else {
+            return false
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        return DateComponents(year: parts[0], month: parts[1], day: parts[2]).isValidDate(in: calendar)
+    }
+
+    private func medicationDate(_ row: OpaquePointer, _ column: Int32) throws -> Date? {
+        guard let text = try medicationText(row, column) else { return nil }
+        // The Foundation parsers also accept some valid prefixes with trailing garbage.
+        guard validMedicationDay(String(text.prefix(10))),
+              text.range(of: #"^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)\z"#,
+                         options: .regularExpression) != nil,
+              let date = isoFormatter.date(from: text) ?? ISO8601DateFormatter().date(from: text),
+              date.timeIntervalSince1970.isFinite else { throw MedicationReadError.incomplete }
+        return date
+    }
+
+    private func readCurrentMedicationSnapshot() throws -> CurrentSessionState? {
+        let rows: [CurrentSessionState] = try readExportRows("""
             SELECT session_id, session_date, session_start_utc, session_end_utc,
                    dose1_time, dose2_time, snooze_count, dose2_skipped, terminal_state
             FROM current_session WHERE id = 1
-        """
-        
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
-            return CurrentSessionState(
-                sessionId: nil,
-                sessionDate: nil,
-                sessionStart: nil,
-                sessionEnd: nil,
-                dose1Time: nil,
-                dose2Time: nil,
-                snoozeCount: 0,
-                dose2Skipped: false,
-                terminalState: nil
-            )
+            """) { row in
+            guard let night = try medicationText(row, 1),
+                  validMedicationDay(night),
+                  sqlite3_column_type(row, 6) == SQLITE_INTEGER,
+                  (0...Int64(Int32.max)).contains(sqlite3_column_int64(row, 6)),
+                  sqlite3_column_type(row, 7) == SQLITE_INTEGER,
+                  (0...1).contains(sqlite3_column_int64(row, 7)) else { throw MedicationReadError.incomplete }
+            return try CurrentSessionState(
+                sessionId: medicationText(row, 0), sessionDate: night,
+                sessionStart: medicationDate(row, 2), sessionEnd: medicationDate(row, 3),
+                dose1Time: medicationDate(row, 4), dose2Time: medicationDate(row, 5),
+                snoozeCount: Int(sqlite3_column_int(row, 6)), dose2Skipped: sqlite3_column_int(row, 7) == 1,
+                terminalState: medicationText(row, 8))
         }
-        defer { sqlite3_finalize(stmt) }
-        
-        if sqlite3_step(stmt) == SQLITE_ROW {
-            let sessionId = sqlite3_column_text(stmt, 0).map { String(cString: $0) }
-            let sessionDate = sqlite3_column_text(stmt, 1).map { String(cString: $0) }
-            let sessionStart = sqlite3_column_text(stmt, 2).flatMap { isoFormatter.date(from: String(cString: $0)) }
-            let sessionEnd = sqlite3_column_text(stmt, 3).flatMap { isoFormatter.date(from: String(cString: $0)) }
-            
-            let dose1Time = sqlite3_column_text(stmt, 4).flatMap { isoFormatter.date(from: String(cString: $0)) }
-            let dose2Time = sqlite3_column_text(stmt, 5).flatMap { isoFormatter.date(from: String(cString: $0)) }
-            
-            let snoozeCount = Int(sqlite3_column_int(stmt, 6))
-            let dose2Skipped = sqlite3_column_int(stmt, 7) != 0
-            let terminalState = sqlite3_column_text(stmt, 8).map { String(cString: $0) }
-            
-            return CurrentSessionState(
-                sessionId: sessionId,
-                sessionDate: sessionDate,
-                sessionStart: sessionStart,
-                sessionEnd: sessionEnd,
-                dose1Time: dose1Time,
-                dose2Time: dose2Time,
-                snoozeCount: snoozeCount,
-                dose2Skipped: dose2Skipped,
-                terminalState: terminalState
-            )
+        return rows.first
+    }
+
+    private func emptyMedicationSnapshot(readFailed: Bool) -> CurrentSessionState {
+        CurrentSessionState(sessionId: nil, sessionDate: nil, sessionStart: nil, sessionEnd: nil,
+            dose1Time: nil, dose2Time: nil, snoozeCount: 0, dose2Skipped: false,
+            terminalState: nil, readFailed: readFailed)
+    }
+
+    public func loadCurrentSessionState() -> CurrentSessionState {
+        do { return try readCurrentMedicationSnapshot() ?? emptyMedicationSnapshot(readFailed: false) }
+        catch { return emptyMedicationSnapshot(readFailed: true) }
+    }
+
+    /// Include every identity on the treatment date. A UUID stored against the
+    /// wrong date is unreadable evidence, never a reason to delete or quarantine.
+    func checkedMedicationRows(on night: String, identity: String?) throws -> [DoseCore.StoredDoseEvent] {
+        let query = """
+            SELECT id, event_type, timestamp, session_date, metadata, session_id
+            FROM dose_events WHERE session_date = ?1 OR session_id = ?2
+            """
+        var statement: OpaquePointer?
+        guard databaseInitializationFailure == nil, let db,
+              sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK, let row = statement else {
+            throw MedicationReadError.incomplete
         }
-        
-        return CurrentSessionState(
-            sessionId: nil,
-            sessionDate: nil,
-            sessionStart: nil,
-            sessionEnd: nil,
-            dose1Time: nil,
-            dose2Time: nil,
-            snoozeCount: 0,
-            dose2Skipped: false,
-            terminalState: nil
-        )
+        defer { sqlite3_finalize(row) }
+        guard sqlite3_bind_text(row, 1, night, -1, SQLITE_TRANSIENT) == SQLITE_OK,
+              sqlite3_bind_text(row, 2, identity ?? night, -1, SQLITE_TRANSIENT) == SQLITE_OK else {
+            throw MedicationReadError.incomplete
+        }
+        var events: [DoseCore.StoredDoseEvent] = []
+        while true {
+            let rc = sqlite3_step(row)
+            if rc == SQLITE_DONE {
+                return events.sorted { $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp < $1.timestamp }
+            }
+            guard rc == SQLITE_ROW else { throw MedicationReadError.incomplete }
+            let event = try checkedMedicationEvent(row)
+            guard event.sessionDate == night else { throw MedicationReadError.incomplete }
+            events.append(event)
+        }
+    }
+
+    /// Keep current-session and whole-backup decoding identical, including the
+    /// distinction between an occurrence and an opaque legacy audit tombstone.
+    func checkedMedicationEvent(_ row: OpaquePointer) throws -> DoseCore.StoredDoseEvent {
+        guard let id = try medicationText(row, 0), let type = try medicationText(row, 1),
+              let time = try medicationDate(row, 2), let night = try medicationText(row, 3),
+              validMedicationDay(night) else { throw MedicationReadError.incomplete }
+        let metadata = try medicationText(row, 4)
+        // A removed record is an audit tombstone, never a dose or a time
+        // source. Preserve opaque legacy notes verbatim in history exports.
+        if let metadata, CanonicalDoseEventType(canonicalizing: type) != .historyCorrection {
+            guard let object = try JSONSerialization.jsonObject(with: Data(metadata.utf8)) as? [String: Any] else {
+                throw MedicationReadError.incomplete
+            }
+            if let precision = object["time_precision"] {
+                guard let value = precision as? String, ["exact", "approximate", "unknown"].contains(value) else {
+                    throw MedicationReadError.incomplete
+                }
+            }
+        }
+        return .init(id: id, eventType: type, timestamp: time, sessionDate: night,
+                     metadata: metadata, sessionId: try medicationText(row, 5))
+    }
+
+    /// The caller owns a read transaction or BEGIN IMMEDIATE. Scope the invariant
+    /// by identity, while checking other identities only for existing evidence.
+    func medicationEvidenceInTransaction(for fallbackNight: String) throws -> MedicationEvidence {
+        guard let db, sqlite3_get_autocommit(db) == 0 else { throw MedicationReadError.incomplete }
+        let snapshot = try readCurrentMedicationSnapshot() ?? emptyMedicationSnapshot(readFailed: false)
+        let openNight = snapshot.sessionEnd == nil ? snapshot.sessionDate : nil
+        let night = openNight ?? fallbackNight
+        let id = openNight == nil ? nil : (snapshot.sessionId ?? openNight)
+        let rows = try checkedMedicationRows(on: night, identity: id)
+        func belongsToActive(_ event: DoseCore.StoredDoseEvent) -> Bool {
+            id != nil && (event.sessionId == id || event.sessionId == nil || event.sessionId == night)
+        }
+        let active = rows.filter { belongsToActive($0) }
+        let outside = rows.contains { event in
+            let type = CanonicalDoseEventType(canonicalizing: event.eventType)
+            if type == .historyCorrection { return false }
+            return !belongsToActive(event) || type == .dose1Skipped
+        }
+        let closedEvidence = snapshot.sessionEnd != nil && snapshot.sessionDate == night
+            && (snapshot.dose1Time != nil || snapshot.dose2Time != nil || snapshot.dose2Skipped || snapshot.snoozeCount > 0)
+        let violations = activeDoseViolations(snapshot: snapshot, events: active)
+        let closedSessionId = snapshot.sessionId
+        let hasOtherSessionRows = rows.contains { event in
+            let type = CanonicalDoseEventType(canonicalizing: event.eventType)
+            if type == .historyCorrection { return false }
+            guard let closedSessionId else { return true }
+            return !(event.sessionId == closedSessionId || event.sessionId == nil || event.sessionId == night)
+        }
+        let verifiedMorningClosed = violations.isEmpty
+            && snapshot.sessionEnd != nil
+            && snapshot.sessionDate == night
+            && snapshot.terminalState == "checkin_completed"
+            && closedSessionId != nil
+            && !hasOtherSessionRows
+            && (outside || closedEvidence)
+        return MedicationEvidence(snapshot: snapshot, activeEvents: active,
+            hasUnprojectedMedication: outside || closedEvidence,
+            isVerifiedMorningClosed: verifiedMorningClosed,
+            violations: violations)
+    }
+
+    func checkedMedicationEvidence(for night: String, recoveringAt now: Date? = nil) throws -> MedicationEvidence {
+        guard databaseInitializationFailure == nil, db != nil else { throw MedicationReadError.incomplete }
+        return try withSQLiteTransaction {
+            let evidence = try medicationEvidenceInTransaction(for: night)
+            guard let now, !evidence.violations.isEmpty else { return evidence }
+            guard let id = evidence.activeID, let date = evidence.snapshot.sessionDate else {
+                throw MedicationReadError.incomplete
+            }
+            try markCurrentSessionInvalid(sessionDate: date, sessionId: id, endedAt: now)
+            var verified = try medicationEvidenceInTransaction(for: night)
+            guard verified.snapshot.sessionId == id, verified.snapshot.sessionEnd != nil,
+                  verified.snapshot.terminalState == "invalid_dose_state", verified.violations.isEmpty else {
+                throw MedicationReadError.incomplete
+            }
+            verified.recoveredSessionID = id
+            return verified
+        }
     }
 
     /// Load current session state (legacy tuple signature for EventStore protocol).

@@ -6,6 +6,13 @@ enum DashboardAdditionalMeasure: String, CaseIterable {
     case whoop = "WHOOP recovery & biometrics", prior = "Prior period comparison"
     case trends = "Recorded trends", waking = "Reported waking methods", food = "Food & next-day diary"
     case lifestyle = "Lifestyle answers", morning = "Morning answers", stress = "Stress answers"
+
+    static func availableCases(
+        whoopAvailable: Bool = WHOOPService.isAvailableInBuild,
+        hasWhoopData: Bool = false
+    ) -> [DashboardAdditionalMeasure] {
+        allCases.filter { $0 != .whoop || whoopAvailable || hasWhoopData }
+    }
 }
 
 /// Preserves raw saved records while withholding aggregates without answer confirmation.
@@ -17,7 +24,9 @@ struct DashboardAdditionalMeasuresView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Picker("Recorded measure", selection: $model.additionalMeasure) {
-                    ForEach(DashboardAdditionalMeasure.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    ForEach(DashboardAdditionalMeasure.availableCases(hasWhoopData: !model.whoopNights.isEmpty), id: \.self) {
+                        Text($0.rawValue).tag($0)
+                    }
                 }.pickerStyle(.menu).accessibilityIdentifier("dashboard-additional-measure")
                 DisclosureGroup("Source & reporting details") {
                 Text(model.rangeDescription)
@@ -53,7 +62,9 @@ struct DashboardAdditionalMeasuresView: View {
             Text("Sleep Outcomes").font(.headline)
             Text("Provider main-episode aggregates; complete reviewed-night coverage is not established.").font(.caption)
             Text("Apple Health: \(minutes(model.averageAppleHealthSleepMinutes)) · n=\(model.populatedNights.compactMap(\.appleHealthSleepMinutes).count)")
-            Text("WHOOP: \(minutes(model.averageWhoopSleepMinutes)) · n=\(model.populatedNights.compactMap(\.whoopSleepMinutes).count)")
+            if WHOOPService.isAvailableInBuild || !model.whoopNights.isEmpty {
+                Text("WHOOP: \(minutes(model.averageWhoopSleepMinutes)) · n=\(model.populatedNights.compactMap(\.whoopSleepMinutes).count)")
+            }
             Text("Time to first wake · Health: \(minutes(model.averageTTFW))")
             Text("Avg wakes · Health: \(number(model.averageWakeCount))")
             Text("First-wake timing n=\(model.populatedNights.compactMap(\.ttfwMinutes).count); wake counts n=\(model.populatedNights.compactMap(\.wakeCount).count). Source: Apple Health main episode.").font(.caption)

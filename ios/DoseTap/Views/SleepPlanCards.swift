@@ -277,7 +277,39 @@ struct PreSleepCardState: Equatable {
     }
 }
 
+struct TonightWakeLabel: View {
+    let wake: Date?
+    let scheduleLoadFailed: Bool
+
+    @ViewBuilder private var wakeValue: some View {
+        if let wake {
+            Text(wake, style: .time)
+        } else {
+            Text(scheduleLoadFailed ? "Schedule unavailable" : "No required wake time")
+        }
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                Label("Wake by", systemImage: "bed.double.fill")
+                    .fixedSize()
+                Spacer(minLength: 8)
+                wakeValue.fixedSize().accessibilityIdentifier("tonightWakeTime")
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Label("Wake by", systemImage: "bed.double.fill")
+                wakeValue.accessibilityIdentifier("tonightWakeTime")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.subheadline.weight(.semibold))
+    }
+}
+
 struct PreSleepCard: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let state: PreSleepCardState
     let onAction: (PreSleepCardAction) -> Void
     
@@ -327,39 +359,47 @@ struct PreSleepCard: View {
         }
     }
     
+    private var editLabel: some View {
+        Text("Edit")
+            .font(.caption.bold())
+            .foregroundColor(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(Color(.tertiarySystemFill)))
+    }
+
     var body: some View {
         Button {
             onAction(state.action)
         } label: {
             HStack(spacing: 8) {
-                Image(systemName: iconName)
-                    .font(.title3)
-                    .foregroundColor(iconColor)
-                
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Image(systemName: iconName)
+                        .font(.title3)
+                        .foregroundColor(iconColor)
+                        .accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(titleText)
                         .font(.subheadline.bold())
                     Text(subtitleText)
                         .font(.caption)
                         .foregroundColor(.secondary)
+                    if dynamicTypeSize.isAccessibilitySize && state.isLogged {
+                        editLabel
+                    }
                 }
-                
-                Spacer()
-                
-                if state.isLogged {
-                    Text("Edit")
-                        .font(.caption.bold())
-                        .foregroundColor(.secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(
-                            Capsule()
-                                .fill(Color(.tertiarySystemFill))
-                        )
-                } else {
-                    Image(systemName: "chevron.right")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    if state.isLogged {
+                        editLabel
+                    } else {
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .accessibilityHidden(true)
+                    }
                 }
             }
             .padding(.horizontal, 12)
@@ -381,17 +421,107 @@ struct PreSleepCard: View {
     }
 }
 
+/// Shared by the restore receipt and Tonight, including startup after an
+/// interrupted cleanup. Never offer a generic retry for an unknown deadline.
+struct RestoredAlarmStatusView: View {
+    @ObservedObject var service: AlarmService
+    @ObservedObject var repository: SessionRepository
+    var showResult = false
+    @State private var busy = false
+
+    var body: some View {
+        if service.restorePending || showResult {
+            VStack(alignment: .leading, spacing: 8) {
+                if let review = service.restoreReview {
+                    Label("Review Dose 2 reminders", systemImage: "bell.slash")
+                        .font(.headline)
+                    Text(service.lastSchedulingError ?? "No Dose 2 alarm is set.")
+                    let choices = service.availableRestoreIntervals(review)
+                    if !choices.isEmpty {
+                        Menu("Set a new alarm and reminders") {
+                            ForEach(choices, id: \.self) { minutes in
+                                let target = review.first.addingTimeInterval(Double(minutes * 60))
+                                Button("Set alarm for \(target.formatted(date: .omitted, time: .shortened))") {
+                                    choose(review, minutes: minutes)
+                                }
+                            }
+                        }
+                        .accessibilityIdentifier("restore-alarm-choose")
+                    } else {
+                        Text("No future alarm options are available. Check notification settings and the Dose 1 time.")
+                    }
+                    Button("Keep reminders off for this session") { choose(review, minutes: nil) }
+                        .accessibilityIdentifier("restore-alarm-off")
+                    retry
+                } else if service.restorePending {
+                    Label(service.lastSchedulingError ?? "Checking Dose 2 reminders…", systemImage: "exclamationmark.triangle")
+                    retry
+                } else {
+                    if service.alarmScheduled, let target = service.targetWakeTime {
+                        Label("Dose 2 alarm verified for \(target.formatted(date: .omitted, time: .shortened))", systemImage: "alarm")
+                    }
+                    if let error = service.lastSchedulingError {
+                        Text(error)
+                        retry
+                    } else if !service.alarmScheduled {
+                        if service.restoreCancellationVerified {
+                            Label("Verified that no Dose 2 alarm or reminders remain.", systemImage: "bell.slash")
+                        } else {
+                            Text("No Dose 2 alarm confirmed. Review Tonight and your notification settings.")
+                            if service.targetWakeTime != nil { retry }
+                        }
+                    }
+                }
+                if busy { ProgressView("Checking alarm…") }
+            }
+            .font(.footnote)
+            .fixedSize(horizontal: false, vertical: true)
+            .buttonStyle(.bordered)
+            .disabled(busy)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("restore-alarm-status")
+        }
+    }
+
+    private var retry: some View {
+        Button("Retry alarm check") {
+            busy = true
+            Task {
+                await service.reconcileSession(repository, reason: .manualRetry, forceReschedule: true)
+                busy = false
+            }
+        }
+    }
+
+    private func choose(_ review: AlarmService.RestoreReview, minutes: Int?) {
+        busy = true
+        Task {
+            await service.resolveRestoredAlarm(review, minutes: minutes, in: repository)
+            busy = false
+        }
+    }
+}
+
 // MARK: - Alarm Indicator View
 /// Shows scheduled wake alarm time (dose 2 target) when dose 1 has been taken
 struct AlarmIndicatorView: View {
     let dose1Time: Date?
     @ObservedObject private var alarmService = AlarmService.shared
     @ObservedObject private var sessionRepo = SessionRepository.shared
+    @ObservedObject private var themeManager = ThemeManager.shared
     @State private var isRetryingAlarm = false
     
     var body: some View {
-        if let d1 = dose1Time {
-            if let session = sessionRepo.activeSessionId, alarmService.dose2RemindersDisabled(sessionId: session) {
+        if alarmService.restorePending {
+            RestoredAlarmStatusView(service: alarmService, repository: sessionRepo)
+        } else if let d1 = dose1Time, sessionRepo.dose2Time == nil, !sessionRepo.dose2Skipped {
+            if sessionRepo.isDose1TimeUnknown {
+                Label("No Dose 2 alarm — Dose 1 time is unconfirmed. Edit tonight's doses to add a time.", systemImage: "bell.slash")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("tonight-alarm-unconfirmed-dose1")
+            } else if let session = sessionRepo.activeSessionId, alarmService.dose2RemindersDisabled(sessionId: session) {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("No alarm selected for this session", systemImage: "bell.slash")
                         .font(.caption).foregroundStyle(.secondary)
@@ -407,6 +537,10 @@ struct AlarmIndicatorView: View {
                         }.disabled(isRetryingAlarm)
                     }
                 }
+            } else if sessionRepo.wakeFinalTime != nil || sessionRepo.checkInCompleted || sessionRepo.currentContext.phase == .closed {
+                Label("No future Dose 2 alarm for this night.", systemImage: "bell.slash")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             } else {
             // Use AlarmService's target time if available (accounts for snoozes)
             // Otherwise fall back to calculated time
@@ -446,26 +580,36 @@ struct AlarmIndicatorView: View {
             } else {
                 // A missing Dose 2 alarm is the most important failure on Tonight,
                 // so it is a full-width warning instead of a caption (DOSETAP-90).
+                // Uses explicit Night Mode semantic tokens so .colorMultiply does not
+                // crush contrast on dark-red banners (DOSETAP-116).
+                let theme = themeManager.currentTheme
                 VStack(alignment: .leading, spacing: 8) {
                     Label("Dose 2 alarm not confirmed", systemImage: "exclamationmark.triangle.fill")
                         .font(.subheadline.bold())
-                        .foregroundColor(.red)
+                        .foregroundColor(theme.warningBannerTitleColor)
                     Text("Planned for \(formattedTime(alarmTime)). DoseTap cannot confirm a pending alarm. Retry, or check Settings → Locked-phone alarm setup & test.")
                         .font(.footnote)
-                        .foregroundColor(.primary)
+                        .foregroundColor(theme.warningBannerBodyColor)
                         .fixedSize(horizontal: false, vertical: true)
                     if let schedulingError = alarmService.lastSchedulingError {
                         Text(schedulingError)
                             .font(.footnote)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(theme == .night ? theme.secondaryText : .secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     retryButton
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
-                .background(Color.red.opacity(0.12))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.red.opacity(0.5), lineWidth: 1))
+                .background(
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(theme.warningBannerBackground)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(theme == .night ? Color.clear : Color.red.opacity(0.10))
+                        )
+                )
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.warningBannerBorder, lineWidth: 1))
                 .cornerRadius(10)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("tonight-alarm-not-confirmed")

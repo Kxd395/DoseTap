@@ -144,6 +144,7 @@ struct QuickLogCustomizationView: View {
             )
             .presentationDetents([.medium])
             .presentationDragIndicator(.visible)
+            .nightModePresentation()
         }
     }
 }

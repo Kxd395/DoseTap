@@ -1,0 +1,103 @@
+name: Watch Companion
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+concurrency:
+  group: watch-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  watch-build:
+    name: Build DoseTapWatch and verify embedding
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up repository validation tools
+        uses: ./.github/actions/setup-repository-tools
+
+      - name: Verify Xcode and watchOS SDK
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i watch
+
+      - name: Generate CI Secrets stub
+        run: |
+          if [ ! -f ios/DoseTap/Secrets.swift ] && [ -f ios/DoseTap/Secrets.template.swift ]; then
+            cp ios/DoseTap/Secrets.template.swift ios/DoseTap/Secrets.swift
+          fi
+
+      - name: Check companion target contract
+        run: bash tools/check_companion_targets.sh
+
+      - name: Check app and watch version parity
+        run: bash tools/check_app_version.sh
+
+      - name: Build DoseTapWatch (watchOS Simulator)
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project ios/DoseTap.xcodeproj \
+            -scheme DoseTapWatch \
+            -destination 'generic/platform=watchOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/watch-dd" \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/watch-build.log"
+
+      - name: Build DoseTap + DoseTapStaging (iOS Simulator) and verify embedding
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project ios/DoseTap.xcodeproj \
+            -scheme DoseTap \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/ios-dd" \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/ios-embed-build.log"
+          xcodebuild build \
+            -project ios/DoseTap.xcodeproj \
+            -target DoseTapStaging \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            SYMROOT="$RUNNER_TEMP/staging" \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/staging-build.log"
+          bash tools/check_watch_embedding.sh \
+            "$RUNNER_TEMP/ios-dd/Build/Products/Debug-iphonesimulator/DoseTap.app" \
+            "$RUNNER_TEMP/staging/Debug-iphonesimulator/DoseTapStaging.app"
+
+      - name: Unsigned device archive and verify embedding
+        env:
+          DOSETAP_CERT_PINS: "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=,sha256/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="
+        run: |
+          set -euo pipefail
+          if xcodebuild archive \
+            -project ios/DoseTap.xcodeproj \
+            -scheme DoseTap \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/DoseTap.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee "$RUNNER_TEMP/archive-build.log"; then
+            bash tools/check_watch_embedding.sh "$RUNNER_TEMP/DoseTap.xcarchive/Products/Applications/DoseTap.app"
+          else
+            echo "Unsigned archive unsupported; falling back to Release device build embedding verification"
+            xcodebuild build \
+              -project ios/DoseTap.xcodeproj \
+              -scheme DoseTap \
+              -configuration Release \
+              -destination 'generic/platform=iOS' \
+              -derivedDataPath "$RUNNER_TEMP/ios-release-dd" \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee "$RUNNER_TEMP/release-device-build.log"
+            bash tools/check_watch_embedding.sh "$RUNNER_TEMP/ios-release-dd/Build/Products/Release-iphoneos/DoseTap.app"
+          fi
+
+      - name: Upload Watch build evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: watch-build-evidence
+          path: |
+            ${{ runner.temp }}/watch-build.log
+            ${{ runner.temp }}/ios-embed-build.log

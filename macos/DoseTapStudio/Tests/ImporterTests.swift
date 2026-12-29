@@ -46,6 +46,76 @@ final class ImporterTests: XCTestCase {
         }
     }
 
+    func testUnknownOccurrenceRoundTripsThroughReviewedBundleLegacyCSVAndStudioReports() throws {
+        let day = "2026-09-11"
+        let times = ["2026-09-11T22:00:00Z", "2026-09-12T00:45:00Z"]
+        let importer = Importer()
+        let legacyHeader = "event_type,occurred_at_utc,details,device_time,id,source_table,session_id,session_date,timestamp_stored_utc"
+        let unknown = #"{"time_precision":"unknown","amount_mg":2500}"#
+        for slot in [0, 1, 2] {
+            let raw: [[String: Any]] = [1, 2].map { i in
+                ["id": "d\(i)", "sourceTable": "dose_events", "kind": "dose", "sessionId": "s",
+                 "sessionDate": day, "eventType": "dose\(i)", "occurredAtUTC": times[i - 1],
+                 "timestampStoredUTC": times[i - 1], "details": slot == i ? unknown : "{}"]
+            }
+            var group: [String: Any] = ["sessionDate": day, "rawEvents": raw, "normalizedEvents": [],
+                "medications": [], "identityResolution": ["version": 1, "status": "resolved", "sessionIds": ["s"], "reasons": []]]
+            for i in [1, 2] where slot != i { group["dose\(i)TimeUTC"] = times[i - 1] }
+            let original = try JSONSerialization.data(withJSONObject: ["schemaVersion": 3,
+                "exportedAtUTC": "2026-09-12T10:00:00Z", "dateGroups": [group]])
+            let exported = try StudioDoseTimingExport.prepare(bundleData: original)
+            let supplement = try XCTUnwrap(importer.parseInsightsBundle(exported.bundleData).sessions.first)
+            let sessions = try importer.parseSessionsCSV(exported.sessionsCSV)
+            XCTAssertEqual(supplement.doseTimingReview?.reason, slot == 0 ? "available" : "missing_dose_time")
+            let legacySessions = try importer.parseSessionsCSV("""
+            started_utc,ended_utc,window_target_min,window_actual_min,adherence_flag,session_date
+            2026-09-11T22:00:00.000Z,2026-09-12T00:45:00.000Z,165,165,ok,\(day)
+            """)
+            for mode in ["current", "legacy", "column-only", "bundle-only"] {
+                var csv = [legacyHeader + (mode == "legacy" ? "" : ",time_precision")]
+                for i in [1, 2] {
+                    let hidden = i == slot
+                    let occurrence = hidden && mode == "current" ? "" : times[i - 1]
+                    let details = hidden && ["current", "legacy"].contains(mode) ? unknown : "{}"
+                    var fields = ["dose\(i)_taken", occurrence, details, day, "d\(i)", "dose_events", "s", day, times[i - 1]]
+                    if mode != "legacy" { fields.append(hidden && mode != "bundle-only" ? "unknown" : "") }
+                    csv.append(ReportCSV.row(fields))
+                }
+                let events = try importer.parseEventsCSV(csv.joined(separator: "\n"))
+                XCTAssertEqual(events.count, 2)
+                if slot != 0 && mode != "bundle-only" {
+                    let event = try XCTUnwrap(events.first { $0.sourceRecordId == "d\(slot)" })
+                    XCTAssertNil(event.occurredAtUTC)
+                    XCTAssertEqual(event.timestampStoredUTC, times[slot - 1])
+                }
+                let useSupplement = mode == "current" || mode == "bundle-only"
+                let nights = InsightSessionBuilder().build(sessions: mode == "current" ? sessions : legacySessions,
+                    events: events, supplementsBySessionDate: useSupplement ? [day: supplement] : [:])
+                let night = try XCTUnwrap(nights.first)
+                XCTAssertEqual(nights.count, 1)
+                XCTAssertEqual(night.eventCount, 2)
+                XCTAssertEqual(night.dose1Time == nil, slot == 1)
+                XCTAssertEqual(night.dose2Time == nil, slot == 2)
+                XCTAssertFalse(night.dose2Skipped)
+                XCTAssertFalse(night.isMissingOutcome)
+                XCTAssertEqual(night.intervalMinutes, slot == 0 ? 165 : nil)
+                XCTAssertEqual(night.events.compactMap(\.timestamp).count, slot == 0 ? 2 : 1)
+                if slot != 0 {
+                    XCTAssertNil(night.anchoredIntervalMinutes)
+                    XCTAssertFalse(night.isOnTimeDose2)
+                    XCTAssertTrue(night.qualityFlags.contains("Dose \(slot) taken, time unknown"))
+                }
+                let rows = try ReportCSV.rows(InsightReportBuilder().buildSessionCSV(sessions: nights))
+                let row = try XCTUnwrap(rows.dropFirst().first)
+                for i in [1, 2] {
+                    let col = try XCTUnwrap(rows[0].firstIndex(of: "dose\(i)_utc"))
+                    XCTAssertEqual(row[col].isEmpty, i == slot)
+                }
+                XCTAssertEqual(row[try XCTUnwrap(rows[0].firstIndex(of: "interval_minutes"))], slot == 0 ? "165" : "")
+            }
+        }
+    }
+
     func testEventCSVProvenanceUsesHeadersAndPreservesText() throws {
         let header = "event_type,occurred_at_utc,details,device_time,color_hex,id,source_table,session_id,session_date,timestamp_stored_utc,created_at_stored_utc"
         let notes = "=literal, \"note\"\r\nnext line"
@@ -66,6 +136,89 @@ final class ImporterTests: XCTestCase {
         XCTAssertNil(legacy.sourceRecordId); XCTAssertNil(legacy.sourceTable); XCTAssertNil(legacy.sessionId)
         XCTAssertNil(legacy.sessionDate); XCTAssertNil(legacy.timestampStoredUTC)
         XCTAssertNil(legacy.createdAtStoredUTC); XCTAssertNil(legacy.colorHex)
+    }
+
+    func testIOSDosePrecisionArchiveRoundTrip() async throws {
+        guard let root = ProcessInfo.processInfo.environment["DOSETAP_IOS_PRECISION_FIXTURES"] else {
+            throw XCTSkip("Point DOSETAP_IOS_PRECISION_FIXTURES at the four extracted dose-precision-N folders.")
+        }
+        let importer = Importer(), builder = InsightSessionBuilder()
+        for slot in 0...3 {
+            let folder = URL(fileURLWithPath: root).appendingPathComponent("dose-precision-\(slot)")
+            let bundle = try importer.parseInsightsBundle(XCTUnwrap(importer.loadInsightsBundleData(from: folder)))
+            let supplements = Dictionary(uniqueKeysWithValues: bundle.sessions.map { ($0.sessionDate, $0) })
+            let events = try await importer.loadEvents(from: folder)
+            let sessions = try await importer.loadSessions(from: folder)
+            let resolved = builder.resolvedEvents(events, supplements: supplements)
+            let nights = builder.build(sessions: sessions, events: resolved, supplementsBySessionDate: supplements)
+            let night = try XCTUnwrap(nights.first { $0.sessionDate == "2026-09-11" })
+            XCTAssertEqual(Set(night.events.compactMap(\.sourceRecordId)), ["d1", "d2"])
+            XCTAssertEqual(night.dose1TimeUnknown, (slot & 1) != 0)
+            XCTAssertEqual(night.dose2TimeUnknown, (slot & 2) != 0)
+            XCTAssertEqual(night.dose1Time == nil, (slot & 1) != 0)
+            XCTAssertEqual(night.dose2Time == nil, (slot & 2) != 0)
+            XCTAssertEqual(night.recordedIntervalSeconds, slot == 0 ? 9900 : nil)
+            XCTAssertFalse(night.isMissingOutcome)
+            let csv = try ReportCSV.rows(InsightReportBuilder().buildSessionCSV(sessions: [night]))
+            let row = try XCTUnwrap(csv.dropFirst().first)
+            XCTAssertEqual(row[try XCTUnwrap(csv[0].firstIndex(of: "interval_minutes"))], slot == 0 ? "165" : "")
+            for index in [1, 2] where (slot & index) != 0 {
+                XCTAssertEqual(row[try XCTUnwrap(csv[0].firstIndex(of: "dose\(index)_utc"))], "")
+                XCTAssertTrue(row[try XCTUnwrap(csv[0].firstIndex(of: "quality_flags"))].contains("time unknown"))
+            }
+        }
+    }
+
+    func testUnplacedUnknownRemainsRawAndLegacyAnchorOnlyGroupsTheRow() throws {
+        let csv = """
+        event_type,occurred_at_utc,details,device_time,id,time_precision
+        dose2,,,,private-source-id,unknown
+        dose2,2026-09-12T00:45:00Z,,,legacy,unknown
+        """
+        let events = try Importer().parseEventsCSV(csv)
+        XCTAssertEqual(events.count, 2)
+        let builder = InsightSessionBuilder()
+        let resolved = builder.resolvedEvents(events, supplements: [:])
+        XCTAssertTrue(resolved.allSatisfy { $0.sessionDate == nil && $0.occurredAtUTC == nil })
+        let unplaced = try XCTUnwrap(resolved.first { $0.sourceRecordId == "private-source-id" })
+        XCTAssertFalse(StudioSessionDateIdentity.key(for: unplaced).contains("private-source-id"))
+        let nights = builder.build(sessions: [], events: resolved)
+        XCTAssertEqual(nights.map(\.sessionDate), ["2026-09-11"])
+        XCTAssertEqual(nights.first?.events.first?.sourceRecordId, "legacy")
+        XCTAssertTrue(nights.first?.dose2TimeUnknown == true)
+        XCTAssertNil(nights.first?.dose2Time)
+    }
+
+    func testTypedSourceOverridesStaleClocksAndAvailableReviewWithoutLosingDiary() throws {
+        let day = "2026-09-11", first = Date(timeIntervalSince1970: 1_800_000_000)
+        let second = first.addingTimeInterval(9900)
+        let event = DoseEvent(sourceRecordId: "d2", eventType: .dose2_taken, occurredAtUTC: second,
+            details: nil, deviceTime: day)
+        let source = InsightRawSourceRecord(sourceTable: "dose_events", columns: [
+            "event_type": .init(type: "text", text: "dose2", integer: nil, real: nil, blobBase64: nil),
+            "metadata": .init(type: "text", text: #"{"time_precision":"unknown"}"#, integer: nil, real: nil, blobBase64: nil)])
+        var diary = CollectedNightSummary()
+        diary.dose2WakeMethod = "natural"
+        diary.estimatedSleepAfterDose2Minutes = 33
+        diary.lastFoodToDose1Minutes = 12
+        diary.lastFoodToDose2Minutes = 177
+        var supplement = InsightSessionSupplement(sessionDate: day, rawSourceRecords: [source],
+            dose1TimeUTC: first, dose2TimeUTC: second, preSleep: nil, morning: nil, medications: [], collectedNight: diary)
+        supplement.doseTimingReview = .init(version: 1, status: "available", reason: "available",
+            derivationVersion: nil, rawIntervalSeconds: 9900, intervalSeconds: 9900)
+        let builder = InsightSessionBuilder()
+        let resolved = builder.resolvedEvents([event], supplements: [day: supplement])
+        XCTAssertNil(resolved.first?.occurredAtUTC)
+        let night = try XCTUnwrap(builder.build(sessions: [], events: resolved, supplementsBySessionDate: [day: supplement]).first)
+        XCTAssertEqual(night.events.first?.sourceRecordId, "d2")
+        XCTAssertNil(night.dose2Time)
+        XCTAssertNil(night.recordedIntervalSeconds)
+        XCTAssertNil(night.anchoredIntervalMinutes)
+        XCTAssertEqual(night.recordedDose2Wake, .natural)
+        XCTAssertNil(night.collectedNight?.estimatedSleepAfterDose2Minutes)
+        XCTAssertNil(night.collectedNight?.lastFoodToDose2Minutes)
+        XCTAssertEqual(night.collectedNight?.lastFoodToDose1Minutes, 12)
+        XCTAssertEqual(supplement.collectedNight?.estimatedSleepAfterDose2Minutes, 33)
     }
 
     func testMedicationStoredMetadataRoundTripsAndLegacyRemainsMissing() throws {

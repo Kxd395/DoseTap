@@ -90,6 +90,9 @@ struct InsightNightClassification: Hashable, Sendable {
 }
 
 struct InsightSession: Identifiable, Hashable, Sendable {
+    var dose1TimeUnknown = false
+    var dose2TimeUnknown = false
+    var hasUnknownDoseTime: Bool { dose1TimeUnknown || dose2TimeUnknown }
     var doseTimingReview: InsightDoseTimingReview? = nil
     let id: String
     let sessionDate: String
@@ -184,6 +187,7 @@ struct InsightSession: Identifiable, Hashable, Sendable {
     }
 
     var recordedIntervalSeconds: Double? {
+        guard !hasUnknownDoseTime else { return nil }
         if let doseTimingReview { return doseTimingReview.eligibleSeconds }
         guard !dose2Skipped, let first = dose1Time, let second = dose2Time, second > first else { return nil }
         return second.timeIntervalSince(first)
@@ -194,6 +198,7 @@ struct InsightSession: Identifiable, Hashable, Sendable {
     }
 
     var anchoredIntervalMinutes: Int? {
+        guard !hasUnknownDoseTime else { return nil }
         if doseTimingReview != nil && recordedIntervalSeconds == nil { return nil }
         if let intervalMinutes {
             return Self.clampAnchoredInterval(intervalMinutes)
@@ -350,7 +355,7 @@ struct InsightSession: Identifiable, Hashable, Sendable {
         if dose2Skipped || isLateDose2 || isMissingOutcome || wasDose2ReconciledInMorning || hasDose2ReasonMismatch {
             return true
         }
-        if context?.dose2Outcome?.takenLate == true {
+        if !hasUnknownDoseTime && context?.dose2Outcome?.takenLate == true {
             return true
         }
         return normalizedContextValue(context?.dose2Outcome?.skipReason) != nil
@@ -429,7 +434,7 @@ struct InsightSession: Identifiable, Hashable, Sendable {
     }
 
     var isMissingOutcome: Bool {
-        dose1Time != nil && dose2Time == nil && !dose2Skipped
+        (dose1Time != nil || dose1TimeUnknown) && dose2Time == nil && !dose2TimeUnknown && !dose2Skipped
     }
 
     var completenessScore: Double {
@@ -444,13 +449,15 @@ struct InsightSession: Identifiable, Hashable, Sendable {
 
     var qualityFlags: [String] {
         var flags: [String] = []
+        if dose1TimeUnknown { flags.append("Dose 1 taken, time unknown") }
+        if dose2TimeUnknown { flags.append("Dose 2 taken, time unknown") }
         if isMissingOutcome {
             flags.append("Missing Dose 2 outcome")
         }
         if wasDose2ReconciledInMorning {
             flags.append("Dose 2 reconciled in morning")
         }
-        if context?.dose2Outcome?.takenEarly == true {
+        if !hasUnknownDoseTime && context?.dose2Outcome?.takenEarly == true {
             flags.append("Dose 2 taken early")
         }
         if hasDose2TimingExceptionReason {
@@ -941,7 +948,7 @@ struct InsightSession: Identifiable, Hashable, Sendable {
     }
 
     var recordedDose2Wake: Dose2WakeKind {
-        guard dose2Time != nil, let diary = collectedNight, diary.version == 1,
+        guard dose2Time != nil || dose2TimeUnknown, let diary = collectedNight, diary.version == 1,
               let raw = diary.dose2WakeMethod, let kind = Dose2WakeKind(rawValue: raw) else { return .unknown }
         return kind
     }

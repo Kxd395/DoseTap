@@ -51,8 +51,8 @@ struct NightComparisonView: View {
     private var doseTimingSection: some View {
         comparisonCard(title: "Dose Timing", icon: "pills.fill") {
             comparisonRow(label: "Dose 1",
-                          left: leftSession.dose1Time?.formatted(date: .omitted, time: .shortened) ?? "—",
-                          right: rightSession.dose1Time?.formatted(date: .omitted, time: .shortened) ?? "—")
+                          left: dose1Text(leftSession),
+                          right: dose1Text(rightSession))
             comparisonRow(label: "Dose 2",
                           left: dose2Text(leftSession),
                           right: dose2Text(rightSession))
@@ -138,7 +138,13 @@ struct NightComparisonView: View {
         date == leftSession.sessionDate ? leftSession : rightSession
     }
 
+    private func dose1Text(_ s: SessionSummary) -> String {
+        if let note = s.dose1TimeNote { return note }
+        return s.dose1Time?.formatted(date: .omitted, time: .shortened) ?? "—"
+    }
+
     private func dose2Text(_ s: SessionSummary) -> String {
+        if let note = s.dose2TimeNote { return note }
         if let t = s.dose2Time { return t.formatted(date: .omitted, time: .shortened) }
         if s.dose2Skipped { return "Skipped" }
         return "—"
@@ -146,7 +152,9 @@ struct NightComparisonView: View {
 
     private func zoneName(_ s: SessionSummary) -> String {
         guard let iv = s.intervalMinutes else {
-            return s.dose2Skipped ? "Skipped" : "—"
+            if s.dose2Skipped { return "Skipped" }
+            if let note = s.intervalTimeNote { return note }
+            return "—"
         }
         if (150...165).contains(iv) { return "Optimal" }
         if iv > 165 && MedicationTiming.classify(elapsedSeconds: Double(iv) * 60) == .inWindow { return "Acceptable" }
@@ -155,10 +163,13 @@ struct NightComparisonView: View {
 
     private func statusLabel(for s: SessionSummary) -> String {
         if s.dose2Skipped { return "Skipped" }
-        guard let iv = s.intervalMinutes else { return "Incomplete" }
-        if (150...165).contains(iv) { return "On Time" }
-        if iv > 165 && MedicationTiming.classify(elapsedSeconds: Double(iv) * 60) == .inWindow { return "In Window" }
-        return "Out of Window"
+        if let iv = s.intervalMinutes {
+            if (150...165).contains(iv) { return "On Time" }
+            if iv > 165 && MedicationTiming.classify(elapsedSeconds: Double(iv) * 60) == .inWindow { return "In Window" }
+            return "Out of Window"
+        }
+        if let note = s.intervalTimeNote { return note }
+        return "Incomplete"
     }
 
     private func statusColor(for s: SessionSummary) -> Color {

@@ -1,5 +1,4 @@
 {
-  "daytimePrompts": {"horizonDays": 7, "deferMinutes": 30, "nonresponseAfterHours": 24, "notificationQueueCeiling": 64, "randomizedWake": {"workWindowMinutes": [[120,240],[360,540],[660,780]], "offWindowMinutes": [[180,300],[480,600]], "minimumSpacingMinutes": 120, "bedtimeBufferMinutes": 120, "defaultBedtimeMinute": 1320}, "anchorRuleVersion": 1, "maximumWakeOffsetMinutes": 1440},
   "bottleTracking": {
     "defaultReceiptCount": 3,
     "maximumReceiptCount": 100,
@@ -18,8 +17,11 @@
   "title": "DoseTap SSOT Constants",
   "description": "Checked contract snapshot for constants that are manually mirrored in code. This file is not a runtime generator.",
   "version": "1.0.0",
-  "lastUpdated": "2026-09-25",
+  "lastUpdated": "2026-12-28",
   "daytimePrompts": {
+    "deferMinutes": 30,
+    "notificationQueueCeiling": 64,
+    "anchorRuleVersion": 1,
     "horizonDays": 7,
     "nonresponseAfterHours": 24,
     "maximumWakeOffsetMinutes": 1440,
@@ -39,6 +41,10 @@
     "description": "Oral-solid preset/actual value-model version and inclusive retained-offset bounds. Representation checks only; not clinical dose limits or a runtime generator."
   },
   
+  "bedtimeDose2": {
+    "holdSeconds": 3,
+    "earlierMinutes": [10, 15, 30]
+  },
   "doseWindow": {
     "description": "Core dose timing window constraints (non-negotiable medical safety)",
     "minMinutes": {
@@ -88,7 +94,7 @@
       "value": 3,
       "description": "Default maximum number of snoozes per session. The setup UI offers the listed choices; the broader persistence normalization range is defensive tolerance, not an approved UI range.",
       "configurable": true,
-      "setupChoices": [1, 2, 3, 5],
+      "setupChoices": [1, 2, 3],
       "persistenceNormalizationRange": [0, 10],
       "implementationNote": "A persisted value of zero disables snooze, but zero is not offered by the current setup picker.",
       "default": 3

@@ -60,76 +60,13 @@ public class InsightsCalculator: ObservableObject {
         let dose1Time: Date?
         let dose2Time: Date?
         let intervalMinutes: Int?
-        let isOnTime: Bool  // Dose 2 within 150-240 min window
+        let isOnTime: Bool?  // nil when there is no measurable pair
         let isSkipped: Bool
         let snoozeCount: Int
         let eventCount: Int
         let bathroomLogCount: Int
     }
 
-    private enum DoseEventKind {
-        case dose1
-        case dose2
-        case dose2Skipped
-        case extraDose
-        case other
-    }
-
-    private struct DerivedDoseMetrics {
-        let dose1Time: Date?
-        let dose2Time: Date?
-        let dose2Skipped: Bool
-    }
-
-    private func normalizedDoseEventKind(_ rawType: String) -> DoseEventKind {
-        let normalized = rawType
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .replacingOccurrences(of: " ", with: "_")
-            .replacingOccurrences(of: "-", with: "_")
-
-        switch normalized {
-        case "dose1", "dose_1", "dose1_taken", "dose_1_taken":
-            return .dose1
-        case "dose2", "dose_2", "dose2_taken", "dose_2_taken", "dose2_early", "dose_2_early", "dose2_late", "dose_2_late", "dose_2_(early)", "dose_2_(late)":
-            return .dose2
-        case "dose2_skipped", "dose_2_skipped", "dose2skipped", "dose_2_skipped_reason", "skip", "skipped":
-            return .dose2Skipped
-        case "extra_dose", "extra_dose_taken", "extra", "dose3", "dose_3", "dose_3_taken":
-            return .extraDose
-        default:
-            return .other
-        }
-    }
-
-    private func deriveDoseMetrics(from doseEvents: [DoseCore.StoredDoseEvent]) -> DerivedDoseMetrics {
-        let sorted = doseEvents.sorted { $0.timestamp < $1.timestamp }
-        let dose1 = sorted.first { normalizedDoseEventKind($0.eventType) == .dose1 }?.timestamp
-        let dose2 = sorted.first { normalizedDoseEventKind($0.eventType) == .dose2 }?.timestamp
-        let skipped = sorted.contains { normalizedDoseEventKind($0.eventType) == .dose2Skipped }
-
-        if dose1 == nil {
-            let doseLike = sorted.filter {
-                let kind = normalizedDoseEventKind($0.eventType)
-                return kind == .dose1 || kind == .dose2 || kind == .extraDose
-            }
-            if let inferredDose1 = doseLike.first?.timestamp {
-                let inferredDose2 = dose2 ?? (doseLike.count > 1 ? doseLike[1].timestamp : nil)
-                return DerivedDoseMetrics(
-                    dose1Time: inferredDose1,
-                    dose2Time: inferredDose2,
-                    dose2Skipped: skipped
-                )
-            }
-        }
-
-        return DerivedDoseMetrics(
-            dose1Time: dose1,
-            dose2Time: dose2,
-            dose2Skipped: skipped
-        )
-    }
-    
     // MARK: - Compute Insights
     
     /// Compute all insights from recent session history
@@ -167,36 +104,31 @@ public class InsightsCalculator: ObservableObject {
         
         for session in sessions {
             var intervalMinutes: Int? = nil
-            var isOnTime = false
-            let doseLog = repository.fetchDoseLog(forSession: session.sessionDate)
-            let doseEvents = repository.fetchDoseEvents(forSessionDate: session.sessionDate)
-            let derivedDose = deriveDoseMetrics(from: doseEvents)
-            let resolvedDose1 = session.dose1Time ?? doseLog?.dose1Time ?? derivedDose.dose1Time
-            let resolvedDose2 = session.dose2Time ?? doseLog?.dose2Time ?? derivedDose.dose2Time
-            let resolvedDose2Skipped = session.dose2Skipped || doseLog?.dose2Skipped == true || derivedDose.dose2Skipped
-            let resolvedSnoozeCount = max(session.snoozeCount, doseLog?.snoozeCount ?? 0)
-            
-            // Calculate interval if both doses taken
+            var isOnTime: Bool?
+            // A failed diary read must not suppress independently readable medication history.
+            let diary = try? repository.nightOutcomeSnapshot(sessionDate: session.sessionDate)
+            let history = diary?.history ?? (try? repository.historySnapshot(sessionDate: session.sessionDate))
+            let doses = NightDoseMeasurements(history?.events ?? [])
+            let resolvedDose1 = doses.exactFirst
+            let resolvedDose2 = doses.exactSecond
+            let resolvedDose2Skipped = doses.secondSkipped || session.dose2Skipped
+            let resolvedSnoozeCount = max(session.snoozeCount,
+                repository.fetchDoseLog(forSession: session.sessionDate)?.snoozeCount ?? 0)
+            if doses.completed { completedCount += 1 }
+            if doses.second != nil, let method = diary?.record?.answers.wakeMethod {
+                wakeMethods.append(method)
+            }
             if let d1 = resolvedDose1, let d2 = resolvedDose2 {
-                let minutes = TimeIntervalMath.minutesBetween(start: d1, end: d2)
-                intervalMinutes = minutes
-                totalInterval += Double(minutes)
-                intervalsCount += 1
-                
-                // On-time if within 150-240 minute window
-                isOnTime = MedicationTiming.classify(dose1: d1, dose2: d2) == .inWindow
-                if isOnTime {
-                    onTimeSessions += 1
-                }
-                
-                completedCount += 1
-                
-                if let diary = try? repository.nightOutcomeSnapshot(sessionDate: session.sessionDate),
-                   diary.history.events.contains(where: { $0.eventType == "dose2" }) {
-                    wakeMethods.append(diary.record?.answers.wakeMethod ?? .unknown)
+                let seconds = d2.timeIntervalSince(d1)
+                if seconds.isFinite, seconds > 0 {
+                    intervalMinutes = TimeIntervalMath.minutesBetween(start: d1, end: d2)
+                    totalInterval += seconds / 60
+                    intervalsCount += 1
+                    isOnTime = MedicationTiming.classify(elapsedSeconds: seconds) == .inWindow
+                    if isOnTime == true { onTimeSessions += 1 }
                 }
             }
-            
+
             if resolvedDose2Skipped {
                 skippedCount += 1
             }
@@ -229,19 +161,14 @@ public class InsightsCalculator: ObservableObject {
         wakeMethodSampleCount = wakeSummary.answeredCount
         naturalWakePercentage = wakeSummary.naturalPercentage ?? 0
         
-        if completedCount > 0 {
-            onTimePercentage = Double(onTimeSessions) / Double(completedCount) * 100
-        } else {
-            onTimePercentage = 0
-            naturalWakePercentage = 0
-        }
-        
         if intervalsCount > 0 {
+            onTimePercentage = Double(onTimeSessions) / Double(intervalsCount) * 100
             averageIntervalMinutes = totalInterval / Double(intervalsCount)
         } else {
+            onTimePercentage = 0
             averageIntervalMinutes = 0
         }
-        
+
         recentSessions = insights
     }
     
@@ -263,7 +190,7 @@ public class InsightsCalculator: ObservableObject {
     // MARK: - Formatted Values
     
     var formattedOnTimePercentage: String {
-        guard completedSessions > 0 else { return "No data yet" }
+        guard intervalSampleCount > 0 else { return "No data yet" }
         return String(format: "%.0f%%", onTimePercentage)
     }
     
@@ -280,20 +207,18 @@ public class InsightsCalculator: ObservableObject {
     }
     
     var onTimeSummary: String {
-        guard completedSessions > 0 else {
-            return "Needs at least one completed night"
-        }
-        return "\(onTimeSessionCount)/\(completedSessions) nights in 150-240m window"
+        guard intervalSampleCount > 0 else { return "No data yet" }
+        return "\(onTimeSessionCount)/\(intervalSampleCount) nights with exact times in the 150–240 min window"
     }
 
     var intervalSummary: String {
         if intervalSampleCount == 0 {
-            return "Needs dose 1 and dose 2 on the same night"
+            return "Needs both exact dose times in order on the same night"
         }
         if intervalSampleCount < 3 {
             return "Early trend (\(intervalSampleCount)/3 nights)"
         }
-        return "Based on \(intervalSampleCount) completed nights"
+        return "Based on \(intervalSampleCount) nights with exact dose times"
     }
 
     var naturalWakeSummary: String {
@@ -339,7 +264,7 @@ struct InsightsSummaryCard: View {
                     title: "On-Time",
                     value: insights.formattedOnTimePercentage,
                     icon: "checkmark.circle.fill",
-                    color: insights.completedSessions == 0 ? .gray : (insights.onTimePercentage >= 80 ? .green : (insights.onTimePercentage >= 50 ? .orange : .red)),
+                    color: insights.intervalSampleCount == 0 ? .gray : (insights.onTimePercentage >= 80 ? .green : (insights.onTimePercentage >= 50 ? .orange : .red)),
                     detail: insights.onTimeSummary,
                     showDetail: showDefinitions
                 )

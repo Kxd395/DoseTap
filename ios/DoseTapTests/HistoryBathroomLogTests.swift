@@ -1,5 +1,6 @@
 import XCTest
 import SwiftUI
+import struct DoseCore.NightOutcomeDiary
 @testable import DoseTap
 
 @MainActor
@@ -67,6 +68,64 @@ final class HistoryBathroomLogTests: XCTestCase {
         XCTAssertEqual(calculator.bathroomLogs.totalLogs, 1)
         calculator.computeInsights(days: 0)
         XCTAssertEqual(calculator.bathroomLogs.valueText, "No history")
+    }
+
+    func testInsightsKeepReportsAndExplicitWakesOutsideExactTimingCoverage() throws {
+        let db = EventStorage.inMemory()
+        let first = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-01T22:00:00Z"))
+        let now = first.addingTimeInterval(7 * 86400)
+        let repo = SessionRepository(storage: db, notificationScheduler: FakeNotificationScheduler(), clock: { now })
+        let calculator = InsightsCalculator(repository: repo)
+        func add(_ day: Int, _ kind: String, _ offset: Double, _ metadata: String? = nil) {
+            db.insertDoseEvent(eventType: kind, timestamp: first.addingTimeInterval(Double(day - 1) * 86400 + offset),
+                sessionDate: "2026-09-0\(day)", sessionId: "night-\(day)", metadata: metadata)
+        }
+        add(1, "dose1", 0)
+        add(1, "dose2", 9900, #"{"time_precision":"unknown"}"#)
+        var answers = NightOutcomeDiary()
+        answers.wakeMethod = .natural
+        let review = try repo.nightOutcomeSnapshot(sessionDate: "2026-09-01")
+        XCTAssertTrue(repo.saveNightOutcome(answers, review: review, reason: "").isCommitted)
+        calculator.computeInsights()
+        XCTAssertEqual(calculator.totalSessions, 1)
+        XCTAssertEqual(calculator.completedSessions, 1)
+        XCTAssertEqual(calculator.intervalSampleCount, 0)
+        XCTAssertNil(calculator.recentSessions.first?.dose2Time)
+        XCTAssertEqual(calculator.formattedOnTimePercentage, "No data yet")
+        XCTAssertEqual(calculator.onTimeSummary, "No data yet")
+        XCTAssertEqual(calculator.wakeMethodSampleCount, 1)
+        XCTAssertEqual(calculator.formattedNaturalWakePercentage, "100%")
+
+        add(2, "dose1", 0, #"{"time_precision":"approximate"}"#)
+        add(2, "dose2", 12000)
+        add(3, "dose1", 0)
+        add(3, "dose2", 9900)
+        add(4, "dose2", 9900)
+        add(4, "extra_dose", 12000)
+        add(5, "extra_dose", 0)
+        calculator.computeInsights()
+        XCTAssertEqual(calculator.totalSessions, 5)
+        XCTAssertEqual(calculator.completedSessions, 3)
+        XCTAssertEqual(calculator.intervalSampleCount, 1)
+        XCTAssertEqual(calculator.averageIntervalMinutes, 165)
+        XCTAssertEqual(calculator.formattedOnTimePercentage, "100%")
+        XCTAssertTrue(calculator.onTimeSummary.hasPrefix("1/1 "))
+        XCTAssertEqual(calculator.wakeMethodSampleCount, 1)
+        for day in [2, 4, 5] {
+            let night = try XCTUnwrap(calculator.recentSessions.first { $0.sessionDate == "2026-09-0\(day)" })
+            XCTAssertNil(night.dose1Time)
+            XCTAssertNil(night.intervalMinutes)
+            XCTAssertNil(night.isOnTime)
+        }
+        add(6, "dose1", 0)
+        add(6, "dose2", 14401)
+        add(7, "dose1", 0)
+        add(7, "dose2", 0)
+        calculator.computeInsights()
+        XCTAssertEqual(calculator.intervalSampleCount, 2)
+        XCTAssertEqual(calculator.onTimeSessionCount, 1)
+        XCTAssertEqual(calculator.formattedOnTimePercentage, "50%")
+        XCTAssertEqual(calculator.averageIntervalMinutes, (9900.0 + 14401) / 120, accuracy: 0.00001)
     }
 
     func testStandardAccessibilityAndDetailedCaptureUseSameCount() throws {

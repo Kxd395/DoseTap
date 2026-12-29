@@ -199,4 +199,24 @@ final class DashboardDiaryAnalysisTests: XCTestCase {
         }
     }
 
+    func testApproximateDosePairIsExcludedFromDiaryTimingWhilePreservingRawRating() throws {
+        for slot in [0, 1] {
+            let value = try replacing(.doseEvents, in: snapshot()) { rows in
+                var rows = rows, columns = rows[slot]["columns"] as! [String: Any]
+                columns["metadata"] = ["type": "text", "text": #"{"time_precision":"approximate"}"#]
+                rows[slot]["columns"] = columns
+                return rows
+            }
+            let point = try XCTUnwrap(analysis(value).points.first)
+            XCTAssertEqual(point.sleepiness0To10, 0)
+            XCTAssertNotNil(point.reportedFinalWakeAt)
+            XCTAssertNil(point.dose2At)
+            XCTAssertNil(point.pairedIntervalMinutes)
+            XCTAssertNil(point.dose2ToReportedFinalWakeMinutes)
+            XCTAssertNil(point.matchedSleepiness0To10)
+            XCTAssertEqual(point.elapsedExclusion, .unusablePair)
+            XCTAssertEqual(point.sleepinessExclusion, .unusablePair)
+        }
+    }
+
 }

@@ -86,20 +86,22 @@ final class AppContainer: ObservableObject {
     }
 
     func configureDoseCommandRoutes(
-        urlRouter: URLRouter? = nil,
-        flicButtonService: FlicButtonService? = nil
+        urlRouter: URLRouter? = nil
     ) {
         guard !didConfigureDoseCommands else { return }
 
         let urlRouter = urlRouter ?? URLRouter.shared
-        let flicButtonService = flicButtonService ?? FlicButtonService.shared
 
         core.setSessionRepository(sessionRepository)
         doseCoordinator.eventLogger = eventLogger
         doseCoordinator.undoState = undoState
         doseCoordinator.sessionRepo = sessionRepository
         urlRouter.configure(core: core, eventLogger: eventLogger, coordinator: doseCoordinator)
-        flicButtonService.configure(coordinator: doseCoordinator, undoState: undoState)
+        #if DEBUG
+        // Flic hardware SDK is stubbed and excluded from Release wiring (DOSETAP-121).
+        FlicButtonService.shared.configure(coordinator: doseCoordinator, undoState: undoState)
+        #endif
+        WatchConnectivityBridge.shared.configure(container: self)
         alarmService.configureNotificationSnoozeHandler { [weak doseCoordinator] in
             guard let doseCoordinator else { return false }
             if case .success = await doseCoordinator.snooze(surface: .notificationAction) {
@@ -107,78 +109,70 @@ final class AppContainer: ObservableObject {
             }
             return false
         }
-        setupUndoCallbacks()
+        Self.setupUndoCallbacks(for: doseCoordinator)
         didConfigureDoseCommands = true
     }
 
-    private func setupUndoCallbacks() {
+    static func setupUndoCallbacks(for doseCoordinator: DoseActionCoordinator) {
+        guard let undoState = doseCoordinator.undoState else { return }
         undoState.onCommit = { action in
             appContainerLog.info("Action committed: \(String(describing: action), privacy: .private)")
         }
 
-        undoState.onUndo = { [weak self] action in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                switch action {
-                case .takeDose1(let time):
-                    if sessionRepository.clearDose1().isCommitted {
-                        alarmService.cancelAllAlarms()
-                        alarmService.clearDose2AlarmState()
-                        appContainerLog.info("Undid Dose 1 taken at \(time, privacy: .private)")
-                    } else {
-                        appContainerLog.error("Dose 1 undo was not committed")
-                        undoState.reportFailure("Dose 1 undo was not saved — edit tonight's doses in History.")
+        undoState.onUndo = { [weak doseCoordinator, weak undoState] action, target, priorAlarm in
+            guard let doseCoordinator, let undoState, let sessionRepository = doseCoordinator.sessionRepo else { return false }
+            let alarmService = doseCoordinator.alarmService
+            let generation = sessionRepository.dataResetGeneration
+            if case .deleteEvent(let snapshot) = action {
+                guard doseCoordinator.eventLogger?.restoreDeletedEvent(snapshot) == true else {
+                    undoState.reportFailure("Deleted event could not be restored.")
+                    return false
+                }
+                return true
+            }
+            guard let target, sessionRepository.medicationUndo == target else { return false }
+            if case .snooze = action {
+                switch await alarmService.undoSnooze(target, in: sessionRepository) {
+                case .restored:
+                    return true
+                case .unchanged:
+                    undoState.reportFailure("Snooze not undone. Check Tonight for the current alarm.")
+                    return false
+                case .needsAlarmReview:
+                    if generation == sessionRepository.dataResetGeneration, sessionRepository.activeSessionId == target.sessionId {
+                        undoState.reportFailure("Snooze undone. Verify the alarm in Tonight.")
                     }
-
-                case .takeDose2(let time):
-                    let activeSessionId = sessionRepository.activeSessionId
-                    if sessionRepository.clearDose2().isCommitted {
-                        appContainerLog.info("Undid Dose 2 taken at \(time, privacy: .private)")
-                        let reconcile = await doseCoordinator.reconcileActiveSessionRemindersAfterUndo(sessionId: activeSessionId)
-                        if case .attentionRequired(let message) = reconcile {
-                            undoState.reportFailure(message)
-                        }
-                    } else {
-                        appContainerLog.error("Dose 2 undo was not committed")
-                        undoState.reportFailure("Dose 2 undo was not saved — edit tonight's doses in History.")
-                    }
-
-                case .skipDose(let seq, _):
-                    let activeSessionId = sessionRepository.activeSessionId
-                    if sessionRepository.clearSkip().isCommitted {
-                        appContainerLog.info("Undid skip of dose \(seq)")
-                        let reconcile = await doseCoordinator.reconcileActiveSessionRemindersAfterUndo(sessionId: activeSessionId)
-                        if case .attentionRequired(let message) = reconcile {
-                            undoState.reportFailure(message)
-                        }
-                    } else {
-                        appContainerLog.error("Dose skip undo was not committed")
-                        undoState.reportFailure("Dose skip undo was not saved — edit tonight's doses in History.")
-                    }
-
-                case .snooze(let mins):
-                    let restoredAlarm = await alarmService.undoSnooze(minutes: mins, dose1Time: sessionRepository.dose1TimeForReminders)
-                    if restoredAlarm {
-                        if sessionRepository.decrementSnoozeCount().isCommitted {
-                            appContainerLog.info("Undid snooze of \(mins) minutes")
-                        } else {
-                            appContainerLog.error("Alarm restored but snooze-state undo was not committed")
-                            undoState.reportFailure("Alarm restored, but snooze count could not be updated.")
-                        }
-                    } else {
-                        appContainerLog.error("Failed to undo snooze of \(mins) minutes")
-                        undoState.reportFailure("Snooze undo could not restore the prior alarm.")
-                    }
-
-                case .deleteEvent(let snapshot):
-                    if eventLogger.restoreDeletedEvent(snapshot) {
-                        appContainerLog.info("Undid delete of event \(snapshot.displayName, privacy: .private)")
-                    } else {
-                        appContainerLog.error("Event restoration was not committed")
-                        undoState.reportFailure("Deleted event could not be restored.")
-                    }
+                    return true
                 }
             }
+            guard generation == sessionRepository.dataResetGeneration else { return false }
+            if case .takeDose1 = action {
+                let result = await doseCoordinator.undoRecentDose1(target)
+                guard generation == sessionRepository.dataResetGeneration else { return false }
+                switch result {
+                case .success: return true
+                case .attentionRequired(let message):
+                    undoState.reportFailure(message)
+                    return true
+                default:
+                    undoState.reportFailure("Undo was not saved. Review tonight's doses and reminders in History.")
+                    return false
+                }
+            }
+            guard alarmService.commitOutcomeUndo(target, prior: priorAlarm, in: sessionRepository) else {
+                undoState.reportFailure("Undo was not saved — review tonight's doses and reminders in History.")
+                return false
+            }
+            switch action {
+            case .takeDose1: break // Already handled by the verified review path above.
+            case .takeDose2, .skipDose:
+                let reconcile = await doseCoordinator.reconcileActiveSessionRemindersAfterUndo(
+                    sessionId: target.sessionId, target: target, priorAlarm: priorAlarm)
+                guard generation == sessionRepository.dataResetGeneration else { return false }
+                if case .attentionRequired(let message) = reconcile { undoState.reportFailure(message) }
+            case .snooze, .deleteEvent: break
+            }
+            return true
         }
     }
 }

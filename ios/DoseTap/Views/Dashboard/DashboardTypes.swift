@@ -50,8 +50,40 @@ struct DashboardNightAggregate: Identifiable {
         return outcome?.wakeMethod ?? .unknown
     }
 
+    var dose1HasUnknownTime: Bool {
+        doseEvents.contains {
+            CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 && $0.hasUnknownOccurrenceTime
+        }
+    }
+
+    var dose2HasUnknownTime: Bool {
+        doseEvents.contains {
+            CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2 && $0.hasUnknownOccurrenceTime
+        }
+    }
+
+    var dose1HasApproximateTime: Bool {
+        doseEvents.contains {
+            CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 && $0.hasApproximateOccurrence
+        }
+    }
+
+    var dose2HasApproximateTime: Bool {
+        doseEvents.contains {
+            CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2 && $0.hasApproximateOccurrence
+        }
+    }
+
+    var measurableDose1Time: Date? {
+        dose1HasUnknownTime || dose1HasApproximateTime ? nil : dose1Time
+    }
+
+    var measurableDose2Time: Date? {
+        dose2HasUnknownTime || dose2HasApproximateTime ? nil : dose2Time
+    }
+
     var postDoseSleep: PostDoseSleepEstimate? {
-        guard let dose2Time, let wake = outcome?.finalWakeAt ?? healthSummary?.finalWake else { return nil }
+        guard let dose2Time = measurableDose2Time, let wake = outcome?.finalWakeAt ?? healthSummary?.finalWake else { return nil }
         return PostDoseSleepEstimate.calculate(dose2: dose2Time, finalWake: wake,
             intervals: healthSummary?.recordedIntervals ?? [])
     }
@@ -66,24 +98,26 @@ struct DashboardNightAggregate: Identifiable {
     }
 
     var exactIntervalMinutes: Double? {
-        guard !identityNeedsReview, !hasNonExactDoseTiming, let dose1Time, let dose2Time else { return nil }
+        guard !identityNeedsReview, !hasNonExactDoseTiming,
+              let dose1Time = measurableDose1Time, let dose2Time = measurableDose2Time else { return nil }
         let seconds = dose2Time.timeIntervalSince(dose1Time)
         return seconds.isFinite && seconds > 0 ? seconds / 60 : nil
     }
 
     func isPendingDose2(at now: Date) -> Bool {
-        guard sessionActive, !sessionClosed, let dose1Time, dose2Time == nil, !dose2Skipped else { return false }
+        guard sessionActive, !sessionClosed, !dose1HasUnknownTime,
+              let dose1Time = measurableDose1Time, dose2Time == nil, !dose2HasUnknownTime, !dose2Skipped else { return false }
         return now <= dose1Time.addingTimeInterval(Double(DoseCore.DoseWindowConfig().maxIntervalMin) * 60)
     }
 
     var intervalMinutes: Int? {
-        guard let dose1Time, let dose2Time, exactIntervalMinutes != nil else { return nil }
+        guard let dose1Time = measurableDose1Time, let dose2Time = measurableDose2Time, exactIntervalMinutes != nil else { return nil }
         let minutes = TimeIntervalMath.minutesBetween(start: dose1Time, end: dose2Time)
         return minutes >= 0 ? minutes : nil
     }
 
     var onTimeDosing: Bool? {
-        guard let dose1Time, let dose2Time, exactIntervalMinutes != nil else { return nil }
+        guard let dose1Time = measurableDose1Time, let dose2Time = measurableDose2Time, exactIntervalMinutes != nil else { return nil }
         return MedicationTiming.classify(dose1: dose1Time, dose2: dose2Time) == .inWindow
     }
 
@@ -201,9 +235,15 @@ struct DashboardPalette {
     }
 
     var legend: String {
-        isNight
-            ? "Night Mode uses bright warm values. Category labels, chart symbols and series names identify the data. Review flags need a record check; missing data stays labeled. Color alone is not a health rating."
-            : "Blue values: dose timing. Purple: sleep and check-ins. Teal: record coverage. Gray: context or no data. Orange review flags need a record check. Chart legends identify their series; WHOOP recovery uses its labeled ranges. Color alone is not a health rating."
+        legend(whoopAvailable: WHOOPService.isAvailableInBuild)
+    }
+
+    func legend(whoopAvailable: Bool) -> String {
+        if isNight {
+            return "Night Mode uses bright warm values. Category labels, chart symbols and series names identify the data. Review flags need a record check; missing data stays labeled. Color alone is not a health rating."
+        }
+        let whoopClause = whoopAvailable ? " WHOOP recovery uses its labeled ranges." : ""
+        return "Blue values: dose timing. Purple: sleep and check-ins. Teal: record coverage. Gray: context or no data. Orange review flags need a record check. Chart legends identify their series." + whoopClause + " Color alone is not a health rating."
     }
 
     func recovery(_ score: Double?) -> Color {

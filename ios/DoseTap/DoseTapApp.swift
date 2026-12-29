@@ -33,13 +33,15 @@ private enum ReleaseArtifactSmokeMarker {
 
 @main
 struct DoseTapApp: App {
+    @UIApplicationDelegateAdaptor(DoseTapAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var urlRouter = URLRouter.shared
     @StateObject private var settings = UserSettingsManager.shared
     @StateObject private var themeManager = ThemeManager.shared
-    @StateObject private var container = AppContainer()
     @AppStorage(SetupWizardService.setupCompletedKey) private var isSetupComplete: Bool = false
     @AppStorage(DataResetPresentation.warningKey) private var resetCleanupWarning = ""
+
+    private var container: AppContainer { appDelegate.container }
     
     /// Track when app went to background for duration logging
     @State private var backgroundedAt: Date?
@@ -47,6 +49,9 @@ struct DoseTapApp: App {
     /// Track previous timezone for change detection
     @State private var lastKnownTimezone: TimeZone = TimeZone.current
     @State private var didRunPostSetupBootstrap = false
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var alarmFixtureReady = false
+    #endif
     
     init() {
         #if DEBUG
@@ -97,7 +102,6 @@ struct DoseTapApp: App {
         }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-expired-session") {
             UserDefaults.standard.set(true, forKey: SetupWizardService.setupCompletedKey)
-            SessionRepository.prepareExpiredSessionUITestFixture()
         }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-history-reset") {
             SessionRepository.shared.deleteSession(sessionDate: "2020-01-14")
@@ -108,14 +112,14 @@ struct DoseTapApp: App {
             UserSettingsManager.shared.targetIntervalMinutes = 165
             UserSettingsManager.shared.soundEnabled = false
             let repository = SessionRepository.shared
+            let args = ProcessInfo.processInfo.arguments
             repository.prepareWorkWarningUITestSession(
-                working: !ProcessInfo.processInfo.arguments.contains("--uitesting-dose2-confirmation")
+                working: args.contains("--uitesting-work-warning"),
+                elapsedMinutes: args.contains("--uitesting-just-open-dose2") ? 155 :
+                    (args.contains("--uitesting-late-dose2") ? 255 : (args.contains("--uitesting-early-dose2") ? 105 : 180))
             )
         }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-alarm-ringing") {
-            // Simulator UI fixture: show the in-app alarm screen without waiting
-            // for a scheduled notification (DOSETAP-90).
-            // ContentView starts ringing once its full-screen cover can present.
             UserSettingsManager.shared.soundEnabled = false
         }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-durable-log") {
@@ -130,13 +134,7 @@ struct DoseTapApp: App {
         // P3-7: Register background export task
         AutoExportService.shared.registerBackgroundTask()
         
-        // Log app launch
-        Task { @MainActor in
-            let sessionId = SessionRepository.shared.currentSessionIdString()
-            await DiagnosticLogger.shared.logAppLaunched(sessionId: sessionId)
-        }
-        
-        // Sync diagnostic logging settings
+        // Apply saved diagnostic consent BEFORE pruning or emitting launch logs (DOSETAP-127)
         Task { @MainActor in
             let settings = UserSettingsManager.shared
             await DiagnosticLogger.shared.updateSettings(
@@ -144,6 +142,9 @@ struct DoseTapApp: App {
                 tier2Enabled: settings.diagnosticTier2Enabled,
                 tier3Enabled: settings.diagnosticTier3Enabled
             )
+            _ = await DiagnosticLogger.shared.pruneOldSessions()
+            let sessionId = SessionRepository.shared.currentSessionIdString()
+            await DiagnosticLogger.shared.logAppLaunched(sessionId: sessionId)
         }
         
         // Register for significant time change notifications
@@ -198,15 +199,26 @@ struct DoseTapApp: App {
                         .task {
                             await runPostSetupBootstrapTasksIfNeeded()
                         }
+                        #if DEBUG && targetEnvironment(simulator)
+                        .overlay(alignment: .bottom) {
+                            if alarmFixtureReady && scenePhase == .active {
+                                Button("Simulate Dose 2 alarm") {
+                                    alarmFixtureReady = false
+                                    container.alarmService.startRinging()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .accessibilityIdentifier("uitest-start-dose2-alarm")
+                            }
+                        }
+                        #endif
                 } else {
                     SetupWizardView(isSetupComplete: $isSetupComplete)
-                        .preferredColorScheme(
-                            themeManager.currentTheme == .night
-                                ? .dark
-                                : (themeManager.currentTheme.colorScheme ?? settings.colorScheme)
-                        )
+                        .environment(\.colorScheme, themeManager.currentTheme.resolvedColorScheme)
+                        .preferredColorScheme(themeManager.currentTheme.resolvedColorScheme)
                         .accentColor(themeManager.currentTheme.accentColor)
+                        .background(themeManager.currentTheme.backgroundColor.ignoresSafeArea())
                         .applyNightModeFilter(themeManager.currentTheme)
+                        .onAppear { themeManager.syncWindowInterfaceStyle() }
                 }
             }
             #if DEBUG && targetEnvironment(simulator)
@@ -400,6 +412,12 @@ struct DoseTapApp: App {
         await container.alarmService.reconcileSession(
             container.sessionRepository, reason: .appActive
         )
+        #if DEBUG && targetEnvironment(simulator)
+        // Start the real in-app presenter on demand after setup, outside the
+        // launch race between alarm cleanup and the first visible frame.
+        let arguments = ProcessInfo.processInfo.arguments
+        alarmFixtureReady = arguments.contains("--uitesting") && arguments.contains("--uitesting-alarm-ringing")
+        #endif
     }
 
     private func requestNotificationPermissionIfNeeded() async {

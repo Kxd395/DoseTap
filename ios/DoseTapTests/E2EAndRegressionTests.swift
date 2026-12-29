@@ -9,6 +9,7 @@
 import XCTest
 @testable import DoseTap
 import DoseCore
+import SQLite3
 @preconcurrency import UserNotifications
 
 @MainActor
@@ -281,26 +282,6 @@ final class AlarmAndSetupRegressionTests: XCTestCase {
         core = DoseTapCore()
         core.setSessionRepository(repo)
         undoState = UndoStateManager()
-        undoState.onUndo = { [repo, alarm] action in
-            Task { @MainActor in
-                switch action {
-                case .takeDose1:
-                    repo.clearDose1()
-                    alarm.cancelAllAlarms()
-                    alarm.clearDose2AlarmState()
-                case .takeDose2:
-                    repo.clearDose2()
-                case .skipDose:
-                    repo.clearSkip()
-                case .snooze(let minutes):
-                    if await alarm.undoSnooze(minutes: minutes, dose1Time: repo.dose1Time) {
-                        repo.decrementSnoozeCount()
-                    }
-                case .deleteEvent:
-                    break
-                }
-            }
-        }
         coordinator = DoseActionCoordinator(
             core: core,
             alarmService: alarm,
@@ -308,6 +289,7 @@ final class AlarmAndSetupRegressionTests: XCTestCase {
             undoState: undoState,
             sessionRepo: repo
         )
+        AppContainer.setupUndoCallbacks(for: coordinator)
         router.configure(core: core, eventLogger: EventLogger.shared, coordinator: coordinator)
         router.applicationStateProvider = { .active }
         router.protectedDataProvider = { true }
@@ -368,20 +350,34 @@ final class AlarmAndSetupRegressionTests: XCTestCase {
         XCTAssertFalse(alarm.alarmScheduled, "Completed sessions should clear scheduled wake-alarm state.")
     }
 
-    func test_setupWarnings_doNotBlockProceed() async {
+    func test_setupWarnings_doNotBlockProceed() throws {
+        let service = SetupWizardService()
+        service.currentStep = 1
+        let calendar = Calendar.current
+        service.userConfig.sleepSchedule.usualBedtime = try XCTUnwrap(calendar.date(from: DateComponents(hour: 19)))
+        service.userConfig.sleepSchedule.usualWakeTime = try XCTUnwrap(calendar.date(from: DateComponents(hour: 9)))
+        service.validateCurrentStep()
+        XCTAssertTrue(service.validationErrors.isEmpty)
+        XCTAssertEqual(service.validationWarnings, ["Sleep duration seems unusually long (>12 hours)"])
+        XCTAssertTrue(service.canProceed)
+        service.nextStep()
+        XCTAssertEqual(service.currentStep, 2)
+    }
+
+    func test_setupSeparatesWindowOpeningFromSelectableReminderTarget() {
         let service = SetupWizardService()
         service.currentStep = 3
-        let minimum = service.userConfig.doseWindow.minMinutes
-        service.userConfig.doseWindow.defaultTargetMinutes = minimum
-
+        service.userConfig.doseWindow.defaultTargetMinutes = service.userConfig.doseWindow.minMinutes
         service.validateCurrentStep()
-
-        XCTAssertTrue(service.validationErrors.isEmpty, "Warning-only config should not produce blocking errors.")
-        XCTAssertEqual(service.validationWarnings, ["Target is very close to minimum window"])
-        XCTAssertTrue(service.canProceed, "Warnings should not block navigation.")
-
+        XCTAssertFalse(service.validationErrors.isEmpty)
+        XCTAssertFalse(service.canProceed)
         service.nextStep()
-        XCTAssertEqual(service.currentStep, 4, "Wizard should advance when only warnings are present.")
+        XCTAssertEqual(service.currentStep, 3)
+        service.userConfig.doseWindow.defaultTargetMinutes = 165
+        service.validateCurrentStep()
+        XCTAssertTrue(service.canProceed)
+        service.nextStep()
+        XCTAssertEqual(service.currentStep, 4)
     }
 
     func test_setupMedicationStepAllowsDeferringSupply() async {
@@ -685,5 +681,1030 @@ final class AlarmAndSetupRegressionTests: XCTestCase {
         XCTAssertFalse(result.success, "Flic snooze should fail when no alarm is scheduled.")
         XCTAssertEqual(repo.snoozeCount, 0, "Failed Flic snooze must not consume session snooze count.")
         XCTAssertEqual(alarm.snoozeCount, 0, "Failed Flic snooze must not consume alarm snooze count.")
+    }
+}
+
+// MARK: - Wave 1 P0 Safety & Data-Integrity Regression Tests (DOSETAP-105, 91, 124, 125)
+
+@MainActor
+final class Wave1P0RegressionTests: XCTestCase {
+
+    // MARK: DOSETAP-105 — Siri CheckDoseStatusIntent expired/skipped/unknown-time parity
+
+    func test_siriDoseStatus_reportsClosedAfter240Minutes_neverOpen() {
+        let base = Date(timeIntervalSince1970: 1_766_900_000)
+        let expired241 = base.addingTimeInterval(241 * 60)
+        let expired300 = base.addingTimeInterval(300 * 60)
+
+        let snap = DoseStatusIntentSnapshot(
+            dose1Time: base,
+            dose2Time: nil,
+            dose2Skipped: false,
+            snoozeCount: 0,
+            wakeFinalTime: nil,
+            checkInCompleted: false,
+            dose1NonExact: false,
+            dose2NonExact: false
+        )
+
+        let msg241 = DoseStatusIntentFormatter.dialog(for: snap, now: expired241)
+        XCTAssertTrue(msg241.localizedCaseInsensitiveContains("closed"), "At 241m Siri must report closed, got: \(msg241)")
+        XCTAssertFalse(msg241.localizedCaseInsensitiveContains("open with"), "At 241m Siri must never say window is open, got: \(msg241)")
+
+        let msg300 = DoseStatusIntentFormatter.dialog(for: snap, now: expired300)
+        XCTAssertTrue(msg300.localizedCaseInsensitiveContains("closed"), "At 300m Siri must report closed, got: \(msg300)")
+        XCTAssertTrue(msg300.contains("300"), "At 300m Siri should reflect elapsed minutes, got: \(msg300)")
+    }
+
+    func test_siriDoseStatus_respectsSkippedAndUnknownTimeStates() {
+        let base = Date(timeIntervalSince1970: 1_766_900_000)
+
+        let skippedSnap = DoseStatusIntentSnapshot(
+            dose1Time: base,
+            dose2Time: nil,
+            dose2Skipped: true,
+            snoozeCount: 0,
+            wakeFinalTime: nil,
+            checkInCompleted: false,
+            dose1NonExact: false,
+            dose2NonExact: false
+        )
+        let skippedMsg = DoseStatusIntentFormatter.dialog(for: skippedSnap, now: base.addingTimeInterval(180 * 60))
+        XCTAssertTrue(skippedMsg.localizedCaseInsensitiveContains("skipped"), "Skipped Dose 2 must never report open window: \(skippedMsg)")
+
+        let unknownBothSnap = DoseStatusIntentSnapshot(
+            dose1Time: base,
+            dose2Time: base.addingTimeInterval(165 * 60),
+            dose2Skipped: false,
+            snoozeCount: 0,
+            wakeFinalTime: base.addingTimeInterval(420 * 60),
+            checkInCompleted: true,
+            dose1NonExact: false,
+            dose2NonExact: true
+        )
+        let unknownMsg = DoseStatusIntentFormatter.dialog(for: unknownBothSnap, now: base.addingTimeInterval(480 * 60))
+        XCTAssertFalse(unknownMsg.contains("165"), "Unknown-time Dose 2 must not announce a synthetic 165m interval: \(unknownMsg)")
+        XCTAssertTrue(unknownMsg.localizedCaseInsensitiveContains("unconfirmed"), "Unknown-time Dose 2 should disclose unconfirmed time: \(unknownMsg)")
+    }
+
+    // MARK: DOSETAP-91 — SetupWizard target & maxSnoozes match live command policy
+
+    func test_setupWizard_rejectsOffGridTargetsAndExcessSnoozes_acceptsAllValidOptions() {
+        let service = SetupWizardService()
+        service.currentStep = 3 // Dose Timing step
+
+        // Off-grid slider value (170m) must fail validation
+        service.userConfig.doseWindow.defaultTargetMinutes = 170
+        service.userConfig.doseWindow.maxSnoozes = 3
+        service.validateCurrentStep()
+        XCTAssertFalse(service.canProceed, "Off-grid target 170m must be rejected during setup.")
+
+        // Excess maxSnoozes (5) must fail validation
+        service.userConfig.doseWindow.defaultTargetMinutes = 165
+        service.userConfig.doseWindow.maxSnoozes = 5
+        service.validateCurrentStep()
+        XCTAssertFalse(service.canProceed, "maxSnoozes=5 must be rejected during setup.")
+
+        // Every canonical target option with maxSnoozes in 1...3 must pass
+        for target in UserSettingsManager.shared.validTargetOptions {
+            for maxSnooze in 1...3 {
+                service.userConfig.doseWindow.defaultTargetMinutes = target
+                service.userConfig.doseWindow.maxSnoozes = maxSnooze
+                service.validateCurrentStep()
+                XCTAssertTrue(service.canProceed, "Valid target \(target)m with maxSnoozes \(maxSnooze) must pass setup validation.")
+            }
+        }
+    }
+
+    // MARK: DOSETAP-124 — Unknown medication times excluded from exact intervals & supply timestamps
+
+    func test_supplyNightDoseRecords_omitsOccurredAtForUnknownTime_whileKeepingTakenFlag() throws {
+        let dbPath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dosetap-p0-124-\(UUID().uuidString).sqlite").path
+        defer { try? FileManager.default.removeItem(atPath: dbPath) }
+
+        let storage = EventStorage(dbPath: dbPath)
+        let sessionId = UUID().uuidString
+        let sessionDate = "2026-12-20"
+        let d1 = Date(timeIntervalSince1970: 1_766_270_000)
+        let d2Synthetic = d1.addingTimeInterval(165 * 60)
+
+        storage.insertDoseEvent(
+            eventType: "dose1",
+            timestamp: d1,
+            sessionDate: sessionDate,
+            sessionId: sessionId,
+            metadata: "{\"amount_mg\":4500}"
+        )
+        storage.insertDoseEvent(
+            eventType: "dose2",
+            timestamp: d2Synthetic,
+            sessionDate: sessionDate,
+            sessionId: sessionId,
+            metadata: "{\"amount_mg\":4500,\"time_precision\":\"unknown\"}"
+        )
+
+        let records = try storage.supplyNightDoseRecords()
+        let night = try XCTUnwrap(records.first { $0.sessionDay == sessionDate })
+        XCTAssertTrue(night.dose1Taken)
+        XCTAssertNotNil(night.dose1OccurredAt, "Exact Dose 1 should retain its occurrence timestamp.")
+        XCTAssertTrue(night.dose2Taken, "Unknown-time Dose 2 must still count as taken for supply.")
+        XCTAssertNil(night.dose2OccurredAt, "Unknown-time Dose 2 must NOT leak synthetic ordering timestamp into supplyOccurredAt.")
+    }
+
+    // MARK: DOSETAP-125 — Lossless legacy SQLite dedupe, checkin_submissions migration, and clearAllSleepEvents check
+
+    func test_legacyDeduplication_preservesDistinctSubsecondAndMetadataRows_andMigratesCheckinSubmissions() throws {
+        let dbPath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dosetap-p0-125-\(UUID().uuidString).sqlite").path
+        defer {
+            try? FileManager.default.removeItem(atPath: dbPath)
+            try? FileManager.default.removeItem(atPath: dbPath + "-wal")
+            try? FileManager.default.removeItem(atPath: dbPath + "-shm")
+        }
+
+        // Seed a legacy pre-migration SQLite DB reproducing Astra P0-3 (.121Z vs .129Z + distinct notes/metadata)
+        var rawDB: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbPath, &rawDB), SQLITE_OK)
+        let seedSQL = """
+        CREATE TABLE dose_events (
+            id TEXT PRIMARY KEY,
+            event_type TEXT NOT NULL,
+            timestamp TEXT NOT NULL,
+            session_date TEXT NOT NULL,
+            session_id TEXT,
+            metadata TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE sleep_events (
+            id TEXT PRIMARY KEY,
+            event_type TEXT NOT NULL,
+            timestamp TEXT NOT NULL,
+            session_date TEXT NOT NULL,
+            session_id TEXT,
+            color_hex TEXT,
+            notes TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE checkin_submissions (
+            id TEXT PRIMARY KEY,
+            source_record_id TEXT NOT NULL,
+            session_id TEXT,
+            session_date TEXT NOT NULL,
+            checkin_type TEXT NOT NULL,
+            questionnaire_version TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            submitted_at_utc TEXT NOT NULL,
+            local_offset_minutes INTEGER NOT NULL,
+            responses_json TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(source_record_id, checkin_type)
+        );
+        INSERT INTO dose_events (id, event_type, timestamp, session_date, session_id, metadata) VALUES
+            ('d-1', 'dose1', '2026-09-01T03:00:00.121Z', '2026-09-01', '2026-09-01', '{"amount_mg":3000}'),
+            ('d-2', 'dose1', '2026-09-01T03:00:00.129Z', '2026-09-01', '2026-09-01', '{"amount_mg":4500}'),
+            ('d-3', 'dose1', '2026-09-01T03:00:00.121Z', '2026-09-01', '2026-09-01', '{"amount_mg":3000}');
+        INSERT INTO sleep_events (id, event_type, timestamp, session_date, session_id, color_hex, notes) VALUES
+            ('s-1', 'bathroom', '2026-09-01T04:00:00.121Z', '2026-09-01', '2026-09-01', '#0000FF', 'first note'),
+            ('s-2', 'bathroom', '2026-09-01T04:00:00.129Z', '2026-09-01', '2026-09-01', '#0000FF', 'second note'),
+            ('s-3', 'bathroom', '2026-09-01T04:00:00.121Z', '2026-09-01', '2026-09-01', '#0000FF', 'first note');
+        INSERT INTO checkin_submissions (id, source_record_id, session_id, session_date, checkin_type, questionnaire_version, user_id, submitted_at_utc, local_offset_minutes, responses_json) VALUES
+            ('c-1', 'm-1', '2026-09-01', '2026-09-01', 'morning', 'v1', 'u1', '2026-09-01T12:00:00Z', -240, '{}');
+        """
+        XCTAssertEqual(sqlite3_exec(rawDB, seedSQL, nil, nil, nil), SQLITE_OK)
+        sqlite3_close(rawDB)
+
+        // Opening EventStorage triggers migrations (UUID backfill + lossless deduplication)
+        let storage = EventStorage(dbPath: dbPath)
+        XCTAssertNil(storage.databaseInitializationFailure, "Legacy DB migration must initialize cleanly without errors.")
+        let doseEvents = storage.fetchDoseEvents(sessionKey: "2026-09-01")
+        let sleepEvents = storage.fetchSleepEvents(forSession: "2026-09-01")
+
+        XCTAssertEqual(doseEvents.count, 2, "Distinct .121Z and .129Z dose events with different metadata must BOTH survive; only exact duplicate d-3 should be removed.")
+        XCTAssertEqual(sleepEvents.count, 2, "Distinct .121Z and .129Z sleep events with different notes must BOTH survive; only exact duplicate s-3 should be removed.")
+
+        // Verify checkin_submissions.session_id was migrated from legacy '2026-09-01' to UUID
+        var verifyDB: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbPath, &verifyDB), SQLITE_OK)
+        defer { sqlite3_close(verifyDB) }
+        var stmt: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(verifyDB, "SELECT session_id FROM checkin_submissions WHERE id = 'c-1'", -1, &stmt, nil), SQLITE_OK)
+        defer { sqlite3_finalize(stmt) }
+        XCTAssertEqual(sqlite3_step(stmt), SQLITE_ROW)
+        let migratedSessionId = String(cString: sqlite3_column_text(stmt, 0))
+        XCTAssertNotEqual(migratedSessionId, "2026-09-01", "checkin_submissions.session_id must migrate from legacy date string to deterministic UUID.")
+        XCTAssertNotNil(UUID(uuidString: migratedSessionId), "Migrated checkin_submissions.session_id must be a valid UUID.")
+
+        // Verify clearAllSleepEvents reports true on success and false when DB is unavailable
+        XCTAssertTrue(storage.clearAllSleepEvents())
+        XCTAssertEqual(storage.fetchSleepEvents(forSession: "2026-09-01").count, 0)
+
+        let brokenStorage = EventStorage(dbPath: "/nonexistent-readonly-dir-\(UUID().uuidString)/db.sqlite")
+        XCTAssertFalse(brokenStorage.clearAllSleepEvents(), "clearAllSleepEvents must return false when SQLite database is unavailable.")
+    }
+
+    // MARK: DOSETAP-126 — Explicit SQLite FileProtection
+
+    func test_sqliteDatabase_setsExplicitFileProtectionAttributeOnDisk() throws {
+        let dbPath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dosetap-p0-126-\(UUID().uuidString).sqlite").path
+        defer {
+            try? FileManager.default.removeItem(atPath: dbPath)
+            try? FileManager.default.removeItem(atPath: dbPath + "-wal")
+            try? FileManager.default.removeItem(atPath: dbPath + "-shm")
+        }
+
+        let storage = EventStorage(dbPath: dbPath)
+        XCTAssertNil(storage.databaseInitializationFailure)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dbPath))
+        XCTAssertEqual(
+            storage.appliedDatabaseFileProtection,
+            FileProtectionType.completeUntilFirstUserAuthentication,
+            "EventStorage must apply completeUntilFirstUserAuthentication on DB open."
+        )
+        #if !targetEnvironment(simulator)
+        let attrs = try FileManager.default.attributesOfItem(atPath: dbPath)
+        let protection = attrs[.protectionKey] as? FileProtectionType
+        XCTAssertEqual(
+            protection,
+            FileProtectionType.completeUntilFirstUserAuthentication,
+            "Physical iPhone filesystem must report completeUntilFirstUserAuthentication."
+        )
+        #endif
+    }
+
+    // MARK: DOSETAP-107 — Encrypted Local Backup & Lossless Restore
+
+    func test_encryptedBackupAndRestore_roundTripsAllRecords_andRejectsWrongPassphraseAndTamper() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dosetap-backup-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let srcPath = dir.appendingPathComponent("source.sqlite").path
+        let dstPath = dir.appendingPathComponent("restored.sqlite").path
+        let backupURL = dir.appendingPathComponent("archive.dosetapbackup")
+
+        let source = EventStorage(dbPath: srcPath)
+        XCTAssertNil(source.databaseInitializationFailure)
+        let sid = UUID().uuidString
+        let d1 = Date(timeIntervalSince1970: 1_766_500_000)
+        source.insertDoseEvent(eventType: "dose1", timestamp: d1, sessionDate: "2026-12-23", sessionId: sid, metadata: "{\"amount_mg\":4500}")
+        source.insertSleepEvent(id: "ev-backup-1", eventType: "bathroom", timestamp: d1.addingTimeInterval(3600), sessionDate: "2026-12-23", sessionId: sid, colorHex: "#0000FF", notes: "backup test")
+
+        // Weak passphrase must be rejected
+        XCTAssertThrowsError(try source.createEncryptedBackup(passphrase: "short", to: backupURL)) { err in
+            XCTAssertEqual(err as? EncryptedBackupError, .weakPassphrase)
+        }
+
+        // Valid encrypted backup succeeds and is ciphertext (not raw SQLite header)
+        let meta = try source.createEncryptedBackup(passphrase: "CorrectHorse-2026!", to: backupURL)
+        XCTAssertEqual(meta.schemaVersion, EventStorage.schemaUserVersion)
+        let rawBytes = try Data(contentsOf: backupURL)
+        XCTAssertFalse(String(decoding: rawBytes.prefix(16), as: UTF8.self).hasPrefix("SQLite format 3"), "Backup file must be encrypted, not plaintext SQLite.")
+
+        // Seed target DB with different sentinel record so we verify wrong passphrase leaves target untouched
+        let target = EventStorage(dbPath: dstPath)
+        target.insertDoseEvent(eventType: "dose1", timestamp: d1.addingTimeInterval(86400), sessionDate: "2026-12-24", sessionId: UUID().uuidString, metadata: nil)
+
+        // Wrong passphrase must fail AND preserve existing target DB
+        XCTAssertThrowsError(try target.restoreEncryptedBackup(from: backupURL, passphrase: "WrongPassphrase!")) { err in
+            XCTAssertEqual(err as? EncryptedBackupError, .invalidPassphraseOrCorrupted)
+        }
+        XCTAssertEqual(target.fetchDoseEvents(sessionKey: "2026-12-24").count, 1, "Failed restore must not modify existing target records.")
+
+        // Tampered backup must fail authentication
+        var tampered = rawBytes
+        tampered[tampered.count - 5] ^= 0xFF
+        let tamperedURL = dir.appendingPathComponent("tampered.dosetapbackup")
+        try tampered.write(to: tamperedURL)
+        XCTAssertThrowsError(try target.restoreEncryptedBackup(from: tamperedURL, passphrase: "CorrectHorse-2026!")) { err in
+            XCTAssertTrue(err as? EncryptedBackupError == .invalidPassphraseOrCorrupted || err as? EncryptedBackupError == .invalidEnvelope)
+        }
+
+        // Valid passphrase restores source records losslessly onto target
+        let restoredMeta = try target.restoreEncryptedBackup(from: backupURL, passphrase: "CorrectHorse-2026!")
+        XCTAssertEqual(restoredMeta.plaintextSHA256, meta.plaintextSHA256)
+        let restoredDoses = target.fetchDoseEvents(sessionKey: "2026-12-23")
+        let restoredEvents = target.fetchSleepEvents(forSession: "2026-12-23")
+        XCTAssertEqual(restoredDoses.count, 1)
+        XCTAssertEqual(restoredDoses.first?.metadata, "{\"amount_mg\":4500}")
+        XCTAssertEqual(restoredEvents.count, 1)
+        XCTAssertEqual(restoredEvents.first?.notes, "backup test")
+        XCTAssertEqual(target.fetchDoseEvents(sessionKey: "2026-12-24").count, 0, "Restored DB should replace previous target cleanly.")
+    }
+
+    // MARK: DOSETAP-127 — Morning pain.any decoupling, explicit answer tracking & WeeklyPlanner target alignment
+
+    func test_morningCheckIn_nonPainPhysicalSymptomsKeepPainAnyFalse_andUntouchedDefaultsAreNotNormalizedAsConfirmed() throws {
+        let dbPath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dosetap-p1-127-\(UUID().uuidString).sqlite").path
+        defer {
+            try? FileManager.default.removeItem(atPath: dbPath)
+            try? FileManager.default.removeItem(atPath: dbPath + "-wal")
+            try? FileManager.default.removeItem(atPath: dbPath + "-shm")
+        }
+
+        let storage = EventStorage(dbPath: dbPath)
+        let repo = SessionRepository(storage: storage)
+        let model = MorningCheckInViewModel(sessionId: "sess-127", sessionDate: "2026-12-25", loadRememberedSettings: false)
+        // User explicitly answers ONLY sleepQuality and reports reflux (non-pain physical symptom)
+        model.sleepQuality = 4.5
+        model.hasPhysicalSymptoms = true
+        model.refluxBurden = .moderate
+
+        XCTAssertTrue(repo.saveMorningCheckIn(model.toStoredCheckIn(), sessionDateOverride: "2026-12-25"))
+        let saved = try XCTUnwrap(repo.fetchMorningCheckIn(for: "2026-12-25"))
+        let responses = storage.morningResponsesByQuestionID(saved)
+
+        XCTAssertEqual(responses["physical_symptoms.any"] as? Bool, true)
+        XCTAssertEqual(responses["pain.any"] as? Bool, false, "Reflux-only physical symptoms must NOT set pain.any=true.")
+        XCTAssertEqual(responses["sleep.reflux_burden"] as? String, "moderate")
+        XCTAssertEqual(responses["sleep.quality"] as? Double, 4.5)
+        XCTAssertNil(responses["overall.mood"], "Untouched morning default 'mood' must not be normalized as a confirmed observation.")
+        XCTAssertNil(responses["mental.clarity"], "Untouched morning default 'mental.clarity' must not be normalized as a confirmed observation.")
+        let explicit = responses["questionnaire.explicitly_answered_fields"] as? [String] ?? []
+        XCTAssertEqual(explicit, ["sleep.quality"])
+
+        // Now add an actual pain entry and verify pain.any flips to true
+        model.upsertPainEntries([.init(area: .lowerBack, side: .both, intensity: 6, sensations: [.aching])], replacingEntryKey: nil)
+        XCTAssertTrue(repo.saveMorningCheckIn(model.toStoredCheckIn(), sessionDateOverride: "2026-12-25"))
+        let savedWithPain = try XCTUnwrap(repo.fetchMorningCheckIn(for: "2026-12-25"))
+        let responsesWithPain = storage.morningResponsesByQuestionID(savedWithPain)
+        XCTAssertEqual(responsesWithPain["pain.any"] as? Bool, true, "Reported pain entry must set pain.any=true.")
+    }
+
+    func test_weeklyPlanner_usesConfiguredTargetInsteadOfHardcoded165() {
+        let planner = WeeklyPlanner.shared
+        let plan = planner.generatePlan(baseline: nil, strategy: .baseline, currentTarget: 210)
+        XCTAssertEqual(plan.days.count, 7)
+        XCTAssertTrue(plan.days.allSatisfy { $0.targetIntervalMinutes == 210 }, "Baseline fallback without TTFW must respect user's configured target (210m).")
+    }
+
+    // MARK: Wave 2C (v0.5.1) — P0-01, P0-02, P0-03, P1-01, P1-04
+
+    func test_unknownDose1Time_blocksProspectiveDose2Guidance_andMarksCoreUnknown() async throws {
+        let dbPath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dosetap-p0-01-\(UUID().uuidString).sqlite").path
+        defer {
+            try? FileManager.default.removeItem(atPath: dbPath)
+            try? FileManager.default.removeItem(atPath: dbPath + "-wal")
+            try? FileManager.default.removeItem(atPath: dbPath + "-shm")
+        }
+
+        let base = Date(timeIntervalSince1970: 1_766_900_000)
+        let now = base.addingTimeInterval(180 * 60)
+        let storage = EventStorage(dbPath: dbPath)
+        let repo = SessionRepository(storage: storage, clock: { now })
+        let core = DoseTapCore()
+        core.setSessionRepository(repo)
+
+        let sessionDate = repo.currentSessionKey
+        let sessionId = UUID().uuidString
+        storage.insertDoseEvent(
+            eventType: "dose1",
+            timestamp: base,
+            sessionDate: sessionDate,
+            sessionId: sessionId,
+            metadata: "{\"time_precision\":\"unknown\"}"
+        )
+        storage.updateCurrentSession(
+            sessionDate: sessionDate,
+            sessionId: sessionId,
+            dose1Time: base,
+            dose2Time: nil,
+            snoozeCount: 0,
+            dose2Skipped: false
+        )
+        repo.reload()
+
+        XCTAssertTrue(repo.isDose1TimeUnknown, "Unknown-time Dose 1 must set isDose1TimeUnknown=true.")
+        XCTAssertTrue(core.isDose1TimeUnknown, "DoseTapCore must propagate isDose1TimeUnknown.")
+        XCTAssertNil(repo.measurableDose1Time)
+        XCTAssertNil(core.measurableDose1Time)
+        XCTAssertEqual(repo.currentContext.phase, .dose1TimeUnknown)
+        XCTAssertEqual(core.currentStatus, .dose1TimeUnknown)
+        XCTAssertNil(core.windowContext.elapsedSinceDose1)
+        XCTAssertNil(core.windowContext.remainingToMax)
+
+        let coordinator = DoseActionCoordinator(
+            core: core,
+            alarmService: AlarmService.shared,
+            dateProvider: FixedDateProvider(date: now),
+            sessionRepo: repo
+        )
+        XCTAssertNil(coordinator.prepareDose1Review(), "Duplicate Dose 1 review must be blocked when Dose 1 time is unknown.")
+        if case .blocked = await coordinator.takeDose1() { } else { XCTFail("takeDose1() must block duplicate Dose 1.") }
+        let result = await coordinator.takeDose2()
+        if case .blocked(let reason) = result {
+            XCTAssertTrue(reason.localizedCaseInsensitiveContains("confirmed time"), "Unexpected block reason: \(reason)")
+        } else {
+            XCTFail("Prospective takeDose2() must block when Dose 1 time is unknown, got: \(result)")
+        }
+        if case .blocked = await coordinator.snooze() { } else { XCTFail("snooze() must block when Dose 1 time is unknown.") }
+        if case .blocked = await coordinator.skipDose(confirmed: true) { } else { XCTFail("Prospective skipDose() must block when Dose 1 time is unknown.") }
+    }
+
+    func test_p0_01_unknownDose1AndDose2_endToEndAcrossLiveUITimelineDashboardSummariesCoordinatorSiriAndExport() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dosetap-p0-01-full-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let utc = TimeZone(identifier: "UTC")!
+        let settings = UserSettingsManager.shared
+        let previous = (settings.wakeTimeMinutes, settings.prepTimeMinutes, settings.missedCheckInCutoffHours)
+        defer { (settings.wakeTimeMinutes, settings.prepTimeMinutes, settings.missedCheckInCutoffHours) = previous }
+        settings.wakeTimeMinutes = 7 * 60
+        settings.prepTimeMinutes = 18 * 60
+        settings.missedCheckInCutoffHours = 4
+        let anchor = Date(timeIntervalSince1970: 1_766_959_200) // 2025-12-28T22:00:00Z
+        var clockNow = anchor
+        let storage = EventStorage(dbPath: dir.appendingPathComponent("test.sqlite").path)
+        storage.timeZoneProvider = { utc }
+        let repo = SessionRepository(storage: storage, notificationScheduler: FakeNotificationScheduler(), clock: { clockNow }, timeZoneProvider: { utc })
+        let core = DoseTapCore(now: { clockNow })
+        core.setSessionRepository(repo)
+
+        let sessionDate = repo.currentSessionKey
+        let sessionId = UUID().uuidString
+        storage.insertDoseEvent(eventType: "dose1", timestamp: anchor, sessionDate: sessionDate, sessionId: sessionId, metadata: #"{"time_precision":"unknown"}"#)
+        storage.updateCurrentSession(sessionDate: sessionDate, sessionId: sessionId, dose1Time: anchor, dose2Time: nil, snoozeCount: 0, dose2Skipped: false)
+        repo.reload()
+
+        for offsetMin in [30.0, 149.0, 150.0, 180.0, 230.0, 240.0, 300.0] {
+            clockNow = anchor.addingTimeInterval(offsetMin * 60)
+            XCTAssertEqual(core.currentStatus, .dose1TimeUnknown, "Status drifted at \(offsetMin)m")
+            XCTAssertTrue(CompactStatusCard.accessibilityLabel(for: core.currentStatus, isSkipped: false, hasDose2: false).localizedCaseInsensitiveContains("unconfirmed"))
+            XCTAssertFalse(CompactStatusCard.accessibilityHint(for: core.currentStatus).localizedCaseInsensitiveContains("Double tap to take Dose 2"))
+            for mark in [60, 30, 15, 10, 5, 1] {
+                XCTAssertNil(CompactStatusCard.countdownAnnouncement(status: core.currentStatus, isDose1TimeUnknown: true, timeRemaining: TimeInterval(mark * 60), lastAnnouncedMinute: -1))
+            }
+
+            let liveCopy = LiveNextActionCard.copy(status: core.currentStatus, isFinalizing: false, isPreDoseLogging: false, wakeLoggedAt: nil, eventCount: 0, awaitingRolloverMessage: nil, measurableDose1Time: core.measurableDose1Time)
+            XCTAssertFalse(liveCopy.headline.localizedCaseInsensitiveContains("Take Dose 2"))
+            let liveItems = TonightTimelineProgressCard.buildItems(dose1Time: core.dose1Time, isDose1TimeUnknown: core.isDose1TimeUnknown, dose2Time: core.dose2Time, isDose2TimeUnknown: core.isDose2TimeUnknown, events: [], now: clockNow)
+            XCTAssertFalse(liveItems.contains { $0.id == "window_open" || $0.id == "window_close" })
+            XCTAssertEqual(liveItems.first(where: { $0.id == "dose1" })?.time, nil)
+
+            XCTAssertEqual(DashboardExecutiveSummaryCard.tonightStatusText(for: core.currentStatus), "Tonight: Dose 1 time unconfirmed")
+            XCTAssertEqual(DashboardHeroKPIGrid.tonightBanner(for: core.currentStatus).status, "Tonight: Dose 1 time unconfirmed")
+
+            let siriMsg = DoseStatusIntentFormatter.dialog(
+                for: DoseStatusIntentSnapshot(dose1Time: repo.measurableDose1Time, dose2Time: repo.measurableDose2Time, dose2Skipped: false, snoozeCount: 0, wakeFinalTime: nil, checkInCompleted: false, dose1NonExact: true, dose2NonExact: false, dose1TimeUnknown: true, dose2TimeUnknown: false),
+                now: clockNow
+            )
+            XCTAssertTrue(siriMsg.localizedCaseInsensitiveContains("unconfirmed"))
+            XCTAssertFalse(siriMsg.localizedCaseInsensitiveContains("window is open"))
+            XCTAssertFalse(siriMsg.localizedCaseInsensitiveContains("window has closed"))
+        }
+
+        // Retrospective Dose 2 validation & bedtime review gating with unknown Dose 1.
+        clockNow = anchor.addingTimeInterval(260 * 60)
+        let coordinator = DoseActionCoordinator(core: core, alarmService: AlarmService.shared, dateProvider: FixedDateProvider(date: clockNow), sessionRepo: repo)
+        XCTAssertNil(coordinator.prepareBedtimeDose2Review(), "BedtimeDose2Review must not open against an unknown-time Dose 1 anchor")
+        let earlierThanAnchor = anchor.addingTimeInterval(-30 * 60)
+        XCTAssertEqual(repo.activeSessionId, sessionId)
+        XCTAssertTrue(repo.isDose1TimeUnknown)
+        XCTAssertFalse(repo.setDose2Time(earlierThanAnchor).isCommitted, "No prospective write from an unknown time")
+        let pending = await coordinator.recordDose2Occurrence(at: earlierThanAnchor, warningConfirmed: false)
+        guard case .needsConfirm(.outsideWindowOccurrence) = pending else {
+            return XCTFail("Expected a retrospective confirmation, received \(pending)")
+        }
+        let confirmed = await coordinator.recordDose2Occurrence(at: earlierThanAnchor, warningConfirmed: true)
+        switch confirmed {
+        case .success, .attentionRequired: break
+        default: return XCTFail("Expected the confirmed retrospective occurrence, received \(confirmed)")
+        }
+        repo.reload()
+        let savedEvents = repo.fetchDoseEventsForActiveSession()
+        let savedDose2 = try XCTUnwrap(savedEvents.first { $0.eventType == "dose2" })
+        XCTAssertFalse(savedDose2.metadata?.contains("is_early") == true)
+        XCTAssertFalse(savedDose2.metadata?.contains("is_late") == true)
+
+        XCTAssertEqual(CompactSessionSummary.dose1DisplayValue(dose1Time: anchor, isUnknown: true), "Time unknown")
+        XCTAssertEqual(CompactSessionSummary.dose2DisplayValue(dose2Time: earlierThanAnchor, isUnknown: true, isSkipped: false), "Time unknown")
+        let intervalRows = DoseIntervalsCard.intervalRows(for: savedEvents)
+        XCTAssertEqual(intervalRows.count, 1)
+        XCTAssertNil(intervalRows[0].minutes)
+        XCTAssertEqual(intervalRows[0].displayValue, "Time unknown")
+
+        // Editing remains preserved; Studio export omits synthetic dose1/dose2 timestamps while retaining raw rows.
+        let review = try repo.historySnapshot(sessionDate: sessionDate)
+        let editPlan = NightDoseEditPlan(dose1: .takenUnknownTime(amountMg: nil), dose2: .takenUnknownTime(amountMg: nil), reason: "Both times unknown")
+        switch await coordinator.saveNightDoseEditPlan(editPlan, review: review, surface: "tonight_editor", source: "test") {
+        case .success, .attentionRequired: break
+        default: XCTFail("Editing night doses must remain available")
+        }
+        repo.reload()
+        XCTAssertTrue(repo.isDose1TimeUnknown)
+        XCTAssertTrue(repo.isDose2TimeUnknown)
+        XCTAssertNil(repo.measurableDose1Time)
+        XCTAssertNil(repo.measurableDose2Time)
+        XCTAssertEqual(core.currentStatus, .completed)
+
+        let exportDir = dir.appendingPathComponent("export")
+        try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+        try StudioBundleExporter().writeLocalStudioExportBundle(using: repo, to: exportDir)
+        let bundle = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: exportDir.appendingPathComponent("insights_bundle.json"))) as? [String: Any])
+        let nights = try XCTUnwrap(bundle["dateGroups"] as? [[String: Any]])
+        let exported = try XCTUnwrap(nights.first { $0["sessionDate"] as? String == sessionDate })
+        XCTAssertNil(exported["dose1TimeUTC"], "Studio export must not emit synthetic Dose 1 anchor as dose1TimeUTC")
+        XCTAssertNil(exported["dose2TimeUTC"], "Studio export must not emit synthetic Dose 2 anchor as dose2TimeUTC")
+        XCTAssertGreaterThanOrEqual((exported["rawEvents"] as? [Any])?.count ?? 0, 2)
+        let context = try XCTUnwrap(exported["context"] as? [String: Any])
+        let flags = try XCTUnwrap(context["dose2Outcome"] as? [String: Any])
+        XCTAssertEqual(flags["takenEarly"] as? Bool, false)
+        XCTAssertEqual(flags["takenLate"] as? Bool, false)
+    }
+
+    func test_sessionReload_preservesAcknowledgedLongIntervalDose2WithoutDeleting() throws {
+        let dbPath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dosetap-p0-02-\(UUID().uuidString).sqlite").path
+        defer {
+            try? FileManager.default.removeItem(atPath: dbPath)
+            try? FileManager.default.removeItem(atPath: dbPath + "-wal")
+            try? FileManager.default.removeItem(atPath: dbPath + "-shm")
+        }
+
+        // 1) Reversed timestamps (d2 < d1) within active window: reload must NOT delete Dose 2 from dose_events.
+        let d1 = Date(timeIntervalSince1970: 1_766_900_000)
+        let d2Reversed = d1.addingTimeInterval(-30 * 60)
+        let now = d1.addingTimeInterval(15 * 60)
+        let storage = EventStorage(dbPath: dbPath)
+        let repo = SessionRepository(storage: storage, clock: { now })
+
+        let sessionDate = repo.currentSessionKey
+        let sessionId = UUID().uuidString
+        storage.insertDoseEvent(eventType: "dose1", timestamp: d1, sessionDate: sessionDate, sessionId: sessionId, metadata: nil)
+        storage.insertDoseEvent(eventType: "dose2", timestamp: d2Reversed, sessionDate: sessionDate, sessionId: sessionId, metadata: "{\"is_early\":true}")
+        storage.updateCurrentSession(
+            sessionDate: sessionDate,
+            sessionId: sessionId,
+            dose1Time: d1,
+            dose2Time: d2Reversed,
+            snoozeCount: 0,
+            dose2Skipped: false
+        )
+
+        repo.reload()
+        XCTAssertEqual(storage.fetchDoseEvents(sessionKey: sessionDate).filter { $0.eventType == "dose2" }.count, 1, "Reload must preserve reversed-timestamp Dose 2 evidence in dose_events.")
+        XCTAssertEqual(repo.dose2Time?.timeIntervalSince1970 ?? 0, d2Reversed.timeIntervalSince1970, accuracy: 1.0, "Reload must keep active reversed-timestamp Dose 2 intact until explicitly corrected.")
+
+        // 2) >12h confirmed late interval: reload must preserve the Dose 2 row in dose_events (never call clearDose2).
+        let dbPath2 = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dosetap-p0-02-long-\(UUID().uuidString).sqlite").path
+        defer {
+            try? FileManager.default.removeItem(atPath: dbPath2)
+            try? FileManager.default.removeItem(atPath: dbPath2 + "-wal")
+            try? FileManager.default.removeItem(atPath: dbPath2 + "-shm")
+        }
+        let d2Long = d1.addingTimeInterval(13 * 60 * 60)
+        let storage2 = EventStorage(dbPath: dbPath2)
+        let repo2 = SessionRepository(storage: storage2, clock: { d2Long.addingTimeInterval(600) })
+        let key2 = repo2.currentSessionKey
+        let sid2 = UUID().uuidString
+        storage2.insertDoseEvent(eventType: "dose1", timestamp: d1, sessionDate: key2, sessionId: sid2, metadata: nil)
+        storage2.insertDoseEvent(eventType: "dose2", timestamp: d2Long, sessionDate: key2, sessionId: sid2, metadata: "{\"is_late\":true}")
+        storage2.updateCurrentSession(sessionDate: key2, sessionId: sid2, dose1Time: d1, dose2Time: d2Long, snoozeCount: 0, dose2Skipped: false)
+        repo2.reload()
+        XCTAssertEqual(storage2.fetchDoseEvents(sessionKey: key2).filter { $0.eventType == "dose2" }.count, 1, "Reload must preserve acknowledged >12h Dose 2 evidence in dose_events.")
+    }
+
+    func test_siriDoseStatus_handlesStorageUnavailableAndPartialNonExactFinalizing() {
+        let base = Date(timeIntervalSince1970: 1_766_900_000)
+
+        let unreadableSnap = DoseStatusIntentSnapshot(
+            dose1Time: nil,
+            dose2Time: nil,
+            dose2Skipped: false,
+            snoozeCount: 0,
+            wakeFinalTime: nil,
+            checkInCompleted: false,
+            dose1NonExact: false,
+            dose2NonExact: false,
+            storageUnavailable: true
+        )
+        let unreadableMsg = DoseStatusIntentFormatter.dialog(for: unreadableSnap, now: base)
+        XCTAssertTrue(unreadableMsg.localizedCaseInsensitiveContains("cannot read"), "Storage failure must not report empty session: \(unreadableMsg)")
+        XCTAssertFalse(unreadableMsg.localizedCaseInsensitiveContains("No dose logged"), "Storage failure must not claim no dose logged: \(unreadableMsg)")
+
+        // Non-exact Dose 1 ONLY + wakeFinalTime triggers .finalizing; Siri must NOT claim both doses were logged!
+        let partialFinalizingSnap = DoseStatusIntentSnapshot(
+            dose1Time: base,
+            dose2Time: nil,
+            dose2Skipped: false,
+            snoozeCount: 0,
+            wakeFinalTime: base.addingTimeInterval(420 * 60),
+            checkInCompleted: false,
+            dose1NonExact: true,
+            dose2NonExact: false,
+            storageUnavailable: false
+        )
+        let partialMsg = DoseStatusIntentFormatter.dialog(for: partialFinalizingSnap, now: base.addingTimeInterval(450 * 60))
+        XCTAssertFalse(partialMsg.localizedCaseInsensitiveContains("Both doses"), "Partial Dose 1 only finalizing must NEVER claim both doses logged: \(partialMsg)")
+        XCTAssertTrue(partialMsg.localizedCaseInsensitiveContains("Dose 2 has not been recorded"), "Partial finalizing should disclose missing Dose 2: \(partialMsg)")
+    }
+
+    func test_collectedNightSummary_omitsUnknownDoseTimeFromFoodAndSleepDurations() throws {
+        let dbPath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dosetap-p1-01-\(UUID().uuidString).sqlite").path
+        defer {
+            try? FileManager.default.removeItem(atPath: dbPath)
+            try? FileManager.default.removeItem(atPath: dbPath + "-wal")
+            try? FileManager.default.removeItem(atPath: dbPath + "-shm")
+        }
+
+        let base = Date(timeIntervalSince1970: 1_766_900_000)
+        let storage = EventStorage(dbPath: dbPath)
+        let repo = SessionRepository(storage: storage, clock: { base })
+        let key = "2026-12-26"
+        let sid = UUID().uuidString
+
+        var preAnswers = DoseTap.PreSleepLogAnswers()
+        preAnswers.lastFood = .init(finishedAt: base.addingTimeInterval(-3600), kind: .meal, highFat: false, notes: nil)
+        storage.savePreSleepLog(sessionId: key, answers: preAnswers, completionState: "complete")
+
+        storage.insertDoseEvent(eventType: "dose1", timestamp: base, sessionDate: key, sessionId: sid, metadata: "{\"time_precision\":\"unknown\"}")
+        storage.insertDoseEvent(eventType: "dose2", timestamp: base.addingTimeInterval(165 * 60), sessionDate: key, sessionId: sid, metadata: "{\"time_precision\":\"unknown\"}")
+
+        let summary = try repo.collectedNightSummary(for: key)
+        XCTAssertNil(summary.lastFoodToDose1Minutes, "Unknown Dose 1 time must not generate food-to-dose1 duration.")
+        XCTAssertNil(summary.lastFoodToDose2Minutes, "Unknown Dose 2 time must not generate food-to-dose2 duration.")
+    }
+
+    func test_interruptedRestoreStartupRecovery_restoresPreRestoreSnapshotAutomatically() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dosetap-p0-04-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let livePath = dir.appendingPathComponent("live.sqlite").path
+        let backupSnapshotURL = EventStorage.preRestoreRecoveryURL(for: livePath)
+
+        // Create a valid self-contained pre-restore backup file on disk containing a clinical dose event
+        do {
+            let seed = EventStorage(dbPath: backupSnapshotURL.path)
+            let d1 = Date(timeIntervalSince1970: 1_766_950_000)
+            seed.insertDoseEvent(eventType: "dose1", timestamp: d1, sessionDate: "2026-12-27", sessionId: UUID().uuidString, metadata: "{\"amount_mg\":4500}")
+            if let db = seed.db {
+                sqlite3_wal_checkpoint_v2(db, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
+            }
+        }
+        try? FileManager.default.removeItem(atPath: backupSnapshotURL.path + "-wal")
+        try? FileManager.default.removeItem(atPath: backupSnapshotURL.path + "-shm")
+
+        // Simulate crash mid-restore where live DB is corrupted/truncated while .pre-restore.bak remains intact
+        try Data("corrupted-interrupted-bytes".utf8).write(to: URL(fileURLWithPath: livePath))
+
+        // Initializing EventStorage must automatically recover .pre-restore.bak and preserve the dose event
+        let recovered = EventStorage(dbPath: livePath)
+        XCTAssertNil(recovered.databaseInitializationFailure, "Startup recovery should open cleanly after interrupted restore.")
+        XCTAssertEqual(recovered.fetchDoseEvents(sessionKey: "2026-12-27").count, 1, "Recovered DB must preserve pre-restore clinical dose record.")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backupSnapshotURL.path), "Recovery backup should be consumed once restored.")
+    }
+
+    func test_encryptedRestore_rejectsUnboundedKdfIterations() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dosetap-p1-06-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let livePath = dir.appendingPathComponent("live.sqlite").path
+        let storage = EventStorage(dbPath: livePath)
+        let badURL = dir.appendingPathComponent("excess-iter.dosetapbackup")
+        let badJSON = """
+        {"formatVersion":1,"appVersion":"0.5.1","schemaVersion":5,"createdAtUTC":"2026-12-28T00:00:00Z","kdf":"pbkdf2-hmac-sha256","iterations":5000000,"saltBase64":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","plaintextSHA256":"00","ciphertextBase64":"AAAA"}
+        """
+        try Data(badJSON.utf8).write(to: badURL)
+
+        XCTAssertThrowsError(try storage.restoreEncryptedBackup(from: badURL, passphrase: "CorrectHorse-2026!")) { err in
+            XCTAssertEqual(err as? EncryptedBackupError, .invalidEnvelope, "Iterations above maxIterations must be rejected before key derivation.")
+        }
+    }
+}
+
+// MARK: - DOSETAP-129 / DOSETAP-107
+
+@MainActor
+final class EncryptedRestoreRecoveryTests: XCTestCase {
+    private let key = "synthetic-only"
+    private let old = "2026-01-02", new = "2026-01-03"
+
+    private func seed(_ url: URL, _ date: String) -> EventStorage {
+        let store = EventStorage(dbPath: url.path)
+        let id = UUID().uuidString, time = Date(timeIntervalSince1970: 1_767_400_000)
+        store.startSession(sessionId: id, sessionDate: date, start: time)
+        store.insertDoseEvent(eventType: "dose1", timestamp: time, sessionDate: date, sessionId: id)
+        XCTAssertEqual(sqlite3_exec(store.db, "UPDATE current_session SET dose1_time=(SELECT timestamp FROM dose_events)", nil, nil, nil), SQLITE_OK)
+        return store
+    }
+
+    // Recovery evidence is a standalone SQLite snapshot, never an active
+    // WAL-mode store. Build it without manufacturing or deleting sidecars.
+    private func seedSnapshot(_ file: URL, _ date: String) throws {
+        let source = seed(file.deletingLastPathComponent().appendingPathComponent(UUID().uuidString), date)
+        try check(source, date)
+        var stmt: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(source.db, "VACUUM INTO ?", -1, &stmt, nil), SQLITE_OK)
+        defer { sqlite3_finalize(stmt) }
+        XCTAssertEqual(sqlite3_bind_text(stmt, 1, file.path, -1, SQLITE_TRANSIENT), SQLITE_OK)
+        XCTAssertEqual(sqlite3_step(stmt), SQLITE_DONE)
+    }
+
+    private func fixture(_ run: (URL, URL) throws -> Void) throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let archive = dir.appendingPathComponent("fixture.backup")
+        _ = try seed(dir.appendingPathComponent("source"), new).createEncryptedBackup(passphrase: key, to: archive)
+        try run(dir, archive)
+    }
+
+    func testEncodedBackupLimitIncludesExactBoundaryAndRejectsOneByteOver() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("encoded.backup")
+        let limit = EncryptedBackupCrypto.maxBackupBytes
+        var bytes = Data(count: limit + 1)
+        XCTAssertThrowsError(try EventStorage.writeEncodedBackup(bytes, to: file)) {
+            XCTAssertEqual($0 as? EncryptedBackupError, .backupTooLarge)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+
+        bytes.removeLast()
+        try EventStorage.writeEncodedBackup(bytes, to: file)
+        XCTAssertEqual(try file.resourceValues(forKeys: [.fileSizeKey]).fileSize, limit)
+    }
+
+    func testOversizedSnapshotCannotReplaceARestorableBackup() throws {
+        try fixture { dir, archive in
+            let previous = try Data(contentsOf: archive)
+            let source = seed(dir.appendingPathComponent("oversized.sqlite"), old)
+            // Small enough as raw SQLite, too large after Base64 encoding.
+            let padding = EncryptedBackupCrypto.maxBackupBytes / 4 * 3
+            let sql = "CREATE TABLE test_padding (payload BLOB); INSERT INTO test_padding VALUES (zeroblob(\(padding)))"
+            XCTAssertEqual(sqlite3_exec(source.db, sql, nil, nil, nil), SQLITE_OK)
+            XCTAssertThrowsError(try source.createEncryptedBackup(passphrase: key, to: archive)) {
+                XCTAssertEqual($0 as? EncryptedBackupError, .backupTooLarge)
+            }
+            try check(source, old)
+            let size = try archive.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            XCTAssertEqual(size, previous.count)
+            guard size == previous.count else { return }
+            XCTAssertEqual(try Data(contentsOf: archive), previous)
+            let target = seed(dir.appendingPathComponent("target.sqlite"), old)
+            try target.restoreEncryptedBackup(from: archive, passphrase: key)
+            try check(target, new)
+        }
+    }
+
+    private func check(_ store: EventStorage, _ date: String) throws {
+        XCTAssertNil(store.databaseInitializationFailure)
+        _ = try XCTUnwrap(store.db)
+        XCTAssertEqual(store.loadCurrentSessionState().sessionDate, date)
+        XCTAssertEqual(store.fetchDoseEvents(sessionKey: date).count, 1)
+        XCTAssertEqual(store.fetchDoseEvents(sessionKey: date == old ? new : old).count, 0)
+        XCTAssertEqual(store.validateActiveDoseStateInvariant(), [])
+    }
+
+    func testRejectsHealthySQLiteWithIncompatibleSchemaMigrationOrMedicationRecords() throws {
+        try fixture { dir, archive in
+            let live = seed(dir.appendingPathComponent("live"), old)
+            for sql in [
+                "ALTER TABLE morning_checkins RENAME COLUMN sleep_quality TO incompatible",
+                "ALTER TABLE schema_migrations RENAME COLUMN id TO incompatible",
+                "UPDATE current_session SET dose1_time=NULL",
+                "UPDATE current_session SET session_end_utc='unreadable'",
+                "UPDATE dose_events SET timestamp='unreadable'",
+                "UPDATE dose_events SET metadata='broken'",
+                "INSERT INTO dose_events (id,event_type,timestamp,session_date,session_id) VALUES ('historic','dose2','2026-01-01T12:00:00Zbad','2026-01-01','prior')",
+                "INSERT INTO dose_events (id,event_type,timestamp,session_date,session_id,metadata) VALUES ('historic','dose1','2026-01-01T12:00:00Z','2026-01-01','prior','broken')",
+                "INSERT INTO daytime_checkins VALUES ('bad','id','{}')",
+                "INSERT INTO sleep_events (id,event_type,timestamp,session_date) VALUES ('bad','water','bad','2026-01-03')",
+                "INSERT INTO medication_preset_revisions VALUES ('bad','id',NULL,'time','{}')"
+            ] {
+                let source = seed(dir.appendingPathComponent(UUID().uuidString), new)
+                XCTAssertEqual(sqlite3_exec(source.db, sql, nil, nil, nil), SQLITE_OK)
+                _ = try source.createEncryptedBackup(passphrase: key, to: archive)
+                let handle = live.db
+                XCTAssertThrowsError(try live.restoreEncryptedBackup(from: archive, passphrase: key)) {
+                    XCTAssertEqual($0 as? EncryptedBackupError, .integrityCheckFailed, sql)
+                }
+                XCTAssertEqual(live.db, handle)
+                try check(live, old)
+            }
+        }
+    }
+}
+
+extension EncryptedRestoreRecoveryTests {
+    private enum Fault: Error { case stop }
+    private func unavailable(_ path: String) -> EventStorage {
+        EventStorage(dbPath: path, medicationFaultInjector: {
+            $0 == .open ? MedicationStorageInjectedFailure(code: .databaseUnavailable, detail: "test") : nil
+        })
+    }
+
+    func testMissingHandleOrUnverifiablePriorNeverReplacesLive() throws {
+        try fixture { dir, archive in
+            let live = dir.appendingPathComponent("live")
+            try check(seed(live, old), old)
+            let failed = unavailable(live.path)
+            XCTAssertNil(failed.db)
+            XCTAssertThrowsError(try failed.restoreEncryptedBackup(from: archive, passphrase: key))
+            let original = EventStorage(dbPath: live.path)
+            try check(original, old)
+            XCTAssertEqual(sqlite3_exec(original.db, "UPDATE current_session SET dose1_time=NULL", nil, nil, nil), SQLITE_OK)
+            XCTAssertThrowsError(try original.restoreEncryptedBackup(from: archive, passphrase: key))
+            XCTAssertEqual(original.fetchDoseEvents(sessionKey: old).count, 1)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: live.path + ".restore-pending"))
+        }
+    }
+
+    func testFailureBeforePublicationPreservesLiveIncludingBusyWAL() throws {
+        try fixture { dir, archive in
+            let store = seed(dir.appendingPathComponent("live"), old)
+            for point in [RestoreBoundary.snapshot, .checkpoint, .close] {
+                store.restoreFaultInjector = { if $0 == point { throw Fault.stop } }
+                XCTAssertThrowsError(try store.restoreEncryptedBackup(from: archive, passphrase: key))
+                try check(store, old)
+            }
+            store.restoreFaultInjector = nil
+            var reader: OpaquePointer?
+            XCTAssertEqual(sqlite3_open_v2(store.dbPath, &reader, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+            defer { sqlite3_close(reader) }
+            XCTAssertEqual(sqlite3_exec(reader, "BEGIN; SELECT * FROM dose_events", nil, nil, nil), SQLITE_OK)
+            XCTAssertEqual(sqlite3_exec(store.db, "UPDATE dose_events SET metadata='{}'", nil, nil, nil), SQLITE_OK)
+            XCTAssertThrowsError(try store.restoreEncryptedBackup(from: archive, passphrase: key))
+            try check(store, old)
+            XCTAssertEqual(store.fetchDoseEvents(sessionKey: old).first?.metadata, "{}")
+        }
+    }
+
+    func testOnlyVerifiedRollbackReportsOriginalRestored() throws {
+        try fixture { dir, archive in
+            for point in [RestoreBoundary.replace, .reopen, .migrate, .readback, .commit] {
+                let store = seed(dir.appendingPathComponent(UUID().uuidString), old)
+                store.restoreFaultInjector = { if $0 == point { throw Fault.stop } }
+                XCTAssertThrowsError(try store.restoreEncryptedBackup(from: archive, passphrase: key)) {
+                    XCTAssertEqual($0 as? EncryptedBackupError, .restoreReopenFailed, "\(point)")
+                }
+                try check(store, old)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: store.dbPath + ".restore-pending"))
+            }
+        }
+    }
+
+    func testRestartAfterEachInterruptedSwapRollbackAndCleanup() throws {
+        try fixture { dir, archive in
+            for point in [RestoreBoundary.publish, .replace, .reopen, .migrate, .readback, .commit,
+                          .rollbackCopy, .rollbackReplace, .rollbackOpen, .rollbackMigrate,
+                          .rollbackReadback, .rollbackCommit, .removeSnapshot, .removeMarker] {
+                let url = dir.appendingPathComponent(UUID().uuidString)
+                let store = seed(url, old)
+                let rollback = [RestoreBoundary.rollbackCopy, .rollbackReplace, .rollbackOpen,
+                                .rollbackMigrate, .rollbackReadback, .rollbackCommit].contains(point)
+                let committed = point == .removeSnapshot || point == .removeMarker
+                store.restoreFaultInjector = { step in
+                    if step == point || (rollback && step == .readback)
+                        || (!rollback && step == .rollbackCopy) { throw Fault.stop }
+                }
+                XCTAssertThrowsError(try store.restoreEncryptedBackup(from: archive, passphrase: key)) {
+                    XCTAssertEqual($0 as? EncryptedBackupError, .recoveryRequired, "\(point)")
+                }
+                XCTAssertNil(store.db, "\(point)")
+                XCTAssertNotNil(store.databaseInitializationFailure, "\(point)")
+                let backup = EventStorage.preRestoreRecoveryURL(for: url.path)
+                let marker = url.path + ".restore-pending"
+                XCTAssertEqual(FileManager.default.fileExists(atPath: backup.path), point != .removeMarker)
+                XCTAssertEqual(FileManager.default.fileExists(atPath: marker), point != .publish)
+                try check(EventStorage(dbPath: url.path), committed ? new : old)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
+                XCTAssertFalse(FileManager.default.fileExists(atPath: backup.path))
+            }
+        }
+    }
+
+    func testMissingLiveCannotBecomeEmptyWhenRecoveryEvidenceIsUnavailableOrChanged() throws {
+        try fixture { dir, archive in
+            let live = dir.appendingPathComponent("live")
+            let store = seed(live, old)
+            store.restoreFaultInjector = { if $0 == .reopen || $0 == .rollbackCopy { throw Fault.stop } }
+            XCTAssertThrowsError(try store.restoreEncryptedBackup(from: archive, passphrase: key))
+            let fm = FileManager.default, backup = EventStorage.preRestoreRecoveryURL(for: live.path)
+            let saved = try Data(contentsOf: backup)
+            try fm.removeItem(at: live)
+            try fm.removeItem(at: backup)
+            @MainActor func blocked() {
+                let failed = EventStorage(dbPath: live.path)
+                XCTAssertNil(failed.db)
+                XCTAssertTrue(failed.restoreRecoveryRequired)
+                XCTAssertNotNil(failed.databaseInitializationFailure)
+                XCTAssertFalse(fm.fileExists(atPath: live.path))
+                XCTAssertTrue(fm.fileExists(atPath: live.path + ".restore-pending"))
+            }
+            blocked()
+            try fm.createDirectory(at: backup, withIntermediateDirectories: false)
+            blocked()
+            try fm.removeItem(at: backup)
+            try seedSnapshot(backup, new)
+            blocked()
+            try saved.write(to: backup, options: .atomic)
+            let wal = URL(fileURLWithPath: live.path + "-wal")
+            try Data("unresolved".utf8).write(to: wal)
+            blocked()
+            XCTAssertEqual(try Data(contentsOf: wal), Data("unresolved".utf8))
+            try fm.removeItem(at: wal)
+            XCTAssertNil(unavailable(live.path).db)
+            XCTAssertEqual(try Data(contentsOf: backup), saved)
+            try check(EventStorage(dbPath: live.path), old)
+        }
+    }
+
+    func testLegacyEvidenceOutlivesQuickCheckAndApplicationValidationFailure() throws {
+        try fixture { dir, _ in
+            let live = dir.appendingPathComponent("live")
+            let prior = EventStorage.preRestoreRecoveryURL(for: live.path)
+            do {
+                let incompatible = seed(live, new)
+                XCTAssertEqual(sqlite3_exec(incompatible.db, "UPDATE current_session SET dose1_time=NULL", nil, nil, nil), SQLITE_OK)
+            }
+            try seedSnapshot(prior, old)
+            try check(EventStorage(dbPath: live.path), old)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: prior.path))
+        }
+    }
+
+    func testActualMigrationAndReadbackFailuresLeaveOriginalAvailableAcrossRestart() throws {
+        try fixture { dir, archive in
+            for point in [RestoreBoundary.migrate, .readback, .rollbackMigrate, .rollbackReadback] {
+                let url = dir.appendingPathComponent(UUID().uuidString)
+                let rollback = point == .rollbackMigrate || point == .rollbackReadback
+                do {
+                    let store = seed(url, old)
+                    store.restoreFaultInjector = { [weak store] step in
+                        if rollback && step == .reopen { throw Fault.stop }
+                        guard step == point, let db = store?.db else { return }
+                        let sql = step == .migrate || step == .rollbackMigrate
+                            ? "ALTER TABLE schema_migrations RENAME COLUMN id TO broken"
+                            : "UPDATE current_session SET dose1_time=NULL"
+                        XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+                    }
+                    XCTAssertThrowsError(try store.restoreEncryptedBackup(from: archive, passphrase: key)) {
+                        XCTAssertEqual($0 as? EncryptedBackupError, rollback ? .recoveryRequired : .restoreReopenFailed)
+                    }
+                    XCTAssertEqual(store.restoreRecoveryRequired, rollback)
+                    if rollback { XCTAssertNil(store.db) } else { try check(store, old) }
+                }
+                try check(EventStorage(dbPath: url.path), old)
+            }
+        }
+    }
+
+    func testReplacingTheVerifiedSnapshotBeforeSwapBlocksReplacement() throws {
+        try fixture { dir, archive in
+            let live = dir.appendingPathComponent("live")
+            let store = seed(live, old)
+            let prior = EventStorage.preRestoreRecoveryURL(for: live.path)
+            store.restoreFaultInjector = { if $0 == .replace { try Data("bad".utf8).write(to: prior) } }
+            XCTAssertThrowsError(try store.restoreEncryptedBackup(from: archive, passphrase: key)) {
+                XCTAssertEqual($0 as? EncryptedBackupError, .recoveryRequired)
+            }
+            XCTAssertTrue(EventStorage(dbPath: live.path).restoreRecoveryRequired)
+            let untouched = dir.appendingPathComponent("inspection")
+            try FileManager.default.copyItem(at: live, to: untouched)
+            try check(EventStorage(dbPath: untouched.path), old)
+        }
+    }
+
+    func testLegacyCorrectionNotesArePreservedWithoutChangingMedicationEvidence() throws {
+        try fixture { dir, archive in
+            let source = seed(dir.appendingPathComponent("legacy"), new)
+            XCTAssertEqual(sqlite3_exec(source.db, """
+                INSERT INTO dose_events(id,session_id,event_type,timestamp,session_date,metadata)
+                SELECT 'original-note',session_id,'history_correction',timestamp,session_date,'old note'
+                FROM dose_events WHERE event_type='dose1'
+                """, nil, nil, nil), SQLITE_OK)
+            _ = try source.createEncryptedBackup(passphrase: key, to: archive)
+            let live = seed(dir.appendingPathComponent("live"), old)
+            _ = try live.restoreEncryptedBackup(from: archive, passphrase: key)
+            let evidence = try live.checkedMedicationEvidence(for: new)
+            XCTAssertTrue(evidence.violations.isEmpty)
+            XCTAssertEqual(evidence.activeEvents.first { $0.id == "original-note" }?.metadata, "old note")
+            XCTAssertEqual(evidence.activeEvents.filter { $0.eventType == "dose1" }.count, 1)
+        }
+    }
+
+    func testVerifiedMarkerAloneNeverPermitsCreation() throws {
+        try fixture { dir, archive in
+            let live = dir.appendingPathComponent("live")
+            let store = seed(live, old)
+            store.restoreFaultInjector = { if $0 == .removeMarker { throw Fault.stop } }
+            XCTAssertThrowsError(try store.restoreEncryptedBackup(from: archive, passphrase: key))
+            try FileManager.default.removeItem(at: live)
+            let restart = EventStorage(dbPath: live.path)
+            XCTAssertTrue(restart.restoreRecoveryRequired)
+            XCTAssertNil(restart.db)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: live.path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: live.path + ".restore-pending"))
+        }
     }
 }

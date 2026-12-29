@@ -1,10 +1,41 @@
 import Foundation
 
+public extension MedicationOccurrencePrecision {
+    /// A missing precision field is legitimate in older exports. An explicit unknown
+    /// always wins over a clock, including when the CSV and metadata disagree.
+    static func reportedDose(metadata: String?, column: String? = nil) -> Self? {
+        func precision(_ text: String) -> Self {
+            Self(rawValue: text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) ?? .unknown
+        }
+        let declared: Self? = column.flatMap { $0.isEmpty ? nil : precision($0) }
+        guard declared != .unknown, let metadata else { return declared }
+        guard let object = try? JSONSerialization.jsonObject(with: Data(metadata.utf8)) as? [String: Any] else {
+            return metadata.contains("time_precision") ? .unknown : declared
+        }
+        guard let field = object["time_precision"] else { return declared }
+        guard let text = field as? String else { return .unknown }
+        let stored = precision(text)
+        if stored == .unknown { return .unknown }
+        return declared == .approximate ? .approximate : stored
+    }
+}
+
 public enum DashboardDoseDayState: String, CaseIterable, Sendable {
     case paired = "Recorded dose pair"
+    case approximateTime = "Dose reported with approximate time"
+    case timeUnknown = "Dose reported with unknown time"
     case missing = "Missing dose pair"
     case skipped = "Dose 2 explicitly skipped"
     case conflict = "Conflicting records"
+}
+
+public struct DashboardDoseSlotPresentation: Equatable, Sendable {
+    public let slot: Int
+    public let precision: MedicationOccurrencePrecision?
+    public let displayValue: String
+    public let accessibilityLabel: String
+    public var isApproximate: Bool { precision == .approximate }
+    public var isUnknown: Bool { precision == .unknown }
 }
 
 public struct DashboardReportDoseDay: Identifiable, Sendable {
@@ -15,12 +46,118 @@ public struct DashboardReportDoseDay: Identifiable, Sendable {
     public var status: String { state.rawValue }
     public let dose1At: Date?
     public let dose2At: Date?
+    public let sourceRecordIDs: [String]
+    public let dose1TimeUnknown: Bool
+    public let dose2TimeUnknown: Bool
+    public let dose1Precision: MedicationOccurrencePrecision?
+    public let dose2Precision: MedicationOccurrencePrecision?
+    public var dose1TimeApproximate: Bool { dose1Precision == .approximate }
+    public var dose2TimeApproximate: Bool { dose2Precision == .approximate }
     /// Identity on both actual dose rows; never inferred from lifecycle context.
     public let doseSessionID: String?
     init(treatmentDate: String, intervalMinutes: Double?, state: DashboardDoseDayState,
-         dose1At: Date?, dose2At: Date?, doseSessionID: String? = nil) {
+         dose1At: Date?, dose2At: Date?, doseSessionID: String? = nil,
+         dose1TimeUnknown: Bool = false, dose2TimeUnknown: Bool = false,
+         dose1Precision: MedicationOccurrencePrecision? = nil,
+         dose2Precision: MedicationOccurrencePrecision? = nil,
+         sourceRecordIDs: [String] = []) {
+        let resolvedFirst = dose1Precision ?? (dose1TimeUnknown ? .unknown : (dose1At != nil ? .exact : nil))
+        let resolvedSecond = dose2Precision ?? (dose2TimeUnknown ? .unknown : (dose2At != nil ? .exact : nil))
+        self.sourceRecordIDs = sourceRecordIDs
+        self.dose1Precision = resolvedFirst
+        self.dose2Precision = resolvedSecond
+        self.dose1TimeUnknown = dose1TimeUnknown || resolvedFirst == .unknown
+        self.dose2TimeUnknown = dose2TimeUnknown || resolvedSecond == .unknown
         self.treatmentDate = treatmentDate; self.intervalMinutes = intervalMinutes; self.state = state
         self.dose1At = dose1At; self.dose2At = dose2At; self.doseSessionID = doseSessionID
+    }
+
+    public static func formatIntervalMinutes(_ minutes: Double) -> String {
+        guard minutes > 0, let value = Int(exactly: minutes.rounded()) else { return "Unavailable" }
+        return "\(value / 60)h \(value % 60)m"
+    }
+
+    public func doseTimePresentation(slot: Int, timeZone: TimeZone = .current, locale: Locale = .current) -> DashboardDoseSlotPresentation {
+        let date = slot == 1 ? dose1At : dose2At
+        let precision = slot == 1 ? dose1Precision : dose2Precision
+        let unknown = slot == 1 ? dose1TimeUnknown : dose2TimeUnknown
+        if unknown || precision == .unknown {
+            return .init(
+                slot: slot,
+                precision: .unknown,
+                displayValue: "Taken, time unknown",
+                accessibilityLabel: "Dose \(slot): taken, time unknown. Excluded from exact spacing."
+            )
+        }
+        guard let date else {
+            return .init(
+                slot: slot,
+                precision: precision,
+                displayValue: "Not available unambiguously",
+                accessibilityLabel: "Dose \(slot): not available unambiguously."
+            )
+        }
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        formatter.timeZone = timeZone
+        formatter.locale = locale
+        let formatted = formatter.string(from: date)
+        if precision == .approximate {
+            return .init(
+                slot: slot,
+                precision: .approximate,
+                displayValue: "Approximate · \(formatted)",
+                accessibilityLabel: "Dose \(slot): approximate time, \(formatted). Excluded from exact spacing."
+            )
+        }
+        return .init(
+            slot: slot,
+            precision: precision ?? .exact,
+            displayValue: formatted,
+            accessibilityLabel: "Dose \(slot): \(formatted), exact time."
+        )
+    }
+
+    public var chartPointAccessibilityLabel: String? {
+        guard state == .paired, let intervalMinutes, intervalMinutes.isFinite, intervalMinutes > 0,
+              !dose1TimeApproximate, !dose2TimeApproximate, !dose1TimeUnknown, !dose2TimeUnknown else { return nil }
+        return "\(treatmentDate): exact dose spacing \(Self.formatIntervalMinutes(intervalMinutes))"
+    }
+
+    public var summaryIntervalLabel: String {
+        if state == .paired, let intervalMinutes {
+            return Self.formatIntervalMinutes(intervalMinutes)
+        }
+        switch state {
+        case .approximateTime: return "Approximate time"
+        case .timeUnknown: return "Time unknown"
+        case .skipped: return "Skipped"
+        case .paired, .missing, .conflict: return "Not calculable"
+        }
+    }
+
+    public var detailSpacingHeadline: String {
+        if state == .paired, let intervalMinutes {
+            return Self.formatIntervalMinutes(intervalMinutes)
+        }
+        switch state {
+        case .approximateTime: return "Excluded from exact spacing (approximate time)"
+        case .timeUnknown: return "Excluded from exact spacing (time unknown)"
+        case .paired, .missing, .skipped, .conflict: return "Excluded from spacing statistics"
+        }
+    }
+
+    public var summaryAccessibilityLabel: String {
+        if let exactLabel = chartPointAccessibilityLabel {
+            return "\(exactLabel). \(status)."
+        }
+        switch state {
+        case .approximateTime, .timeUnknown:
+            return "\(treatmentDate): \(status). Excluded from exact spacing."
+        case .paired, .missing, .skipped, .conflict:
+            return "\(treatmentDate): \(status). \(summaryIntervalLabel)."
+        }
     }
 }
 
@@ -44,7 +181,13 @@ public struct DashboardReportProjection: Sendable {
     public let medications: [DashboardReportMedicationEntry]
     public let doseEventCount: Int
     public let quickLogCount: Int
-    public var validDosePairCount: Int { doseDays.filter { $0.intervalMinutes != nil }.count }
+    public var validDosePairCount: Int {
+        doseDays.filter {
+            $0.state == .paired && $0.intervalMinutes != nil
+                && !$0.dose1TimeApproximate && !$0.dose2TimeApproximate
+                && !$0.dose1TimeUnknown && !$0.dose2TimeUnknown
+        }.count
+    }
     public var unknownMedicationTimeCount: Int { medications.filter { $0.occurredAt == nil }.count }
 
     public init(snapshot: CloudDashboardSnapshot, now: Date) throws {
@@ -93,30 +236,47 @@ public struct DashboardReportProjection: Sendable {
             let ids = records.compactMap { $0.text("id") }.filter { !$0.isEmpty }
             var state: DashboardDoseDayState = .missing
             var interval: Double?
+            let firstPrecision = first.count == 1 ? first[0].dosePrecision : nil
+            let secondPrecision = second.count == 1 ? second[0].dosePrecision : nil
+            let unknownFirst = firstPrecision == .unknown
+            let unknownSecond = secondPrecision == .unknown
+            let approximateFirst = firstPrecision == .approximate
+            let approximateSecond = secondPrecision == .approximate
             let invalidOccurrence = (first + second).contains {
+                if $0.unknownDoseTime { return false }
                 guard let time = Self.timestamp($0.text("timestamp")) else { return true }
                 return time > snapshot.capturedAt
             }
             let conflict = invalidOccurrence || first.count > 1 || second.count > 1 || skipped.count > 1
+                || (!first.isEmpty && !second.isEmpty && first.first?.text("session_id") != second.first?.text("session_id"))
                 || (!second.isEmpty && !skipped.isEmpty) || identities.count > 1
                 || identities.contains { identityDates[$0, default: []].count > 1 }
                 || Set(ids).count != records.count || records.contains { Self.kind($0.text("event_type")) == nil }
                 || records.contains { $0.columns["session_id"].map { !["null", "text"].contains($0.type) } ?? false }
             if conflict { state = .conflict }
             else if !skipped.isEmpty { state = .skipped }
+            else if unknownFirst || unknownSecond { state = .timeUnknown }
             else if let a = first.first, let b = second.first {
-                if a.text("session_id") == b.text("session_id"),
-                   let start = Self.timestamp(a.text("timestamp")), let end = Self.timestamp(b.text("timestamp")),
+                if let start = Self.timestamp(a.text("timestamp")), let end = Self.timestamp(b.text("timestamp")),
                    end > start, end <= snapshot.capturedAt {
-                    interval = end.timeIntervalSince(start) / 60; state = .paired
+                    if approximateFirst || approximateSecond {
+                        state = .approximateTime
+                    } else {
+                        interval = end.timeIntervalSince(start) / 60; state = .paired
+                    }
                 } else { state = .conflict }
+            } else if approximateFirst || approximateSecond {
+                state = .approximateTime
             }
             return DashboardReportDoseDay(treatmentDate: key, intervalMinutes: interval, state: state,
-                dose1At: !conflict && first.count == 1 ? Self.timestamp(first[0].text("timestamp")) : nil,
-                dose2At: !conflict && second.count == 1 ? Self.timestamp(second[0].text("timestamp")) : nil,
-                doseSessionID: state == .paired ? first.first?.text("session_id").flatMap {
+                dose1At: !conflict && !unknownFirst && first.count == 1 ? Self.timestamp(first[0].text("timestamp")) : nil,
+                dose2At: !conflict && !unknownSecond && second.count == 1 ? Self.timestamp(second[0].text("timestamp")) : nil,
+                doseSessionID: [.paired, .approximateTime, .timeUnknown].contains(state) ? first.first?.text("session_id").flatMap {
                     !$0.isEmpty && $0 == second.first?.text("session_id") && $0.range(of: "^\\d{4}-\\d{2}-\\d{2}$", options: .regularExpression) == nil ? $0 : nil
-                } : nil)
+                } : nil,
+                dose1TimeUnknown: !conflict && unknownFirst, dose2TimeUnknown: !conflict && unknownSecond,
+                dose1Precision: !conflict ? firstPrecision : nil, dose2Precision: !conflict ? secondPrecision : nil,
+                sourceRecordIDs: ids)
         }
         var entries: [DashboardReportMedicationEntry] = []
         for row in try rows(.medicationEntries, tables: ["medication_events"]) {
@@ -184,6 +344,10 @@ public struct DashboardReportProjection: Sendable {
 private struct ReportRow: Decodable {
     let sourceTable: String
     let columns: [String: ReportColumn]
+    var dosePrecision: MedicationOccurrencePrecision {
+        MedicationOccurrencePrecision.reportedDose(metadata: text("metadata")) ?? .exact
+    }
+    var unknownDoseTime: Bool { dosePrecision == .unknown }
     func text(_ key: String) -> String? { columns[key]?.type == "text" ? columns[key]?.text : nil }
     func integer(_ key: String) -> Int64? { columns[key]?.type == "integer" ? columns[key]?.integer : nil }
     func required(_ key: String) throws -> String {

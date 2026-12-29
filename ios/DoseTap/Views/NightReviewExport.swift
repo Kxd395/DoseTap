@@ -14,6 +14,30 @@ struct ExportCard: View {
         sessionRepo.fetchDoseLog(forSession: sessionKey)
     }
 
+    private var doseEvents: [StoredDoseEvent] {
+        sessionRepo.fetchDoseEvents(forSessionDate: sessionKey)
+    }
+
+    private var dose1Event: StoredDoseEvent? {
+        doseEvents.first { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 }
+    }
+
+    private var dose2Event: StoredDoseEvent? {
+        doseEvents.first { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2 }
+    }
+
+    private var hasNonExactDoseTiming: Bool {
+        (dose1Event?.hasNonExactOccurrenceTime == true) || (dose2Event?.hasNonExactOccurrenceTime == true)
+    }
+
+    private func formattedDoseTime(_ date: Date?, event: StoredDoseEvent?, skipped: Bool = false) -> String? {
+        if skipped { return "Skipped" }
+        guard let date else { return nil }
+        if event?.hasUnknownOccurrenceTime == true { return "Taken (time unknown)" }
+        if event?.hasApproximateOccurrence == true { return "~\(formatTime(date)) (approximate)" }
+        return formatTime(date)
+    }
+
     private var preSleepLog: StoredPreSleepLog? {
         sessionRepo.fetchPreSleepLog(forSessionDate: sessionKey)
     }
@@ -31,7 +55,8 @@ struct ExportCard: View {
     }
 
     private var wakeToDose1Metric: WakeToDose1Metric? {
-        buildWakeToDose1Metric(
+        guard dose1Event?.hasNonExactOccurrenceTime != true else { return nil }
+        return buildWakeToDose1Metric(
             dose1Time: doseLog?.dose1Time,
             events: sessionRepo.fetchAllSleepEvents(limit: 500)
         )
@@ -71,6 +96,7 @@ struct ExportCard: View {
         .shadow(radius: 2)
         .sheet(item: $exportSharePayload) { payload in
             ActivityViewController(activityItems: [payload.content])
+                .nightModePresentation()
         }
         .alert("Report unavailable", isPresented: $exportFailed) {
             Button("OK", role: .cancel) { }
@@ -115,10 +141,13 @@ private struct ExportSharePayload: Identifiable {
         lines.append("")
         lines.append("Dose Timing")
         if let doseLog {
-            appendTextField(&lines, label: "Dose 1", value: formatTime(doseLog.dose1Time))
-            appendTextField(&lines, label: "Dose 2", value: doseLog.dose2Skipped ? "Skipped" : formatOptionalTime(doseLog.dose2Time))
+            appendTextField(&lines, label: "Dose 1", value: formattedDoseTime(doseLog.dose1Time, event: dose1Event))
+            appendTextField(&lines, label: "Dose 2", value: formattedDoseTime(doseLog.dose2Time, event: dose2Event, skipped: doseLog.dose2Skipped))
             appendTextField(&lines, label: "Dose 2 Skipped", value: formatBoolean(doseLog.dose2Skipped))
-            appendTextField(&lines, label: "Interval", value: doseLog.intervalMinutes.map(formatInterval))
+            let intervalText: String? = hasNonExactDoseTiming
+                ? (doseLog.dose2Time != nil ? "Unavailable (unconfirmed dose time)" : nil)
+                : doseLog.intervalMinutes.map(formatInterval)
+            appendTextField(&lines, label: "Interval", value: intervalText)
             if let wakeToDose1Metric {
                 appendTextField(
                     &lines,
@@ -312,10 +341,10 @@ private struct ExportSharePayload: Identifiable {
         var rows = ["session_key,session_date,section,field,value"]
 
         appendCSVRow(&rows, section: "meta", field: "generated_at", value: AppFormatters.mediumDateTime.string(from: Date()))
-        appendCSVRow(&rows, section: "dose", field: "dose_1_time", value: doseLog.map { formatTime($0.dose1Time) })
-        appendCSVRow(&rows, section: "dose", field: "dose_2_time", value: doseLog?.dose2Skipped == true ? "Skipped" : doseLog?.dose2Time.map(formatTime))
+        appendCSVRow(&rows, section: "dose", field: "dose_1_time", value: doseLog.flatMap { formattedDoseTime($0.dose1Time, event: dose1Event) })
+        appendCSVRow(&rows, section: "dose", field: "dose_2_time", value: doseLog.flatMap { formattedDoseTime($0.dose2Time, event: dose2Event, skipped: $0.dose2Skipped) })
         appendCSVRow(&rows, section: "dose", field: "dose_2_skipped", value: doseLog.map { formatBoolean($0.dose2Skipped) })
-        appendCSVRow(&rows, section: "dose", field: "interval", value: doseLog?.intervalMinutes.map(formatInterval))
+        appendCSVRow(&rows, section: "dose", field: "interval", value: hasNonExactDoseTiming ? nil : doseLog?.intervalMinutes.map(formatInterval))
         appendCSVRow(&rows, section: "dose", field: "wake_to_dose_1", value: wakeToDose1Metric?.formattedInterval)
         appendCSVRow(&rows, section: "dose", field: "wake_before_dose_1", value: wakeToDose1Metric.map { formatTime($0.wakeTime) })
         appendCSVRow(&rows, section: "dose", field: "snooze_count", value: doseLog.map { String($0.snoozeCount) })

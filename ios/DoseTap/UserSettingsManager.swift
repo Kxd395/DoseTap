@@ -180,8 +180,9 @@ class UserSettingsManager: ObservableObject {
     @AppStorage("crash_reports_enabled") var crashReportsEnabled: Bool = true
     
     // MARK: - Diagnostic Logging
-    /// Master toggle for diagnostic logging (Tier 1 + Tier 2)
-    @AppStorage("diagnostic_logging_enabled") var diagnosticLoggingEnabled: Bool = true
+    /// Master toggle for diagnostic logging (Tier 1 + Tier 2).
+    /// Opt-in by default so saved consent matches onboarding privacy defaults (DOSETAP-127).
+    @AppStorage("diagnostic_logging_enabled") var diagnosticLoggingEnabled: Bool = false
     
     /// Enable Tier 2 session context events (pre-sleep, check-in, sleep events)
     /// Tier 1 (safety-critical) is always on when diagnosticLoggingEnabled=true

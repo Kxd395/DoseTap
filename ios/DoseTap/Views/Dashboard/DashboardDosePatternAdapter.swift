@@ -24,7 +24,7 @@ extension DashboardNightAggregate {
             case .dose1Skipped, .dose2Skipped, .snooze, .historyCorrection: return nil
             case nil: slot = 0
             }
-            return .init(id: event.id, sessionID: event.sessionId ?? "", slot: slot, occurredAt: event.timestamp)
+            return .init(id: event.id, sessionID: event.sessionId ?? "", slot: slot, occurredAt: event.exactOccurrenceTime)
         }
         let duplicateConflict = Dictionary(grouping: doseEvents, by: \.id).values.contains { rows in
             Set(rows.compactMap { DashboardDoseReview.fingerprint([$0]) }).count > 1

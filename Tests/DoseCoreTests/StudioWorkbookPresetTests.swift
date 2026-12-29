@@ -112,7 +112,8 @@ final class StudioWorkbookPresetTests: XCTestCase {
                   "id": "d2",
                   "sourceTable": "dose_events",
                   "eventType": "dose2",
-                  "timestampUTC": "2026-09-02T05:00:00Z",
+                  "occurredAtUTC": "2026-09-02T05:00:00Z",
+                  "timestampStoredUTC": "2026-09-02T05:00:00Z",
                   "sessionDate": "2026-09-01",
                   "sessionId": "s-unknown",
                   "details": "{\\"time_precision\\":\\"unknown\\"}"
@@ -154,6 +155,12 @@ final class StudioWorkbookPresetTests: XCTestCase {
         let medLog = try XCTUnwrap(sheets.first { $0.name == "Medication Log" })
         let statusCol = try XCTUnwrap(medLog.columns.firstIndex(of: "Outcome / status"))
         let occurredUTCCol = try XCTUnwrap(medLog.columns.firstIndex(of: "Occurred (UTC)"))
+        let events = try XCTUnwrap(sheets.first { $0.name == "Events" })
+        let eventID = try XCTUnwrap(events.columns.firstIndex(of: "Record ID"))
+        let event = try XCTUnwrap(events.rows.first { $0[eventID] == .text("d2") })
+        XCTAssertEqual(event[try XCTUnwrap(events.columns.firstIndex(of: "Occurred (UTC)"))], .blank)
+        XCTAssertEqual(event[try XCTUnwrap(events.columns.firstIndex(of: "Occurred (local)"))], .blank)
+        XCTAssertEqual(event[try XCTUnwrap(events.columns.firstIndex(of: "Stored occurrence"))], .text("2026-09-02T05:00:00Z"))
         let unknownLogRow = try XCTUnwrap(medLog.rows.first { $0[statusCol] == .text("Taken — time unknown") })
         XCTAssertEqual(unknownLogRow[occurredUTCCol], .blank, "Unknown-time anchor timestamp must not be exported as an exact occurred UTC time.")
     }

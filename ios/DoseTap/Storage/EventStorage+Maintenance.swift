@@ -58,7 +58,7 @@ extension EventStorage {
         "morning_checkins", "checkin_submissions", "medication_events", "inventory_snapshots", "body_map_points",
         "physician_review_records", "symptom_locations", "symptom_events", "symptom_command_log", "symptom_summaries",
         "dashboard_provider_associations", "work_wake_schedule", "work_block_context", "supply_state",
-        "daytime_prompt_state"
+        "daytime_prompt_state", "watch_command_receipts"
     ]
     /// Migration receipts and sync tombstones are owned by this schema and retained during reset.
     static let nativeStorageTables = Set(resetTables + ["schema_migrations", "cloudkit_tombstones"])
@@ -156,15 +156,28 @@ extension EventStorage {
         return count
     }
 
-    /// Clear all sleep events only
-    public func clearAllSleepEvents() {
+    /// Clear all sleep events only (DOSETAP-125: verify SQLite outcome before reporting success)
+    @discardableResult
+    public func clearAllSleepEvents() -> Bool {
+        guard let db, databaseInitializationFailure == nil else {
+            storageLog.error("Failed to clear sleep events: database unavailable")
+            return false
+        }
         let sql = "DELETE FROM sleep_events"
         var errMsg: UnsafeMutablePointer<CChar>?
-        sqlite3_exec(db, sql, nil, nil, &errMsg)
-        if errMsg != nil {
+        let rc = sqlite3_exec(db, sql, nil, nil, &errMsg)
+        if let errMsg {
+            let message = String(cString: errMsg)
             sqlite3_free(errMsg)
+            storageLog.error("Failed to clear sleep events sqlite=\(rc, privacy: .public) detail=\(message, privacy: .private)")
+            return false
+        }
+        guard rc == SQLITE_OK else {
+            storageLog.error("Failed to clear sleep events sqlite=\(rc, privacy: .public)")
+            return false
         }
         storageLog.info("All sleep events cleared")
+        return true
     }
 
     private static let datedSessionTables = [
@@ -653,6 +666,8 @@ extension EventStorage {
                 dose2Skipped: dose2Skipped,
                 dose1UnknownTime: dose1?.hasUnknownOccurrenceTime ?? false,
                 dose2UnknownTime: dose2?.hasUnknownOccurrenceTime ?? false,
+                dose1ApproximateTime: dose1?.hasApproximateOccurrence ?? false,
+                dose2ApproximateTime: dose2?.hasApproximateOccurrence ?? false,
                 snoozeCount: snoozeCount,
                 sleepEvents: sleepEvents,
                 eventCount: eventCount

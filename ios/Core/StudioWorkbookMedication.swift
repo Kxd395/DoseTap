@@ -42,7 +42,7 @@ extension StudioWorkbookData {
         if let skip = skipped.first { return result("Explicitly skipped", nil, skip, "Explicit source outcome; no administration time") }
         if let record = taken.first {
             let meta = medicationMetadata(record)
-            if SW.string(meta["time_precision"]) == "unknown" {
+            if unknownDoseTime(record) {
                 return result("Taken — time unknown", nil, record, "Patient reported taken with unknown time; excluded from intervals")
             }
             guard let time = eventDate(record) else { return result("Taken — time unavailable", nil, record, "Original event has no usable occurrence time") }
@@ -136,7 +136,7 @@ extension StudioWorkbookData {
                 "dose2": "Dose 2", "dose2_taken": "Dose 2", "dose2_skipped": "Dose 2", "skip": "Dose 2",
                 "extra_dose": "Extra dose", "history_correction": "Correction", "snooze": "Snooze"]
             let administration = general || ["dose1", "dose1_taken", "dose2", "dose2_taken", "extra_dose"].contains(kind)
-            let isUnknownTime = administration && SW.string(m["time_precision"]) == "unknown"
+            let isUnknownTime = administration && (unknownDoseTime(record) || SW.string(m["time_precision"]) == "unknown")
             let occurred = isUnknownTime ? nil : medicationOccurrence(record)
             // General medication creation time is not asserted to be explicit capture time.
             let recorded = initialRecording(m)

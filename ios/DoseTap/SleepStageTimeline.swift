@@ -256,6 +256,12 @@ struct LiveSleepTimelineView: View {
         }
     }
 
+    static func sourcePrompt(whoopAvailable: Bool = WHOOPService.isAvailableInBuild) -> String {
+        whoopAvailable
+            ? "Enable Apple Health or connect WHOOP to load the nightly timeline and biometrics."
+            : "Enable Apple Health to load the nightly timeline and available measurements."
+    }
+
     private var healthSourcePrompt: some View {
         VStack(spacing: 12) {
             Image(systemName: "heart.text.square")
@@ -263,7 +269,7 @@ struct LiveSleepTimelineView: View {
                 .foregroundColor(.secondary)
             Text("Connect a sleep source")
                 .font(.headline)
-            Text("Enable Apple Health or connect WHOOP to load the nightly timeline and biometrics.")
+            Text(Self.sourcePrompt())
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)

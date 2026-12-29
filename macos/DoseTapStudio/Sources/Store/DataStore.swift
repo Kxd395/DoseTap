@@ -52,7 +52,7 @@ final class DataStore: ObservableObject {
             self.folderURL = folder
             
             // Load all data types
-            let loadedEvents = try await importer.loadEvents(from: folder)
+            let csvEvents = try await importer.loadEvents(from: folder)
             let loadedSessions = try await importer.loadSessions(from: folder)
             let loadedInventory = try await importer.loadInventory(from: folder)
             let loadedInsightsBundleData = try importer.loadInsightsBundleData(from: folder)
@@ -60,6 +60,7 @@ final class DataStore: ObservableObject {
             let supplementsBySessionDate = Dictionary(
                 uniqueKeysWithValues: (loadedInsightsBundle?.sessions ?? []).map { ($0.sessionDate, $0) }
             )
+            let loadedEvents = insightBuilder.resolvedEvents(csvEvents, supplements: supplementsBySessionDate)
             let validationReport = importValidator.validate(
                 sessions: loadedSessions,
                 events: loadedEvents,
@@ -67,7 +68,7 @@ final class DataStore: ObservableObject {
             )
             
             // Sort and update
-            self.events = loadedEvents.sorted { $0.occurredAtUTC < $1.occurredAtUTC }
+            self.events = loadedEvents.sorted { ($0.occurredAtUTC ?? .distantPast) < ($1.occurredAtUTC ?? .distantPast) }
             self.sessions = loadedSessions.sorted { $0.startedUTC < $1.startedUTC }
             self.inventory = loadedInventory.sorted { $0.asOfUTC > $1.asOfUTC }
             self.validationReport = validationReport
@@ -177,7 +178,8 @@ final class DataStore: ObservableObject {
                 avgHR: session.averageHeartRate,
                 totalSleepMinutes: session.totalSleepMinutes,
                 wakeDisruptionCount: session.wakeDisruptionCount,
-                hrvMs: session.hrvMs
+                hrvMs: session.hrvMs,
+                dose2TimeUnknown: session.dose2TimeUnknown
             )
         }
 
@@ -213,7 +215,7 @@ final class DataStore: ObservableObject {
     /// Get events for a specific date range
     func events(from startDate: Date, to endDate: Date) -> [DoseEvent] {
         return events.filter { event in
-            event.occurredAtUTC >= startDate && event.occurredAtUTC <= endDate
+            event.occurredAtUTC.map { $0 >= startDate && $0 <= endDate } ?? false
         }
     }
     
@@ -231,11 +233,12 @@ final class DataStore: ObservableObject {
         
         for dose1 in dose1Events {
             // Find corresponding dose2 within reasonable window (up to 4 hours)
-            let windowEnd = dose1.occurredAtUTC.addingTimeInterval(4 * 60 * 60)
+            guard let start = dose1.occurredAtUTC else { continue }
+            let windowEnd = start.addingTimeInterval(4 * 60 * 60)
             let dose2 = events.first { event in
-                (event.eventType == .dose2_taken || event.eventType == .dose2_skipped) &&
-                event.occurredAtUTC > dose1.occurredAtUTC &&
-                event.occurredAtUTC <= windowEnd
+                guard let time = event.occurredAtUTC else { return false }
+                return (event.eventType == .dose2_taken || event.eventType == .dose2_skipped)
+                    && time > start && time <= windowEnd
             }
             pairs.append((dose1: dose1, dose2: dose2))
         }
