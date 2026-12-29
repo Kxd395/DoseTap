@@ -193,15 +193,16 @@ struct UndoOverlayView: View {
             }
 
             if stateManager.isVisible, let action = stateManager.currentAction {
+                let registration = stateManager.registrationID
                 UndoSnackbarView(
                     action: action,
                     remainingTime: stateManager.remainingTime,
                     totalTime: stateManager.activeTotalTime,
                     onUndo: {
-                        stateManager.performUndo()
+                        stateManager.performUndo(expected: registration)
                     },
                     onDismiss: {
-                        stateManager.dismiss()
+                        if stateManager.registrationID == registration { stateManager.dismiss() }
                     }
                 )
                 .padding(.horizontal, 16)

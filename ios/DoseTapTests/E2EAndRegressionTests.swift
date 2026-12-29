@@ -282,26 +282,6 @@ final class AlarmAndSetupRegressionTests: XCTestCase {
         core = DoseTapCore()
         core.setSessionRepository(repo)
         undoState = UndoStateManager()
-        undoState.onUndo = { [repo, alarm] action in
-            Task { @MainActor in
-                switch action {
-                case .takeDose1:
-                    repo.clearDose1()
-                    alarm.cancelAllAlarms()
-                    alarm.clearDose2AlarmState()
-                case .takeDose2:
-                    repo.clearDose2()
-                case .skipDose:
-                    repo.clearSkip()
-                case .snooze(let minutes):
-                    if await alarm.undoSnooze(minutes: minutes, dose1Time: repo.dose1Time) {
-                        repo.decrementSnoozeCount()
-                    }
-                case .deleteEvent:
-                    break
-                }
-            }
-        }
         coordinator = DoseActionCoordinator(
             core: core,
             alarmService: alarm,
@@ -309,6 +289,7 @@ final class AlarmAndSetupRegressionTests: XCTestCase {
             undoState: undoState,
             sessionRepo: repo
         )
+        AppContainer.setupUndoCallbacks(for: coordinator)
         router.configure(core: core, eventLogger: EventLogger.shared, coordinator: coordinator)
         router.applicationStateProvider = { .active }
         router.protectedDataProvider = { true }
@@ -369,20 +350,34 @@ final class AlarmAndSetupRegressionTests: XCTestCase {
         XCTAssertFalse(alarm.alarmScheduled, "Completed sessions should clear scheduled wake-alarm state.")
     }
 
-    func test_setupWarnings_doNotBlockProceed() async {
+    func test_setupWarnings_doNotBlockProceed() throws {
+        let service = SetupWizardService()
+        service.currentStep = 1
+        let calendar = Calendar.current
+        service.userConfig.sleepSchedule.usualBedtime = try XCTUnwrap(calendar.date(from: DateComponents(hour: 19)))
+        service.userConfig.sleepSchedule.usualWakeTime = try XCTUnwrap(calendar.date(from: DateComponents(hour: 9)))
+        service.validateCurrentStep()
+        XCTAssertTrue(service.validationErrors.isEmpty)
+        XCTAssertEqual(service.validationWarnings, ["Sleep duration seems unusually long (>12 hours)"])
+        XCTAssertTrue(service.canProceed)
+        service.nextStep()
+        XCTAssertEqual(service.currentStep, 2)
+    }
+
+    func test_setupSeparatesWindowOpeningFromSelectableReminderTarget() {
         let service = SetupWizardService()
         service.currentStep = 3
-        let minimum = service.userConfig.doseWindow.minMinutes
-        service.userConfig.doseWindow.defaultTargetMinutes = minimum
-
+        service.userConfig.doseWindow.defaultTargetMinutes = service.userConfig.doseWindow.minMinutes
         service.validateCurrentStep()
-
-        XCTAssertTrue(service.validationErrors.isEmpty, "Warning-only config should not produce blocking errors.")
-        XCTAssertEqual(service.validationWarnings, ["Target is very close to minimum window"])
-        XCTAssertTrue(service.canProceed, "Warnings should not block navigation.")
-
+        XCTAssertFalse(service.validationErrors.isEmpty)
+        XCTAssertFalse(service.canProceed)
         service.nextStep()
-        XCTAssertEqual(service.currentStep, 4, "Wizard should advance when only warnings are present.")
+        XCTAssertEqual(service.currentStep, 3)
+        service.userConfig.doseWindow.defaultTargetMinutes = 165
+        service.validateCurrentStep()
+        XCTAssertTrue(service.canProceed)
+        service.nextStep()
+        XCTAssertEqual(service.currentStep, 4)
     }
 
     func test_setupMedicationStepAllowsDeferringSupply() async {

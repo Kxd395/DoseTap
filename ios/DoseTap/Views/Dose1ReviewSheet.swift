@@ -26,7 +26,7 @@ struct Dose1ReviewSheet: View {
     @State private var alarmSetupNeedsRetry = false
     @State private var changingAlarm = false
     @State private var appliedInterval = UserSettingsManager.shared.targetIntervalMinutes
-    @State private var undidDose1 = false
+    @State private var undoTarget: MedicationUndo?
 
     private func duration(_ minutes: Int) -> String { "\(minutes / 60)h \(minutes % 60)m" }
     private func clock(_ time: Date) -> String {
@@ -125,8 +125,13 @@ struct Dose1ReviewSheet: View {
                                 changingAlarm.toggle()
                             }
                                 .accessibilityIdentifier("dose1-change-alarm")
-                            Button("Undo Dose 1", role: .destructive, action: undoDose1)
-                                .accessibilityIdentifier("dose1-undo-record")
+                            if let repo = coordinator.sessionRepo, let target = undoTarget {
+                                Button("Undo Dose 1", role: .destructive, action: undoDose1)
+                                    .accessibilityIdentifier("dose1-undo-record")
+                                    .onReceive(repo.medicationUndoChanges) { current in
+                                        if current != target { undoTarget = nil }
+                                    }
+                            }
                         }
                         Text("Changing or retrying the alarm does not record another dose.")
                             .font(.footnote).foregroundStyle(.secondary)
@@ -170,12 +175,6 @@ struct Dose1ReviewSheet: View {
         .interactiveDismissDisabled(busy)
         .onDisappear {
             coordinator.cancelDose1Review(review)
-            if committed, !undidDose1, let savedDose,
-               savedSession == coordinator.sessionRepo?.activeSessionId,
-               coordinator.sessionRepo?.dose2Time == nil,
-               coordinator.sessionRepo?.dose2Skipped != true {
-                coordinator.undoState?.register(.takeDose1(at: savedDose))
-            }
         }
         .onChange(of: scenePhase) { phase in
             if phase != .active {
@@ -213,6 +212,7 @@ struct Dose1ReviewSheet: View {
                     savedDose = receipt.occurrence
                     recordedAt = receipt.recordedAt
                     savedSession = receipt.sessionId
+                    undoTarget = receipt.undo
                 }
                 alarmVerified = savedSession == coordinator.sessionRepo?.activeSessionId
                     && coordinator.sessionRepo?.dose2Time == nil && coordinator.alarmService.alarmScheduled
@@ -227,13 +227,12 @@ struct Dose1ReviewSheet: View {
     }
 
     private func undoDose1() {
-        guard !busy, scenePhase == .active, let savedSession, let savedDose else { return }
+        guard !busy, scenePhase == .active, let undoTarget else { return }
         busy = true
-        let result = coordinator.undoRecentDose1(sessionId: savedSession, dose1: savedDose)
+        let result = coordinator.undoRecentDose1(undoTarget)
         busy = false
         switch result {
         case .success:
-            undidDose1 = true
             onCommitted(result)
             dismiss()
         case .attentionRequired(let detail), .retryRequired(let detail), .blocked(let detail):

@@ -42,7 +42,7 @@ final class DoseActionCoordinator: ObservableObject {
     private var dose1ReviewGeneration = 0
     private var dose1ReviewInFlight = false
     var hasPendingDose1Review: Bool { pendingDose1Review != nil || dose1ReviewInFlight }
-    private(set) var savedDose1Review: (reviewId: UUID, sessionId: String, occurrence: Date, recordedAt: Date)?
+    private(set) var savedDose1Review: (reviewId: UUID, sessionId: String, occurrence: Date, recordedAt: Date, undo: MedicationUndo?)?
 
     struct Dose1Review: Equatable, Identifiable {
         let id = UUID()
@@ -135,18 +135,16 @@ final class DoseActionCoordinator: ObservableObject {
 
     /// Directly undoes a just-recorded Dose 1 while the review sheet is still open,
     /// even if the background snackbar countdown elapsed while reading the alarm status (N4).
-    func undoRecentDose1(sessionId: String, dose1: Date) -> ActionResult {
-        guard dose1AlarmStillApplies(sessionId: sessionId, dose1: dose1),
-              let repo = sessionRepo else {
+    func undoRecentDose1(_ target: MedicationUndo) -> ActionResult {
+        guard target.kind == .dose1, let repo = sessionRepo else {
             return .blocked(reason: "The session changed. Use History to edit tonight's doses.")
         }
-        let mutation = repo.undoRecentDose1IfActive(sessionId: sessionId, dose1: dose1)
+        let mutation = repo.undoMedication(target)
         guard mutation.isCommitted else {
             return retryResult(mutation, action: "Undo Dose 1")
         }
         alarmService.cancelAllAlarms()
         alarmService.clearDose2AlarmState()
-        undoState?.dismiss()
         playHaptic(.action)
         return .success(message: "Dose 1 undone and reminders cancelled.")
     }
@@ -285,9 +283,11 @@ final class DoseActionCoordinator: ObservableObject {
             }
             metadata = String(decoding: data, as: UTF8.self)
         }
+        let undoRegistration = undoState?.registrationID
         let mutationResult = sessionRepo.setDose1Time(decisionTime, metadata: metadata, reviewedAlarmChoice: true)
         if mutationResult.isCommitted, let review, let sessionId = sessionRepo.activeSessionId {
-            savedDose1Review = (review.id, sessionId, decisionTime, recordedAt ?? decisionTime)
+            savedDose1Review = (review.id, sessionId, decisionTime, recordedAt ?? decisionTime,
+                sessionRepo.medicationUndo.flatMap { $0.eventID == mutationResult.receipt?.eventID ? $0 : nil })
         }
         if mutationResult.isCommitted && !sessionRepo.lastStorageReadFailed {
             // The SQLite marker remains retryable if the process ends during handoff.
@@ -319,7 +319,7 @@ final class DoseActionCoordinator: ObservableObject {
         )
 
         // Undo
-        undoState?.register(.takeDose1(at: decisionTime))
+        undoState?.register(.takeDose1(at: decisionTime), receipt: mutationResult.receipt, in: sessionRepo, expected: undoRegistration)
 
         // Confirm the saved medication independently of the reminder choice.
         playHaptic(.dose)
@@ -369,7 +369,6 @@ final class DoseActionCoordinator: ObservableObject {
         guard result.isCommitted else { return .retryRequired(message: result.failure?.userMessage ?? "The correction could not be saved.") }
         if repo.activeSessionId == review.sessionId {
             cancelDose2Confirmation()
-            await undoState?.invalidateForHistoryReview()
             guard repo.verifyMedicationForAction(), repo.activeSessionId == review.sessionId else {
                 return .attentionRequired(message: "Correction saved. Reload Tonight to verify your reminders.")
             }
@@ -385,7 +384,6 @@ final class DoseActionCoordinator: ObservableObject {
                                surface: String, source: String) async -> ActionResult {
         guard let repo = sessionRepo else { return .blocked(reason: "Session store unavailable.") }
         let wasActive = repo.activeSessionId == review.sessionId
-        if wasActive { await undoState?.invalidateForHistoryReview() }
         let result = repo.saveNightDoseEditPlan(plan, review: review, surface: surface, source: source)
         guard result.isCommitted else {
             return .retryRequired(message: result.failure?.detail ?? "The dose changes could not be saved.")
@@ -395,7 +393,6 @@ final class DoseActionCoordinator: ObservableObject {
             return .attentionRequired(message: "Changes saved. Reload Tonight to verify your reminders.")
         }
         cancelDose2Confirmation()
-        undoState?.dismiss()
         if repo.dose2Time != nil || repo.dose2Skipped || repo.dose1TimeForReminders == nil {
             let cleanup = await alarmService.completeDose2Reminders(sessionId: review.sessionId, activeSessionId: { repo.activeSessionId })
             if let warning = cleanup.warning { return .attentionRequired(message: "Dose changes saved. " + warning) }
@@ -436,7 +433,6 @@ final class DoseActionCoordinator: ObservableObject {
                                confirmed: Bool, warningConfirmed: Bool) async -> ActionResult {
         guard let repo = sessionRepo else { return .blocked(reason: "Session store unavailable") }
         let wasActive = repo.activeSessionId == review.sessionId
-        if wasActive { await undoState?.invalidateForHistoryReview() }
         let result = repo.applyHistoryDoseChange(change, review: review, confirmed: confirmed, warningConfirmed: warningConfirmed)
         guard result.isCommitted else { return .retryRequired(message: result.failure?.detail ?? "History was not saved.") }
         guard wasActive else { return .success(message: "History record saved") }
@@ -444,7 +440,6 @@ final class DoseActionCoordinator: ObservableObject {
             return .attentionRequired(message: "Changes saved. Reload Tonight to verify your reminders.")
         }
         cancelDose2Confirmation()
-        undoState?.dismiss()
         alarmService.cancelAllAlarms()
         guard repo.activeSessionId == review.sessionId, let first = repo.dose1TimeForReminders,
               repo.dose2Time == nil, !repo.dose2Skipped else {
@@ -961,6 +956,7 @@ final class DoseActionCoordinator: ObservableObject {
         guard sessionRepo.dose1TimeForReminders != nil else {
             return .blocked(reason: "Review the Dose 1 time before snoozing reminders.")
         }
+        let undoRegistration = undoState?.registrationID
         let snoozeMutation = sessionRepo.incrementSnoozeMutationIfActive()
         guard snoozeMutation.isCommitted else {
             return retryResult(snoozeMutation, action: "Snooze")
@@ -970,7 +966,10 @@ final class DoseActionCoordinator: ObservableObject {
             return .attentionRequired(message: "Snooze was recorded. Reload Tonight to verify the alarm.")
         }
         guard let newTime = await alarmService.snoozeAlarm(dose1Time: dose1Time) else {
-            let rollbackResult = sessionRepo.decrementSnoozeCount()
+            guard let target = sessionRepo.medicationUndo, target.eventID == snoozeMutation.receipt?.eventID else {
+                return .attentionRequired(message: "Snooze changed during alarm setup. Review Tonight.")
+            }
+            let rollbackResult = sessionRepo.undoMedication(target)
             if !rollbackResult.isCommitted {
                 return retryResult(
                     rollbackResult,
@@ -980,7 +979,7 @@ final class DoseActionCoordinator: ObservableObject {
             return .blocked(reason: "No alarm available to snooze")
         }
 
-        undoState?.register(.snooze(minutes: alarmService.snoozeDurationMinutes))
+        undoState?.register(.snooze(minutes: alarmService.snoozeDurationMinutes), receipt: snoozeMutation.receipt, in: sessionRepo, expected: undoRegistration)
         let formatted = newTime.formatted(date: .omitted, time: .shortened)
         coordinatorLog.info("Snoozed to \(formatted, privacy: .private) from \(surface.rawValue, privacy: .private)")
         playHaptic(.action)
@@ -1029,6 +1028,7 @@ final class DoseActionCoordinator: ObservableObject {
             action: "dose2_skip",
             surface: surface.rawValue
         )
+        let undoRegistration = undoState?.registrationID
         let mutationResult = sessionRepo.skipDose2(
             reason: reason,
             reasonNotes: reasonNotes,
@@ -1050,14 +1050,14 @@ final class DoseActionCoordinator: ObservableObject {
         }
         let reminders = await alarmService.completeDose2Reminders(
             sessionId: mutationResult.receipt?.sessionId ?? diagnosticSessionId,
-            activeSessionId: { sessionRepo.activeSessionId })
+            activeSessionId: { sessionRepo.dose2Time != nil || sessionRepo.dose2Skipped ? sessionRepo.activeSessionId : nil })
 
         eventLogger?.logEvent(
             name: "Skip Dose 2", color: .orange,
             cooldownSeconds: 3600 * 8, persist: false
         )
 
-        undoState?.register(.skipDose(sequence: 2, reason: reason))
+        undoState?.register(.skipDose(sequence: 2, reason: reason), receipt: mutationResult.receipt, in: sessionRepo, expected: undoRegistration)
         playHaptic(.action)
 
         coordinatorLog.info("Dose 2 skipped via coordinator from \(surface.rawValue, privacy: .private)")
@@ -1095,6 +1095,7 @@ final class DoseActionCoordinator: ObservableObject {
             action: diagnosticAction,
             surface: surface.rawValue
         )
+        let undoRegistration = undoState?.registrationID
         let mutationResult = sessionRepo.setDose2Time(
             decisionTime,
             isEarly: isEarly,
@@ -1123,7 +1124,7 @@ final class DoseActionCoordinator: ObservableObject {
         }
         let reminders = await alarmService.completeDose2Reminders(
             sessionId: mutationResult.receipt?.sessionId ?? diagnosticSessionId,
-            activeSessionId: { sessionRepo.activeSessionId })
+            activeSessionId: { sessionRepo.dose2Time != nil || sessionRepo.dose2Skipped ? sessionRepo.activeSessionId : nil })
 
         eventLogger?.logEvent(
             name: eventName,
@@ -1132,7 +1133,7 @@ final class DoseActionCoordinator: ObservableObject {
             persist: false
         )
 
-        undoState?.register(.takeDose2(at: decisionTime))
+        undoState?.register(.takeDose2(at: decisionTime), receipt: mutationResult.receipt, in: sessionRepo, expected: undoRegistration)
 
         playHaptic(.dose)
         playConfirmationSound()

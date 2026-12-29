@@ -1,11 +1,10 @@
 import SwiftUI
 import DoseCore
-import os.log
-
-private let undoStateLog = Logger(subsystem: "com.dosetap.app", category: "UndoStateManager")
+import Combine
 
 // MARK: - Undo State Manager (Observable)
-/// Observable wrapper around DoseUndoManager for SwiftUI integration.
+/// Keep presentation and consumption in one main-actor turn. A detached callback
+/// must never resolve a tap against whichever action happens to be current later.
 /// Manages undo snackbar visibility, countdown timer, and state.
 @available(iOS 15.0, *)
 @MainActor
@@ -16,76 +15,68 @@ class UndoStateManager: ObservableObject {
     @Published var failureBannerMessage: String?
     @Published private(set) var activeTotalTime: TimeInterval = 5.0
     
-    private var undoManager: DoseUndoManager?
-    private var countdownTimer: Timer?
+    private(set) var registrationID = UUID()
+    private var target: MedicationUndo?
+    private var invalidation: AnyCancellable?
+    private var countdown: Task<Void, Never>?
     private var failureDismissTask: Task<Void, Never>?
-    private var totalTime: TimeInterval = 5.0
-    
+    private var deadline: ContinuousClock.Instant?
+
     var onCommit: ((UndoableAction) -> Void)?
-    var onUndo: ((UndoableAction) -> Void)?
-    
-    init() {
-        // Use user's configured undo window
-        let windowSeconds = UserSettingsManager.shared.undoWindowSeconds
-        self.totalTime = windowSeconds
-        self.activeTotalTime = windowSeconds
-        
-        // Create undo manager with configured window
-        self.undoManager = DoseUndoManager(windowSeconds: windowSeconds)
-        
-        // Setup callbacks
-        Task {
-            await setupCallbacks()
-        }
-    }
-    
-    private func setupCallbacks() async {
-        await undoManager?.setCallbacks(
-            onCommit: { [weak self] action in
-                Task { @MainActor in
-                    self?.handleCommit(action)
-                }
-            },
-            onUndo: { [weak self] action in
-                Task { @MainActor in
-                    self?.handleUndo(action)
-                }
-            }
-        )
-    }
-    
+    var onUndo: (@MainActor (UndoableAction, MedicationUndo?) async -> Bool)?
+
     func register(_ action: UndoableAction) {
+        guard case .deleteEvent = action else { return }
+        present(action, target: nil)
+    }
+
+    func register(_ action: UndoableAction, receipt: MedicationMutationReceipt?, in repo: SessionRepository, expected: UUID?) {
+        guard registrationID == expected, let target = repo.medicationUndo, target.eventID == receipt?.eventID,
+              target.sessionId == receipt?.sessionId, repo.verifyMedicationForAction() else { return }
+        switch (action, target.kind) {
+        case (.takeDose1, .dose1), (.takeDose2, .dose2), (.skipDose, .dose2Skipped), (.snooze, .snooze): break
+        default: return
+        }
+        present(action, target: target)
+        // Dependent commits retire the old action immediately. The committing command
+        // can still present its own receipt unless the user dismissed or replaced it.
+        invalidation = repo.medicationUndoChanges.dropFirst().sink { [weak self] _ in self?.discard() }
+    }
+
+    private func present(_ action: UndoableAction, target: MedicationUndo?) {
+        if let currentAction { onCommit?(currentAction) }
+        dismiss()
+        clearFailureBanner()
+        let id = registrationID
+        let settings = UserSettingsManager.shared
+        let window = settings.validUndoWindowOptions.contains(settings.undoWindowSeconds)
+            ? settings.undoWindowSeconds : DoseUndoManager.defaultWindowSeconds
+        let deadline = ContinuousClock.now.advanced(by: .seconds(window))
+        self.deadline = deadline
+        self.target = target
+        currentAction = action
+        remainingTime = window
+        activeTotalTime = window
+        isVisible = true
+        let sessionId = target?.sessionId ?? SessionRepository.shared.currentSessionIdString()
+        let targetType = undoTargetType(for: action)
         Task {
-            // Update window from settings each time and pass it through to DoseUndoManager
-            let windowSeconds = UserSettingsManager.shared.undoWindowSeconds
-            totalTime = windowSeconds
-            activeTotalTime = windowSeconds
-            clearFailureBanner()
-            
-            if let manager = undoManager {
-                await MainActor.run {
-                    currentAction = action
-                    remainingTime = windowSeconds
-                    isVisible = true
-                    startCountdown()
-                    
-                    // Diagnostic logging: undo window opened
-                    let sessionId = SessionRepository.shared.currentSessionIdString()
-                    let targetType = undoTargetType(for: action)
-                    Task {
-                        await DiagnosticLogger.shared.logUndoWindowOpened(sessionId: sessionId, targetType: targetType)
-                    }
-                }
-                
-                await manager.register(action, windowSeconds: windowSeconds)
+            await DiagnosticLogger.shared.logUndoWindowOpened(sessionId: sessionId, targetType: targetType)
+        }
+        countdown = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard !Task.isCancelled, let self, registrationID == id else { return }
+                let left = ContinuousClock.now.duration(to: deadline)
+                guard left > .zero else { handleCommit(action); return }
+                remainingTime = Double(left.components.seconds) + Double(left.components.attoseconds) / 1e18
             }
         }
     }
-    
-    func performUndo() {
+
+    func performUndo(expected: UUID) {
         Task {
-            let result = await performUndoResult()
-            if case .expired = result {
+            if case .expired = await performUndoResult(expected: expected) {
                 reportFailure("Undo window expired — edit tonight's doses in History.")
             }
         }
@@ -108,85 +99,48 @@ class UndoStateManager: ObservableObject {
     }
 
     @discardableResult
-    func performUndoResult() async -> UndoResult {
-        guard let manager = undoManager else {
-            dismiss()
-            return .noAction
+    func performUndoResult(expected: UUID? = nil) async -> UndoResult {
+        guard expected == nil || registrationID == expected, let action = currentAction,
+              let deadline else { return .noAction }
+        guard ContinuousClock.now < deadline else {
+            handleCommit(action)
+            return .expired
         }
-
-        let action = currentAction
-        let result = await manager.undo()
-
-        #if DEBUG
-        switch result {
-        case .success(let action):
-            undoStateLog.debug("Undo successful: \(String(describing: action), privacy: .private)")
-        case .expired:
-            undoStateLog.debug("Undo window expired")
-        case .noAction:
-            undoStateLog.debug("No action to undo")
-        }
-        #endif
-
-        if case .success = result, let action = action {
-            let sessionId = SessionRepository.shared.currentSessionIdString()
-            let targetType = undoTargetType(for: action)
-            Task {
-                await DiagnosticLogger.shared.logUndoExecuted(sessionId: sessionId, targetType: targetType)
-            }
-        }
-
+        let target = self.target
         dismiss()
-        return result
+        guard await onUndo?(action, target) == true else { return .noAction }
+        let sessionId = target?.sessionId ?? SessionRepository.shared.currentSessionIdString()
+        let targetType = undoTargetType(for: action)
+        Task {
+            await DiagnosticLogger.shared.logUndoExecuted(sessionId: sessionId, targetType: targetType)
+        }
+        return .success(action: action)
     }
-    
+
     func dismiss() {
-        stopCountdown()
+        registrationID = UUID()
+        discard()
+    }
+
+    private func discard() {
+        invalidation = nil
+        countdown?.cancel()
+        countdown = nil
+        target = nil
+        deadline = nil
         isVisible = false
         currentAction = nil
     }
 
-    func invalidateForHistoryReview() async {
-        await undoManager?.invalidate()
-        dismiss()
-    }
-    
-    // MARK: - Private
-    
-    private func startCountdown() {
-        stopCountdown()
-        
-        countdownTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self = self else { return }
-                self.remainingTime -= 0.1
-                
-                if self.remainingTime <= 0 {
-                    self.dismiss()
-                }
-            }
-        }
-    }
-    
-    private func stopCountdown() {
-        countdownTimer?.invalidate()
-        countdownTimer = nil
-    }
-    
     private func handleCommit(_ action: UndoableAction) {
         // Diagnostic logging: undo expired (user didn't press undo)
-        let sessionId = SessionRepository.shared.currentSessionIdString()
+        let sessionId = target?.sessionId ?? SessionRepository.shared.currentSessionIdString()
         let targetType = undoTargetType(for: action)
         Task {
             await DiagnosticLogger.shared.logUndoExpired(sessionId: sessionId, targetType: targetType)
         }
         
         onCommit?(action)
-        dismiss()
-    }
-    
-    private func handleUndo(_ action: UndoableAction) {
-        onUndo?(action)
         dismiss()
     }
     
@@ -199,16 +153,5 @@ class UndoStateManager: ObservableObject {
         case .snooze: return "snooze"
         case .deleteEvent: return "deleteEvent"
         }
-    }
-}
-
-// MARK: - DoseUndoManager Extension for callbacks
-extension DoseUndoManager {
-    func setCallbacks(
-        onCommit: @escaping (UndoableAction) -> Void,
-        onUndo: @escaping (UndoableAction) -> Void
-    ) {
-        self.onCommit = onCommit
-        self.onUndo = onUndo
     }
 }
