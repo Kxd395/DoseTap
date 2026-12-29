@@ -71,7 +71,11 @@ public class EventStorage {
     }
     static let localUserIdentifierDefaultsKey = "dosetap.local.user_identifier"
     
-    var db: OpaquePointer?
+    // A replaced database can contain the same IDs and timestamps as the live one.
+    var db: OpaquePointer? {
+        didSet { medicationUndo = nil }
+    }
+    @Published var medicationUndo: MedicationUndo?
     let dbPath: String
     var nowProvider: () -> Date = { Date() }
     var timeZoneProvider: () -> TimeZone = { TimeZone.current }

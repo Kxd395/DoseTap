@@ -146,7 +146,9 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
     // MARK: - Load / Reload
     
     /// Keep the last acknowledged projection on a failed reload, including precision.
-    @Published public private(set) var lastStorageReadFailed = false
+    @Published public private(set) var lastStorageReadFailed = false {
+        didSet { if lastStorageReadFailed { storage.medicationUndo = nil } }
+    }
     @Published public private(set) var hasUnprojectedMedicationEvidence = false
     private(set) var checkedActiveDoseEvents: [DoseCore.StoredDoseEvent] = []
 
@@ -241,6 +243,9 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         }
         
         acceptEvidence(evidence)
+        if let target = storage.medicationUndo, medicationUndo != target || !storage.matchesMedicationUndo(target) {
+            storage.medicationUndo = nil
+        }
         sessionDidChange.send()
         evaluateSessionBoundaries(reason: "reload")
         
@@ -256,6 +261,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
     private func clearInMemoryState() {
         checkedActiveDoseEvents = []
         hasUnprojectedMedicationEvidence = false
+        storage.medicationUndo = nil
         currentSessionKey = sessionKey(for: clock(), timeZone: timeZoneProvider(), rolloverHour: rolloverHour)
         activeSessionDate = nil
         activeSessionId = nil
@@ -1088,6 +1094,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         activeSessionEnd = nil
         currentSessionKey = session.sessionDate
         if marksFinalWake {
+            storage.medicationUndo = nil
             wakeFinalTime = timestamp
             awaitingRolloverMessage = "Wake logged — complete check-in to close session"
         }
@@ -1144,6 +1151,41 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         
         sessionDidChange.send()
         repoLogger.info("SessionRepo undo: Wake Final cleared (undo)")
+    }
+
+    var medicationUndo: MedicationUndo? {
+        guard let target = storage.medicationUndo, !lastStorageReadFailed,
+              target.sessionId == activeSessionId, target.sessionDate == activeSessionDate,
+              activeSessionEnd == nil, !checkInCompleted, wakeFinalTime == nil else { return nil }
+        return target
+    }
+
+    var medicationUndoChanges: Published<MedicationUndo?>.Publisher { storage.$medicationUndo }
+
+    func canUndoSnooze(_ target: MedicationUndo) -> Bool {
+        evaluateSessionBoundaries(reason: "snooze_undo")
+        return target.kind == .snooze && medicationUndo == target && verifyMedicationForAction() && storage.matchesMedicationUndo(target)
+    }
+
+    /// Undo only the acknowledged event. Explicit whole-sequence clearing remains separate.
+    func undoMedication(_ expected: MedicationUndo) -> MedicationMutationResult {
+        evaluateSessionBoundaries(reason: "medication_undo")
+        guard medicationUndo == expected else {
+            return failedMedicationMutation(operation: .reconcileDoseState,
+                detail: "The dose or session changed. Review History.", sessionId: activeSessionId)
+        }
+        let result = recordMedicationMutation(storage.undoMedication(expected))
+        guard result.isCommitted else { return result }
+        switch expected.kind {
+        case .dose1: clearInMemoryState()
+        case .dose2: dose2Time = nil
+        case .dose2Skipped: dose2Skipped = false
+        case .snooze: snoozeCount -= 1
+        default: break
+        }
+        validateDoseStateInvariant(reason: "medication_undo")
+        sessionDidChange.send()
+        return result
     }
 
     /// Clear Dose 1 (for undo).

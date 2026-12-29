@@ -52,6 +52,22 @@ enum CanonicalDoseEventType: String, CaseIterable {
     }
 }
 
+/// Ephemeral authority over one committed event and the exact ledger revision it produced.
+struct MedicationUndo: Equatable {
+    let eventID: String
+    let sessionId: String
+    let sessionDate: String
+    let kind: CanonicalDoseEventType
+    struct Event: Equatable {
+        let id: String
+        let eventType: String
+        let timestamp: Date
+        // Keep all typed values, including corrections, quantity, hazard and provenance.
+        let revision: [StoredExportColumn]
+    }
+    let events: [Event]
+}
+
 struct HistoryRecordSnapshot {
     let sessionId: String
     let sessionDate: String
@@ -555,6 +571,7 @@ extension EventStorage {
         sessionId: String,
         sessionDate: String,
         timestamp: Date?,
+        undoEventID: String? = nil,
         body: () throws -> Void
     ) -> MedicationMutationResult {
         if let initializationFailure = databaseInitializationFailure {
@@ -604,6 +621,11 @@ extension EventStorage {
                 break
             }
             try body()
+            // Capture before COMMIT, never by looking up the latest event after an await.
+            // A failed optional read disables Undo without losing the reported dose.
+            let candidate = undoEventID.flatMap {
+                try? undoRevision(eventID: $0, sessionId: sessionId, sessionDate: sessionDate)
+            }
             if let injected = injectedMedicationFailure(at: .commit) {
                 throw Self.prefixedMedicationFailure(injected, point: .commit)
             }
@@ -622,11 +644,15 @@ extension EventStorage {
                     point: .commit
                 )
             }
+            if undoEventID != nil || medicationUndo?.sessionId == sessionId {
+                medicationUndo = candidate
+            }
             return .committed(MedicationMutationReceipt(
                 operation: operation,
                 sessionId: sessionId,
                 sessionDate: sessionDate,
-                timestamp: timestamp
+                timestamp: timestamp,
+                eventID: undoEventID
             ))
         } catch let originalFailure as MedicationStorageInjectedFailure {
             if let rollbackFailure = injectedMedicationFailure(at: .rollback) {
@@ -1077,7 +1103,7 @@ extension EventStorage {
             operation: .dose1,
             sessionId: resolvedSessionId,
             sessionDate: sessionDate,
-            timestamp: timestamp
+            timestamp: timestamp, undoEventID: eventId
         ) {
             _ = try liveMedicationPreflight(sessionId: resolvedSessionId, night: sessionDate,
                 expected: expectedActiveEvents, firstDose: true, reviewed: reviewedAlarmChoice)
@@ -1215,7 +1241,7 @@ extension EventStorage {
             operation: operation,
             sessionId: resolvedSessionId,
             sessionDate: sessionDate,
-            timestamp: timestamp
+            timestamp: timestamp, undoEventID: isExtraDose ? nil : eventId
         ) {
             if let workWarning {
                 guard workWarning.sessionId == resolvedSessionId, try loadWorkWakeSchedule().revision == workWarning.revision else {
@@ -1350,7 +1376,7 @@ extension EventStorage {
             operation: .skipDose2,
             sessionId: resolvedSessionId,
             sessionDate: sessionDate,
-            timestamp: now
+            timestamp: now, undoEventID: eventId
         ) {
             let evidence = try liveMedicationPreflight(sessionId: resolvedSessionId, night: sessionDate,
                 expected: expectedActiveEvents)
@@ -1421,7 +1447,7 @@ extension EventStorage {
             operation: .snooze,
             sessionId: resolvedSessionId,
             sessionDate: sessionDate,
-            timestamp: now
+            timestamp: now, undoEventID: eventId
         ) {
             let evidence = try liveMedicationPreflight(sessionId: resolvedSessionId, night: sessionDate,
                 expected: expectedActiveEvents)
@@ -1719,6 +1745,109 @@ extension EventStorage {
 
     // MARK: - Undo Support Methods
 
+    /// Use the complete, uncapped ledger. Include legacy rows in the dependency
+    /// check, but never grant undo authority over a date-only alias.
+    private func undoEvents(sessionId: String, sessionDate: String) throws -> [MedicationUndo.Event] {
+        do {
+            return try readExportRows("""
+                SELECT e.id, e.event_type, e.timestamp, e.session_id, e.session_date, c.session_date,
+                       c.session_start_utc, c.dose1_time, c.dose2_time, c.snooze_count, c.dose2_skipped,
+                       s.start_utc, e.rowid, e.*
+                FROM current_session c
+                JOIN sleep_sessions s ON s.session_id = c.session_id AND s.session_date = c.session_date
+                JOIN dose_events e ON e.session_id = c.session_id
+                    OR ((e.session_id IS NULL OR e.session_id = e.session_date) AND e.session_date = c.session_date)
+                WHERE c.id = 1 AND c.session_id = ?1 AND c.session_end_utc IS NULL AND s.end_utc IS NULL
+                  AND c.terminal_state IS NULL AND s.terminal_state IS NULL
+                  AND typeof(c.snooze_count) = 'integer' AND c.snooze_count >= 0
+                  AND c.dose2_skipped IN (0, 1)
+                ORDER BY e.rowid
+                """, binding: sessionId) { row in
+                let values = try (0..<sqlite3_column_count(row)).map { try StoredExportColumn(statement: row, index: $0) }
+                guard let id = values[0].text, !id.isEmpty, !id.utf8.contains(0),
+                      let type = values[1].text, CanonicalDoseEventType(rawValue: type) != nil,
+                      let raw = values[2].text, let time = isoFormatter.date(from: raw),
+                      values[3].text == sessionId, values[4].text == sessionDate, values[5].text == sessionDate else {
+                    throw ExportReadError.unreadable
+                }
+                return MedicationUndo.Event(id: id, eventType: type, timestamp: time, revision: values)
+            }
+        } catch {
+            throw Self.prefixedMedicationFailure(.init(code: .statement, detail: "Cannot verify the medication ledger."), point: .preflight)
+        }
+    }
+
+    private func undoRevision(eventID: String, sessionId: String, sessionDate: String) throws -> MedicationUndo {
+        let state = loadCurrentSessionState()
+        let events = try undoEvents(sessionId: sessionId, sessionDate: sessionDate)
+        let first = events.filter { $0.eventType == "dose1" }
+        let second = events.filter { $0.eventType == "dose2" }
+        let skips = events.filter { $0.eventType == "dose2_skipped" }
+        let snoozes = events.filter { $0.eventType == "snooze" }
+        guard !state.readFailed, !sessionId.isEmpty, sessionId != sessionDate,
+              state.sessionId == sessionId, state.sessionDate == sessionDate,
+              state.sessionEnd == nil, state.terminalState == nil, state.sessionStart != nil,
+              let event = events.first(where: { $0.id == eventID }),
+              let kind = CanonicalDoseEventType(rawValue: event.eventType),
+              first.count == 1, first[0].timestamp == state.dose1Time,
+              second.count == (kind == .dose2 ? 1 : 0), second.first?.timestamp == state.dose2Time,
+              skips.count == (kind == .dose2Skipped ? 1 : 0), state.dose2Skipped == (kind == .dose2Skipped),
+              snoozes.count == state.snoozeCount, kind != .dose1 || snoozes.isEmpty,
+              kind != .snooze || snoozes.last?.id == eventID,
+              !events.contains(where: { $0.eventType == "extra_dose" || $0.eventType == "dose1_skipped" }) else {
+            throw Self.staleUndo
+        }
+        return MedicationUndo(eventID: eventID, sessionId: sessionId, sessionDate: sessionDate,
+                              kind: kind, events: events)
+    }
+
+    private static var staleUndo: MedicationStorageInjectedFailure {
+        prefixedMedicationFailure(.init(code: .precondition, detail: "The dose or session changed. Review History."), point: .preflight)
+    }
+
+    func matchesMedicationUndo(_ expected: MedicationUndo) -> Bool {
+        guard medicationUndo == expected else { return false }
+        return (try? undoRevision(eventID: expected.eventID, sessionId: expected.sessionId,
+                                  sessionDate: expected.sessionDate)) == expected
+    }
+
+    func undoMedication(_ expected: MedicationUndo) -> MedicationMutationResult {
+        let update: String
+        let operation: MedicationMutationOperation
+        switch expected.kind {
+        case .dose1:
+            operation = .clearDoseSequence
+            update = "dose1_time = NULL, pending_alarm_event_id = NULL"
+        case .dose2:
+            operation = .clearDose2
+            update = "dose2_time = NULL"
+        case .dose2Skipped:
+            operation = .clearSkip
+            update = "dose2_skipped = 0"
+        case .snooze:
+            operation = .rollbackSnooze
+            update = "snooze_count = snooze_count - 1"
+        default: return ambiguousMedicationSessionFailure(.reconcileDoseState)
+        }
+        return performMedicationTransaction(operation: operation, sessionId: expected.sessionId,
+                                             sessionDate: expected.sessionDate, timestamp: nil) {
+            guard medicationUndo == expected,
+                  try undoRevision(eventID: expected.eventID, sessionId: expected.sessionId,
+                                   sessionDate: expected.sessionDate) == expected else { throw Self.staleUndo }
+            try executeMedicationStatement("DELETE FROM dose_events WHERE id = ? AND session_id = ?",
+                                           at: .delete, requireChanges: true) { row in
+                sqlite3_bind_text(row, 1, expected.eventID, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_text(row, 2, expected.sessionId, -1, SQLITE_TRANSIENT)
+            }
+            try executeMedicationStatement("""
+                UPDATE current_session SET \(update), updated_at = CURRENT_TIMESTAMP
+                WHERE id = 1 AND session_id = ? AND session_end_utc IS NULL
+                """, at: .update, requireChanges: true) { row in
+                sqlite3_bind_text(row, 1, expected.sessionId, -1, SQLITE_TRANSIENT)
+            }
+        }
+    }
+
     /// Clear dose 1 from current session (for undo)
     @discardableResult
     public func clearDose1(
@@ -1772,9 +1901,12 @@ extension EventStorage {
             sessionDate: sessionDate,
             timestamp: nil
         ) {
+            let events = try undoEvents(sessionId: resolvedSessionId, sessionDate: sessionDate)
+            guard events.filter({ $0.eventType == "dose2" }).count == 1,
+                  !events.contains(where: { $0.eventType == "extra_dose" }) else { throw Self.staleUndo }
             try executeMedicationStatement(
                 "DELETE FROM dose_events WHERE (session_id = ? OR ((session_id IS NULL OR session_id = session_date) AND session_date = ?)) AND event_type = ?",
-                at: .delete
+                at: .delete, requireChanges: true
             ) { statement in
                 sqlite3_bind_text(statement, 1, resolvedSessionId, -1, SQLITE_TRANSIENT)
                 sqlite3_bind_text(statement, 2, sessionDate, -1, SQLITE_TRANSIENT)
@@ -1782,7 +1914,7 @@ extension EventStorage {
             }
             try executeMedicationStatement(
                 "UPDATE current_session SET dose2_time = NULL, updated_at = CURRENT_TIMESTAMP WHERE session_id = ?",
-                at: .update
+                at: .update, requireChanges: true
             ) { statement in
                 sqlite3_bind_text(statement, 1, resolvedSessionId, -1, SQLITE_TRANSIENT)
             }
