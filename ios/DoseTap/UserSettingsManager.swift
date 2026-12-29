@@ -473,7 +473,7 @@ final class SleepPlanStore: ObservableObject {
         self.repository = repository
         self.schedule = Self.loadSchedule(defaults: userDefaults)
         self.settings = Self.loadSettings(defaults: userDefaults)
-        if let data = userDefaults.data(forKey: overridesKey),
+        if let data = DiaryPreferences.store(userDefaults).data(forKey: overridesKey),
            let saved = try? JSONDecoder().decode([String: Date].self, from: data) {
             self.tonightOverrides = saved
         }
@@ -486,12 +486,12 @@ final class SleepPlanStore: ObservableObject {
 
     private func persistOverrides() {
         if let data = try? JSONEncoder().encode(tonightOverrides) {
-            defaults.set(data, forKey: overridesKey)
+            DiaryPreferences.store(defaults).set(data, forKey: overridesKey)
         }
     }
     
     private static func loadSchedule(defaults: UserDefaults) -> TypicalWeekSchedule {
-        if let data = defaults.data(forKey: "sleepPlan.schedule.v1"),
+        if let data = DiaryPreferences.store(defaults).data(forKey: "sleepPlan.schedule.v1"),
            let decoded = try? JSONDecoder().decode(TypicalWeekSchedule.self, from: data) {
             return decoded
         }
@@ -499,7 +499,7 @@ final class SleepPlanStore: ObservableObject {
     }
     
     private static func loadSettings(defaults: UserDefaults) -> SleepPlanSettings {
-        if let data = defaults.data(forKey: "sleepPlan.settings.v1"),
+        if let data = DiaryPreferences.store(defaults).data(forKey: "sleepPlan.settings.v1"),
            let decoded = try? JSONDecoder().decode(SleepPlanSettings.self, from: data) {
             return decoded
         }
@@ -517,13 +517,13 @@ final class SleepPlanStore: ObservableObject {
             return
         }
         if let data = try? JSONEncoder().encode(schedule) {
-            defaults.set(data, forKey: scheduleKey)
+            DiaryPreferences.store(defaults).set(data, forKey: scheduleKey)
         }
     }
     
     private func persistSettings() {
         if let data = try? JSONEncoder().encode(settings) {
-            defaults.set(data, forKey: settingsKey)
+            DiaryPreferences.store(defaults).set(data, forKey: settingsKey)
         }
     }
 

@@ -1665,6 +1665,65 @@ final class AlarmSchedulingTests: XCTestCase {
         )
     }
 
+    func testProtectedAlarmScheduleMigratesReconcilesAcrossTravelAndClears() async throws {
+        let client = FakeNotificationCenter()
+        let clock = makeEnvironment(timeZoneID: "America/New_York")
+        let defaults = makeDefaults()
+        let legacy = makeService(client: client, environment: clock, defaults: defaults)
+        let target = clock.now.addingTimeInterval(165 * 60)
+        guard case .scheduled = await legacy.scheduleDose2Alarm(at: target, dose1Time: clock.now) else {
+            return XCTFail("Expected the existing device schedule to verify")
+        }
+        let key = "alarmService_schedule_v1"
+        let stored = try XCTUnwrap(defaults.data(forKey: key))
+        let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let preferences = DiaryPreferences(defaults: defaults, directory: folder)
+        let next = makeService(client: client, environment: clock, defaults: defaults, alarmPreferences: preferences)
+        XCTAssertNil(defaults.object(forKey: key))
+        XCTAssertEqual(stored, preferences.data(forKey: key))
+        XCTAssertEqual(try XCTUnwrap(next.targetWakeTime).timeIntervalSince(target), 0, accuracy: 0.001)
+        XCTAssertFalse(next.alarmScheduled)
+        let file = folder.appendingPathComponent(key)
+        XCTAssertEqual(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        clock.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let report = await next.reconcilePendingRequests(reason: .timeZoneChange)
+        guard case .scheduled = report.wakeResult else { return XCTFail("Wake must reverify after travel") }
+        XCTAssertEqual(try XCTUnwrap(next.targetWakeTime).timeIntervalSince(target), 0, accuracy: 0.001)
+        XCTAssertNil(defaults.object(forKey: key))
+        XCTAssertEqual(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        let reopened = makeService(client: client, environment: clock, defaults: defaults, alarmPreferences: preferences)
+        XCTAssertEqual(try XCTUnwrap(reopened.targetWakeTime).timeIntervalSince(target), 0, accuracy: 0.001)
+        // Cancelling pending notifications alone retains the plan for retries.
+        reopened.prepareAlarmsForDataReset()
+        XCTAssertNil(reopened.targetWakeTime)
+        XCTAssertNil(preferences.data(forKey: key))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    func testProtectedLegacyWakeAndSleepPlansSurviveOnlyInExcludedFiles() throws {
+        let defaults = makeDefaults()
+        let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let preferences = DiaryPreferences(defaults: defaults, directory: folder)
+        let instant = Date().timeIntervalSince1970 + 500
+        let legacy = "alarmService_targetWakeTime"
+        defaults.set(instant, forKey: legacy)
+        XCTAssertEqual(preferences.legacyWakeTime(forKey: legacy), instant)
+        XCTAssertNil(defaults.object(forKey: legacy))
+        for key in ["sleepPlan.schedule.v1", "sleepPlan.settings.v1", "sleepPlan.tonightOverrides.v1"] {
+            let initial = Data("fictional".utf8)
+            defaults.set(initial, forKey: key)
+            XCTAssertEqual(preferences.data(forKey: key), initial)
+            XCTAssertNil(defaults.object(forKey: key))
+            XCTAssertTrue(preferences.set(Data("revised".utf8), forKey: key))
+            let file = folder.appendingPathComponent(key)
+            XCTAssertEqual(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        }
+        try preferences.clearPrivateFiles()
+        XCTAssertNil(preferences.legacyWakeTime(forKey: legacy))
+    }
+
     func test_timezoneChangePreservesAbsoluteDeadlinesAndRebuildsCalendarZone() async throws {
         let client = FakeNotificationCenter()
         let environment = makeEnvironment(timeZoneID: "America/New_York")
@@ -1959,7 +2018,8 @@ final class AlarmSchedulingTests: XCTestCase {
         client: FakeNotificationCenter,
         environment: TestEnvironment,
         defaults: UserDefaults? = nil,
-        snoozeMinutes: Int = 10
+        snoozeMinutes: Int = 10,
+        alarmPreferences: DiaryPreferences? = nil
     ) -> AlarmService {
         let configuration = AlarmConfiguration(
             notificationsEnabled: true,
@@ -1976,7 +2036,8 @@ final class AlarmSchedulingTests: XCTestCase {
             defaults: defaults ?? makeDefaults(),
             nowProvider: { environment.now },
             timeZoneProvider: { environment.timeZone },
-            configurationProvider: { configuration }
+            configurationProvider: { configuration },
+            alarmPreferences: alarmPreferences
         )
     }
 

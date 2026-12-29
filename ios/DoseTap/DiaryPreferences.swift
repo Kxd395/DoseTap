@@ -30,12 +30,24 @@ struct DiaryPreferences {
         "saved_pain_patterns_v1", "user_medications_json", "morningCheckIn.savedSettings",
         "preSleepLog.usualSleepingSetup.v1", "preSleepLog.usualRoomSetup.v1",
         "DoseTapUserConfig", "weeklyPlanner_currentPlan", "default_adderall_formulation",
-        "default_adderall_dose"
+        "default_adderall_dose", "alarmService_schedule_v1", "alarmService_targetWakeTime",
+        "sleepPlan.schedule.v1", "sleepPlan.settings.v1", "sleepPlan.tonightOverrides.v1"
     ]
 
     private func legacy(_ key: String) -> Data? {
         if let data = defaults.data(forKey: key) { return data }
+        if key == "alarmService_targetWakeTime", let value = defaults.object(forKey: key) as? TimeInterval {
+            return Data(String(value).utf8)
+        }
         return defaults.string(forKey: key).map { Data($0.utf8) }
+    }
+
+    func legacyWakeTime(forKey key: String) -> TimeInterval? {
+        guard key == "alarmService_targetWakeTime" else { return nil }
+        guard directory != nil else { return defaults.object(forKey: key) as? TimeInterval }
+        guard let bytes = data(forKey: key), let value = TimeInterval(String(decoding: bytes, as: UTF8.self)),
+              value.isFinite else { return nil }
+        return value
     }
 
     func data(forKey key: String) -> Data? {

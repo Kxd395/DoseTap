@@ -223,6 +223,7 @@ public class AlarmService: NSObject, ObservableObject {
     private let notificationClient: any AlarmNotificationCenterClient
     private let systemWakeAlarm: (any SystemDoseAlarmScheduling)?
     private let defaults: UserDefaults
+    private let alarmPreferences: DiaryPreferences
     private let nowProvider: () -> Date
     private let timeZoneProvider: () -> TimeZone
     private let configurationProvider: () -> AlarmConfiguration
@@ -336,6 +337,7 @@ public class AlarmService: NSObject, ObservableObject {
         notificationClient = SystemAlarmNotificationCenterClient()
         systemWakeAlarm = SystemDoseAlarmFactory.make()
         defaults = .standard
+        alarmPreferences = .store()
         nowProvider = { Date() }
         timeZoneProvider = { .current }
         configurationProvider = { AlarmConfiguration.current }
@@ -349,11 +351,13 @@ public class AlarmService: NSObject, ObservableObject {
         nowProvider: @escaping () -> Date,
         timeZoneProvider: @escaping () -> TimeZone,
         configurationProvider: @escaping () -> AlarmConfiguration,
-        systemWakeAlarm: (any SystemDoseAlarmScheduling)? = nil
+        systemWakeAlarm: (any SystemDoseAlarmScheduling)? = nil,
+        alarmPreferences: DiaryPreferences? = nil
     ) {
         self.notificationClient = notificationClient
         self.systemWakeAlarm = systemWakeAlarm
         self.defaults = defaults
+        self.alarmPreferences = alarmPreferences ?? .store(defaults)
         self.nowProvider = nowProvider
         self.timeZoneProvider = timeZoneProvider
         self.configurationProvider = configurationProvider
@@ -985,19 +989,19 @@ public class AlarmService: NSObject, ObservableObject {
         }
         // Leave the in-memory target empty throughout the transaction. Nothing
         // can ring on the strength of a pending recovery alone.
-        guard defaults.data(forKey: Self.persistedScheduleKey) == nil,
+        guard alarmPreferences.data(forKey: Self.persistedScheduleKey) == nil,
               writeSchedule(schedule) else { return false }
-        let staged = defaults.data(forKey: Self.persistedScheduleKey)
+        let staged = alarmPreferences.data(forKey: Self.persistedScheduleKey)
         guard repo.undoMedication(target).isCommitted else {
-            if defaults.data(forKey: Self.persistedScheduleKey) == staged {
-                defaults.removeObject(forKey: Self.persistedScheduleKey)
+            if alarmPreferences.data(forKey: Self.persistedScheduleKey) == staged {
+                alarmPreferences.removeObject(forKey: Self.persistedScheduleKey)
             }
             return false
         }
         // Reload Tonight can recover in this process even if the first
         // post-commit read failed. Only the checked resolver may arm it.
         if persistedSchedule == nil, targetWakeTime == nil, reminderDecision == prior.decision,
-           repo.dataResetGeneration == prior.generation, defaults.data(forKey: Self.persistedScheduleKey) == staged {
+           repo.dataResetGeneration == prior.generation, alarmPreferences.data(forKey: Self.persistedScheduleKey) == staged {
             persistedSchedule = schedule
         }
         return true
@@ -2407,8 +2411,8 @@ public class AlarmService: NSObject, ObservableObject {
     @discardableResult
     private func savePersistedSchedule() -> Bool {
         guard let persistedSchedule else {
-            defaults.removeObject(forKey: Self.persistedScheduleKey)
-            defaults.removeObject(forKey: Self.legacyTargetWakeTimeKey)
+            alarmPreferences.removeObject(forKey: Self.persistedScheduleKey)
+            alarmPreferences.removeObject(forKey: Self.legacyTargetWakeTimeKey)
             return true
         }
         return writeSchedule(persistedSchedule)
@@ -2419,9 +2423,9 @@ public class AlarmService: NSObject, ObservableObject {
         encoder.dateEncodingStrategy = .millisecondsSince1970
         do {
             let data = try encoder.encode(persistedSchedule)
-            defaults.set(data, forKey: Self.persistedScheduleKey)
-            defaults.removeObject(forKey: Self.legacyTargetWakeTimeKey)
-            return defaults.data(forKey: Self.persistedScheduleKey) == data
+            guard alarmPreferences.set(data, forKey: Self.persistedScheduleKey) else { return false }
+            alarmPreferences.removeObject(forKey: Self.legacyTargetWakeTimeKey)
+            return alarmPreferences.data(forKey: Self.persistedScheduleKey) == data
         } catch {
             alarmLog.error("Failed to persist alarm reconstruction metadata: \(error.localizedDescription, privacy: .private)")
             return false
@@ -2430,12 +2434,12 @@ public class AlarmService: NSObject, ObservableObject {
 
     private func clearSavedTargetWakeTime() {
         persistedSchedule = nil
-        defaults.removeObject(forKey: Self.persistedScheduleKey)
-        defaults.removeObject(forKey: Self.legacyTargetWakeTimeKey)
+        alarmPreferences.removeObject(forKey: Self.persistedScheduleKey)
+        alarmPreferences.removeObject(forKey: Self.legacyTargetWakeTimeKey)
     }
 
     private func loadTargetWakeTime() {
-        if let data = defaults.data(forKey: Self.persistedScheduleKey) {
+        if let data = alarmPreferences.data(forKey: Self.persistedScheduleKey) {
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .millisecondsSince1970
             if let metadata = try? decoder.decode(PersistedAlarmSchedule.self, from: data),
@@ -2455,7 +2459,7 @@ public class AlarmService: NSObject, ObservableObject {
             }
         }
 
-        if let timestamp = defaults.object(forKey: Self.legacyTargetWakeTimeKey) as? TimeInterval {
+        if let timestamp = alarmPreferences.legacyWakeTime(forKey: Self.legacyTargetWakeTimeKey) {
             let savedTime = Date(timeIntervalSince1970: timestamp)
             if savedTime > nowProvider() {
                 targetWakeTime = savedTime
