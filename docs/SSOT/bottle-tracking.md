@@ -3,7 +3,7 @@
 DOSETAP-77, owner-authorized 2026-09-28 extension to the earlier reminder-only scope.
 
 This bounded slice records reported receipts and explicit bottle openings locally.
-The usual receipt count is three, editable before confirmation. Receiving bottles
+Enter a receipt count from 1 to 100 before confirmation. Receiving bottles
 never records medication or automatically replaces an open bottle. Starting a
 tracked bottle explicitly replaces the current bottle for display; it does not
 claim the previous bottle was empty. Legacy timestamp-only openings remain intact
@@ -29,24 +29,24 @@ independent and available as a fallback. No medication alarm changes.
 
 Quantity tracking is opt-in per bottle, including an existing unlinked opening.
 An explicit XYWAV 0.5 g/mL baseline records the amount still IN the bottle, excluding
-already-prepared doses. A full 180 mL bottle is nominally 90 g; a 4.5 g reference
-dose is 9 mL. Confirming **Start a full XYWAV bottle** creates the opening and its
+already-prepared doses. A full 180 mL bottle is nominally 90 g. Confirming **Start a full XYWAV bottle** creates the opening and its
 90 g baseline atomically from the standard 180 mL product. Both retain the same
 action ID in their separate ledgers; retries never refill the bottle or duplicate
 the receipt withdrawal. Existing openings and photos never initialize a balance.
-The preparation form prefills the confirmed 4.5 g reference amount, remains
-editable and requires explicit confirmation; it never records medication as taken.
+Each preparation requires an explicit choice of one or two equal doses, starts with a blank amount and shows the total before confirmation.
+An opening requires a condition selection. A partial amount can remain unknown.
+The previous bottle defaults to unknown. An estimated empty bottle opens the
+same review form. These actions never record medication as taken.
 Undoing an unused full-bottle opening voids its automatic baseline in the same
 write. Later quantity actions must be corrected first; history remains retained.
 The estimate is baseline minus confirmed preparations since that baseline. Grams
-are stored as integer milligrams; dilution water is excluded. Reference-dose
-counts are equivalents, not a prescribing instruction or a count of taken doses.
+are stored as integer milligrams; dilution water is excluded. There is no default prescription.
 
 Tonight always exposes quantity status and tracked unopened-bottle status. A
 compact-layout supply card follows the primary dosing control so supply details
 do not push that control out of the initial view at normal text size. The page
 can scroll to fit supply and weekly information; larger text remains scrollable.
-A confirmed balance displays grams plus labeled 4.5 g dose/two-dose-night equivalents;
+A confirmed balance displays grams.
 an absent baseline displays "Amount remaining: not recorded" with a direct amount
 setup/review route. Unknown stock remains "not recorded", not zero. Recorded nights
 appear separately and never initialize or deduct a quantity. A checked read failure
@@ -80,9 +80,8 @@ recordable through the medication ledger and can be linked with a review warning
 Official source checked 2026-09-28:
 https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=1e0ae43a-037f-42af-8e23-a0e51d75abe8
 
-Doses/nights are estimates from confirmed quantity entries only. Missing withdrawals
-can overstate stock and are disclosed. Night equivalents use an explicitly labeled
-4.5 g twice-nightly reference, not an inferred historical prescription. Existing
+Missing withdrawals can overstate stock. A forecast requires confirmed stock and
+an effective, user-entered plan. Future plans never fill an earlier gap. Existing
 night-count contact notices stay independent; automatic quantity-triggered alerts
 and pharmacy contact remain outside this slice.
 

@@ -44,10 +44,15 @@ struct SupplySettingsView: View {
         return entry
     }
 
+    private var previewCallDay: String? {
+        guard let estimate = service.estimate, estimate.status == .available else { return nil }
+        return SupplyCivilDay.addDays(-leadDays, to: estimate.firstShortDay)
+    }
+
     private var previewFireDate: Date? {
-        if mode == .beforeRunningOut,
-           let est = service.estimate, est.status == .available,
-           let parts = SupplyCivilDay.dateComponents(from: est.callByDay) {
+        if mode == .beforeRunningOut {
+            guard let day = previewCallDay,
+                  let parts = SupplyCivilDay.dateComponents(from: day) else { return nil }
             var dynamic = draft
             dynamic.mode = .reminderDate
             dynamic.year = parts.year
@@ -70,10 +75,11 @@ struct SupplySettingsView: View {
                     Text("Reminder date I choose").tag(SupplyReminderDateMode.reminderDate)
                     Text("Cycle end minus lead days").tag(SupplyReminderDateMode.cycleEnd)
                 }
+                .accessibilityIdentifier("supply-reminder-mode")
                 if mode == .beforeRunningOut {
                     Stepper("Lead time: \(leadDays) days", value: $leadDays, in: 0...365)
-                    if let est = service.estimate, est.status == .available {
-                        Text("Estimated call-by date: \(formatSupplyCivilDay(est.callByDay))")
+                    if let day = previewCallDay {
+                        Text("Estimated call-by date: \(formatSupplyCivilDay(day))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
@@ -92,7 +98,7 @@ struct SupplySettingsView: View {
                     Text("Remind me: \(fire.formatted(date: .complete, time: .shortened))")
                         .accessibilityIdentifier("supplyReminderPreview")
                     if fire <= Date() { Text("This date has arrived. Choose a later reminder date to schedule an alert.") }
-                } else {
+                } else if mode != .beforeRunningOut || service.estimate?.status == .available {
                     Text("This local time does not exist. Choose another time.")
                 }
                 Button("Save order reminder") { Task { _ = await service.save(draft) } }

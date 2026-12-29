@@ -172,12 +172,45 @@ struct MorningCheckInRestedPicker: View {
     @ObservedObject var viewModel: MorningCheckInViewModel
 
     var body: some View {
-        Picker("Rested", selection: $viewModel.feelRested) {
-            ForEach(RestedLevel.allCases, id: \.self) { level in
-                Text(level.rawValue).tag(level)
-            }
+        // A five-segment UISegmentedControl clips "Moderately" on a phone.
+        // Fit the complete labels, with a single column when space is tight.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 2) { options(compact: true) }
+            VStack(spacing: 4) { options(compact: false) }
         }
-        .pickerStyle(.segmented)
+        .padding(3)
+        .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Rested")
+    }
+
+    private func options(compact: Bool) -> some View {
+        ForEach(RestedLevel.allCases, id: \.self) { level in
+            let selected = viewModel.feelRested == level
+            Button {
+                viewModel.feelRested = level
+            } label: {
+                HStack(spacing: 5) {
+                    if !compact {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            .accessibilityHidden(true)
+                    }
+                    Text(level.rawValue)
+                        .font(compact ? .caption : .body)
+                        .fontWeight(selected ? .bold : .regular)
+                        .fixedSize(horizontal: compact, vertical: true)
+                }
+                .padding(.horizontal, compact ? 4 : 10)
+                .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: compact ? .center : .leading)
+                .background(selected ? Color(.systemBackground) : Color.clear, in: RoundedRectangle(cornerRadius: 11))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(level.rawValue)
+            .accessibilityValue(selected ? "Selected" : "Not selected")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier("morning-rested-\(level.rawValue)")
+        }
     }
 }
 

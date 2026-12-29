@@ -12,10 +12,6 @@ struct BottleQuantityEstimate: View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Estimated in bottle: \(supplyGrams(remaining))").font(.headline)
                 .accessibilityIdentifier("\(accessibilityPrefix)-remaining-grams")
-            Text("\((Double(remaining) / Double(SupplyQuantity.referenceDoseMg)).formatted(.number.precision(.fractionLength(0...2)))) dose equivalents at 4.5 g")
-                .accessibilityIdentifier("\(accessibilityPrefix)-dose-equivalents")
-            Text("\((Double(remaining) / Double(SupplyQuantity.referenceDoseMg * 2)).formatted(.number.precision(.fractionLength(0...2)))) night equivalents at 4.5 g twice nightly")
-                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }
@@ -126,7 +122,7 @@ private struct BottleQuantityEntrySheet: View {
     @State private var evidence: [SupplyDoseEvidence] = []
     @State private var selectedDose: String?
     @State private var grams = ""
-    @State private var count = 1
+    @State private var count = 0
     @State private var reason = ""
     @State private var occurred = Date()
     @State private var ids = [UUID(), UUID()]
@@ -142,12 +138,34 @@ private struct BottleQuantityEntrySheet: View {
               normalized.filter({ $0 == "." }).count <= 1, let value = Decimal(string: normalized), value >= 0, value <= 90 else { return nil }
         let mg = NSDecimalNumber(decimal: value * 1000)
         guard mg == NSDecimalNumber(value: mg.intValue) else { return nil }
+        if kind == .preparation && mg.intValue <= 0 { return nil }
         return mg.intValue
     }
     var body: some View {
         NavigationStack {
             Form {
                 Text("XYWAV oral solution · 0.5 g/mL")
+                if kind == .preparation {
+                    Section("How many did you prepare?") {
+                        ForEach(1...2, id: \.self) { choice in
+                            Button {
+                                count = choice
+                            } label: {
+                                HStack {
+                                    Text(choice == 1 ? "One dose" : "Two equal doses")
+                                    Spacer()
+                                    Image(systemName: choice == count ? "checkmark.circle.fill" : "circle")
+                                        .accessibilityHidden(true)
+                                }
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                            }
+                            .accessibilityIdentifier("quantity-count-\(choice)")
+                            .accessibilityAddTraits(count == choice ? .isSelected : [])
+                        }
+                        Text("Enter only what you already measured. If the amounts differ, save each preparation separately.").font(.footnote)
+                    }
+                }
                 if kind == .baseline || kind == .preparation {
                     TextField(kind == .baseline ? "Grams still in the bottle" : "Grams per prepared dose", text: $grams)
                         .keyboardType(.decimalPad).accessibilityIdentifier("quantity-grams")
@@ -155,8 +173,11 @@ private struct BottleQuantityEntrySheet: View {
                         Text("Enter the amount still IN the bottle now, excluding prepared doses. A full 180 mL bottle is nominally 90 g. This explicit balance replaces the estimate from earlier entries; their history remains.").font(.footnote)
                         TextField("Reason for this balance", text: $reason).accessibilityIdentifier("quantity-reason")
                     } else {
-                        Stepper("Prepared doses: \(count)", value: $count, in: 1...2).accessibilityIdentifier("quantity-count")
-                        Text("Confirm doses you already measured from this bottle and mixed with water. Each gets a separate record. This does not log medication as taken.").font(.footnote)
+                        if let amount, count > 0 {
+                            Text("Total removed from bottle: \(supplyGrams(count * amount))")
+                                .accessibilityIdentifier("quantity-prepared-total")
+                        }
+                        Text("Saving a preparation does not record a dose as taken.").font(.footnote)
                     }
                     DatePicker(kind == .baseline ? "Balance as of" : "Mixed with water at", selection: $occurred, in: ...Date())
                 } else if kind == .discard {
@@ -173,17 +194,13 @@ private struct BottleQuantityEntrySheet: View {
                     if evidence.isEmpty { Text("No eligible recorded dose found. Log an actual administration through the normal dose controls or History first.").font(.footnote) }
                 }
                 Button("Confirm and save") { save() }.accessibilityIdentifier("quantity-save")
-                    .disabled(source == nil || service.isBusy || ((kind == .baseline || kind == .preparation) && amount == nil) || (kind == .baseline && reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || (kind == .doseLink && selectedDose == nil))
+                    .disabled(source == nil || service.isBusy || ((kind == .baseline || kind == .preparation) && amount == nil) || (kind == .baseline && reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || (kind == .preparation && count == 0) || (kind == .doseLink && selectedDose == nil))
                 if let error { Text(error).foregroundStyle(.secondary) }
             }.navigationTitle(title).disabled(service.isBusy)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(service.isBusy) } }
                 .task {
                     do {
                         source = try SessionRepository.shared.loadSupply()
-                        if kind == .preparation, grams.isEmpty {
-                            let defaultDoseMg = source?.currentDosePlan?.dose1Mg ?? SupplyQuantity.referenceDoseMg
-                            grams = String(Double(defaultDoseMg) / 1000)
-                        }
                         if kind == .doseLink, let preparation {
                             let used = Set((source?.quantityEntries ?? []).filter { $0.voidedAt == nil }.compactMap { $0.dose?.eventID })
                             evidence = try SessionRepository.shared.supplyDoseEvidence().filter { $0.occurredAt >= preparation.occurredAt && $0.occurredAt <= Date() && !used.contains($0.eventID) }
@@ -197,6 +214,8 @@ private struct BottleQuantityEntrySheet: View {
     }
     private func resetAttempt() { ids = [UUID(), UUID()]; recorded = nil }
     private func save() {
+        if kind == .preparation || kind == .baseline { guard amount != nil else { return } }
+        guard kind != .preparation || (1...2).contains(count) else { return }
         guard let bottle = preparation?.bottleID ?? source?.activeBottleStart?.id else { return }
         let now = Date(), captured = recorded ?? now, selected = evidence.first { $0.eventID == selectedDose }
         let entryTime = selected?.occurredAt ?? occurred, expected = source?.quantityEntries
