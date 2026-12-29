@@ -1274,6 +1274,18 @@ final class EncryptedRestoreRecoveryTests: XCTestCase {
         return store
     }
 
+    // Recovery evidence is a standalone SQLite snapshot, never an active
+    // WAL-mode store. Build it without manufacturing or deleting sidecars.
+    private func seedSnapshot(_ file: URL, _ date: String) throws {
+        let source = seed(file.deletingLastPathComponent().appendingPathComponent(UUID().uuidString), date)
+        try check(source, date)
+        var stmt: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(source.db, "VACUUM INTO ?", -1, &stmt, nil), SQLITE_OK)
+        defer { sqlite3_finalize(stmt) }
+        XCTAssertEqual(sqlite3_bind_text(stmt, 1, file.path, -1, SQLITE_TRANSIENT), SQLITE_OK)
+        XCTAssertEqual(sqlite3_step(stmt), SQLITE_DONE)
+    }
+
     private func fixture(_ run: (URL, URL) throws -> Void) throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -1326,5 +1338,192 @@ extension EncryptedRestoreRecoveryTests {
         EventStorage(dbPath: path, medicationFaultInjector: {
             $0 == .open ? MedicationStorageInjectedFailure(code: .databaseUnavailable, detail: "test") : nil
         })
+    }
+
+    func testMissingHandleOrUnverifiablePriorNeverReplacesLive() throws {
+        try fixture { dir, archive in
+            let live = dir.appendingPathComponent("live")
+            try check(seed(live, old), old)
+            let failed = unavailable(live.path)
+            XCTAssertNil(failed.db)
+            XCTAssertThrowsError(try failed.restoreEncryptedBackup(from: archive, passphrase: key))
+            let original = EventStorage(dbPath: live.path)
+            try check(original, old)
+            XCTAssertEqual(sqlite3_exec(original.db, "UPDATE current_session SET dose1_time=NULL", nil, nil, nil), SQLITE_OK)
+            XCTAssertThrowsError(try original.restoreEncryptedBackup(from: archive, passphrase: key))
+            XCTAssertEqual(original.fetchDoseEvents(sessionKey: old).count, 1)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: live.path + ".restore-pending"))
+        }
+    }
+
+    func testFailureBeforePublicationPreservesLiveIncludingBusyWAL() throws {
+        try fixture { dir, archive in
+            let store = seed(dir.appendingPathComponent("live"), old)
+            for point in [RestoreBoundary.snapshot, .checkpoint, .close] {
+                store.restoreFaultInjector = { if $0 == point { throw Fault.stop } }
+                XCTAssertThrowsError(try store.restoreEncryptedBackup(from: archive, passphrase: key))
+                try check(store, old)
+            }
+            store.restoreFaultInjector = nil
+            var reader: OpaquePointer?
+            XCTAssertEqual(sqlite3_open_v2(store.dbPath, &reader, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+            defer { sqlite3_close(reader) }
+            XCTAssertEqual(sqlite3_exec(reader, "BEGIN; SELECT * FROM dose_events", nil, nil, nil), SQLITE_OK)
+            XCTAssertEqual(sqlite3_exec(store.db, "UPDATE dose_events SET metadata='{}'", nil, nil, nil), SQLITE_OK)
+            XCTAssertThrowsError(try store.restoreEncryptedBackup(from: archive, passphrase: key))
+            try check(store, old)
+            XCTAssertEqual(store.fetchDoseEvents(sessionKey: old).first?.metadata, "{}")
+        }
+    }
+
+    func testOnlyVerifiedRollbackReportsOriginalRestored() throws {
+        try fixture { dir, archive in
+            for point in [RestoreBoundary.replace, .reopen, .migrate, .readback, .commit] {
+                let store = seed(dir.appendingPathComponent(UUID().uuidString), old)
+                store.restoreFaultInjector = { if $0 == point { throw Fault.stop } }
+                XCTAssertThrowsError(try store.restoreEncryptedBackup(from: archive, passphrase: key)) {
+                    XCTAssertEqual($0 as? EncryptedBackupError, .restoreReopenFailed, "\(point)")
+                }
+                try check(store, old)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: store.dbPath + ".restore-pending"))
+            }
+        }
+    }
+
+    func testRestartAfterEachInterruptedSwapRollbackAndCleanup() throws {
+        try fixture { dir, archive in
+            for point in [RestoreBoundary.publish, .replace, .reopen, .migrate, .readback, .commit,
+                          .rollbackCopy, .rollbackReplace, .rollbackOpen, .rollbackMigrate,
+                          .rollbackReadback, .rollbackCommit, .removeSnapshot, .removeMarker] {
+                let url = dir.appendingPathComponent(UUID().uuidString)
+                let store = seed(url, old)
+                let rollback = [RestoreBoundary.rollbackCopy, .rollbackReplace, .rollbackOpen,
+                                .rollbackMigrate, .rollbackReadback, .rollbackCommit].contains(point)
+                let committed = point == .removeSnapshot || point == .removeMarker
+                store.restoreFaultInjector = { step in
+                    if step == point || (rollback && step == .readback)
+                        || (!rollback && step == .rollbackCopy) { throw Fault.stop }
+                }
+                XCTAssertThrowsError(try store.restoreEncryptedBackup(from: archive, passphrase: key)) {
+                    XCTAssertEqual($0 as? EncryptedBackupError, .recoveryRequired, "\(point)")
+                }
+                XCTAssertNil(store.db, "\(point)")
+                XCTAssertNotNil(store.databaseInitializationFailure, "\(point)")
+                let backup = EventStorage.preRestoreRecoveryURL(for: url.path)
+                let marker = url.path + ".restore-pending"
+                XCTAssertEqual(FileManager.default.fileExists(atPath: backup.path), point != .removeMarker)
+                XCTAssertEqual(FileManager.default.fileExists(atPath: marker), point != .publish)
+                try check(EventStorage(dbPath: url.path), committed ? new : old)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
+                XCTAssertFalse(FileManager.default.fileExists(atPath: backup.path))
+            }
+        }
+    }
+
+    func testMissingLiveCannotBecomeEmptyWhenRecoveryEvidenceIsUnavailableOrChanged() throws {
+        try fixture { dir, archive in
+            let live = dir.appendingPathComponent("live")
+            let store = seed(live, old)
+            store.restoreFaultInjector = { if $0 == .reopen || $0 == .rollbackCopy { throw Fault.stop } }
+            XCTAssertThrowsError(try store.restoreEncryptedBackup(from: archive, passphrase: key))
+            let fm = FileManager.default, backup = EventStorage.preRestoreRecoveryURL(for: live.path)
+            let saved = try Data(contentsOf: backup)
+            try fm.removeItem(at: live)
+            try fm.removeItem(at: backup)
+            @MainActor func blocked() {
+                let failed = EventStorage(dbPath: live.path)
+                XCTAssertNil(failed.db)
+                XCTAssertTrue(failed.restoreRecoveryRequired)
+                XCTAssertNotNil(failed.databaseInitializationFailure)
+                XCTAssertFalse(fm.fileExists(atPath: live.path))
+                XCTAssertTrue(fm.fileExists(atPath: live.path + ".restore-pending"))
+            }
+            blocked()
+            try fm.createDirectory(at: backup, withIntermediateDirectories: false)
+            blocked()
+            try fm.removeItem(at: backup)
+            try seedSnapshot(backup, new)
+            blocked()
+            try saved.write(to: backup, options: .atomic)
+            let wal = URL(fileURLWithPath: live.path + "-wal")
+            try Data("unresolved".utf8).write(to: wal)
+            blocked()
+            XCTAssertEqual(try Data(contentsOf: wal), Data("unresolved".utf8))
+            try fm.removeItem(at: wal)
+            XCTAssertNil(unavailable(live.path).db)
+            XCTAssertEqual(try Data(contentsOf: backup), saved)
+            try check(EventStorage(dbPath: live.path), old)
+        }
+    }
+
+    func testLegacyEvidenceOutlivesQuickCheckAndApplicationValidationFailure() throws {
+        try fixture { dir, _ in
+            let live = dir.appendingPathComponent("live")
+            let prior = EventStorage.preRestoreRecoveryURL(for: live.path)
+            do {
+                let incompatible = seed(live, new)
+                XCTAssertEqual(sqlite3_exec(incompatible.db, "UPDATE current_session SET dose1_time=NULL", nil, nil, nil), SQLITE_OK)
+            }
+            try seedSnapshot(prior, old)
+            try check(EventStorage(dbPath: live.path), old)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: prior.path))
+        }
+    }
+
+    func testActualMigrationAndReadbackFailuresLeaveOriginalAvailableAcrossRestart() throws {
+        try fixture { dir, archive in
+            for point in [RestoreBoundary.migrate, .readback, .rollbackMigrate, .rollbackReadback] {
+                let url = dir.appendingPathComponent(UUID().uuidString)
+                let rollback = point == .rollbackMigrate || point == .rollbackReadback
+                do {
+                    let store = seed(url, old)
+                    store.restoreFaultInjector = { [weak store] step in
+                        if rollback && step == .reopen { throw Fault.stop }
+                        guard step == point, let db = store?.db else { return }
+                        let sql = step == .migrate || step == .rollbackMigrate
+                            ? "ALTER TABLE schema_migrations RENAME COLUMN id TO broken"
+                            : "UPDATE current_session SET dose1_time=NULL"
+                        XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+                    }
+                    XCTAssertThrowsError(try store.restoreEncryptedBackup(from: archive, passphrase: key)) {
+                        XCTAssertEqual($0 as? EncryptedBackupError, rollback ? .recoveryRequired : .restoreReopenFailed)
+                    }
+                    XCTAssertEqual(store.restoreRecoveryRequired, rollback)
+                    if rollback { XCTAssertNil(store.db) } else { try check(store, old) }
+                }
+                try check(EventStorage(dbPath: url.path), old)
+            }
+        }
+    }
+
+    func testReplacingTheVerifiedSnapshotBeforeSwapBlocksReplacement() throws {
+        try fixture { dir, archive in
+            let live = dir.appendingPathComponent("live")
+            let store = seed(live, old)
+            let prior = EventStorage.preRestoreRecoveryURL(for: live.path)
+            store.restoreFaultInjector = { if $0 == .replace { try Data("bad".utf8).write(to: prior) } }
+            XCTAssertThrowsError(try store.restoreEncryptedBackup(from: archive, passphrase: key)) {
+                XCTAssertEqual($0 as? EncryptedBackupError, .recoveryRequired)
+            }
+            XCTAssertTrue(EventStorage(dbPath: live.path).restoreRecoveryRequired)
+            let untouched = dir.appendingPathComponent("inspection")
+            try FileManager.default.copyItem(at: live, to: untouched)
+            try check(EventStorage(dbPath: untouched.path), old)
+        }
+    }
+
+    func testVerifiedMarkerAloneNeverPermitsCreation() throws {
+        try fixture { dir, archive in
+            let live = dir.appendingPathComponent("live")
+            let store = seed(live, old)
+            store.restoreFaultInjector = { if $0 == .removeMarker { throw Fault.stop } }
+            XCTAssertThrowsError(try store.restoreEncryptedBackup(from: archive, passphrase: key))
+            try FileManager.default.removeItem(at: live)
+            let restart = EventStorage(dbPath: live.path)
+            XCTAssertTrue(restart.restoreRecoveryRequired)
+            XCTAssertNil(restart.db)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: live.path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: live.path + ".restore-pending"))
+        }
     }
 }
