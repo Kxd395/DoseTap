@@ -143,4 +143,45 @@ final class DashboardModelTests: XCTestCase {
         XCTAssertEqual(reopened.questionnaires?.unassignedSourceRowCount, 1)
         reopened.forgetReport(); XCTAssertNil(reopened.questionnaires)
     }
+
+    func testApproximateEndpointReportPersistsPrecisionAndExcludesExactSpacing() throws {
+        let url = try temporaryURL(), model = DashboardModel(cacheURL: url, now: { self.now })
+        var snapshot = fixture()
+        let index = try XCTUnwrap(snapshot.sections.firstIndex { $0.dataset == .doseEvents })
+        func text(_ value: String) -> [String: Any] { ["type": "text", "text": value] }
+        func dose(_ id: String, _ session: String, _ date: String, _ type: String, _ time: String, meta: String? = nil) -> [String: Any] {
+            var cols: [String: Any] = ["id": text(id), "session_id": text(session), "session_date": text(date), "event_type": text(type), "timestamp": text(time)]
+            if let meta { cols["metadata"] = text(meta) }
+            return ["sourceTable": "dose_events", "columns": cols]
+        }
+        let rows = [
+            dose("approx-d1", "night-approx", "2027-01-14", "dose1", "2027-01-14T22:00:00Z"),
+            dose("approx-d2", "night-approx", "2027-01-14", "dose2", "2027-01-15T00:45:00Z", meta: #"{"time_precision":"approximate"}"#),
+            dose("exact-d1", "night-exact", "2027-01-13", "dose1", "2027-01-13T22:00:00Z"),
+            dose("exact-d2", "night-exact", "2027-01-13", "dose2", "2027-01-14T01:00:00Z")
+        ]
+        snapshot.sections[index] = .init(dataset: .doseEvents, rows: try JSONSerialization.data(withJSONObject: rows), rowCount: rows.count)
+        try accept(snapshot, into: model)
+        let reopened = DashboardModel(cacheURL: url, now: { self.now })
+        XCTAssertNil(reopened.error)
+        let report = try XCTUnwrap(reopened.report)
+        XCTAssertEqual(report.validDosePairCount, 1)
+        let approxDay = try XCTUnwrap(report.doseDays.first { $0.treatmentDate == "2027-01-14" })
+        XCTAssertEqual(approxDay.state, .approximateTime)
+        XCTAssertNil(approxDay.intervalMinutes)
+        XCTAssertEqual(approxDay.dose1Precision, .exact)
+        XCTAssertEqual(approxDay.dose2Precision, .approximate)
+        XCTAssertEqual(Set(approxDay.sourceRecordIDs), ["approx-d1", "approx-d2"])
+        XCTAssertNil(approxDay.chartPointAccessibilityLabel)
+        let slot2 = approxDay.doseTimePresentation(slot: 2, timeZone: .gmt, locale: Locale(identifier: "en_US_POSIX"))
+        XCTAssertTrue(slot2.displayValue.hasPrefix("Approximate · "))
+        XCTAssertTrue(slot2.accessibilityLabel.contains("approximate time"))
+        let exactDay = try XCTUnwrap(report.doseDays.first { $0.treatmentDate == "2027-01-13" })
+        XCTAssertEqual(exactDay.state, .paired)
+        XCTAssertEqual(exactDay.intervalMinutes, 180)
+        XCTAssertEqual(DashboardReportStatistics(days: report.doseDays).values, [180])
+        let companionNight = try XCTUnwrap(reopened.companion?.nights.first { $0.sessionID == "night-approx" })
+        XCTAssertNil(companionNight.pattern.interval.value)
+        XCTAssertEqual(companionNight.pattern.interval.reason, "occurrence_time_approximate")
+    }
 }

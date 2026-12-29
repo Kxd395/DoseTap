@@ -101,4 +101,40 @@ final class DashboardDosePatternTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(DashboardMetricValue.self, from: JSONEncoder().encode(metric)), metric)
     }
 
+    func testApproximateAdministrationPreservesPrecisionAndExcludesExactInterval() throws {
+        let d1Exact = DashboardDosePattern.Administration(id: "d1", sessionID: "s", slot: 1, occurredAt: t, precision: .exact)
+        let d2Approx = DashboardDosePattern.Administration(id: "d2", sessionID: "s", slot: 2, occurredAt: t.addingTimeInterval(9900), precision: .approximate)
+        let d1Approx = DashboardDosePattern.Administration(id: "d1", sessionID: "s", slot: 1, occurredAt: t, precision: .approximate)
+        let d2Exact = DashboardDosePattern.Administration(id: "d2", sessionID: "s", slot: 2, occurredAt: t.addingTimeInterval(9900), precision: .exact)
+
+        for (pair, expectPost) in [([d1Exact, d2Approx], DashboardMetricState.unavailable),
+                                   ([d1Approx, d2Exact], .available),
+                                   ([d1Approx, d2Approx], .unavailable)] {
+            let derived = result(pair, count: 2)
+            XCTAssertEqual(derived.pattern, .twoReported)
+            XCTAssertEqual(derived.reportedCount, 2)
+            XCTAssertTrue(derived.countComplete)
+            XCTAssertNil(derived.interval.value)
+            XCTAssertEqual(derived.interval.state, .unavailable)
+            XCTAssertEqual(derived.interval.reason, "occurrence_time_approximate")
+            XCTAssertEqual(derived.postDose2State, expectPost)
+            XCTAssertTrue(derived.pairIDs.isEmpty)
+            XCTAssertEqual(derived.evidenceIDs, ["d1", "d2"])
+        }
+
+        let reversed = result([d1Exact, .init(id: "d2", sessionID: "s", slot: 2, occurredAt: t.addingTimeInterval(-60), precision: .approximate)], count: 2)
+        XCTAssertEqual(reversed.pattern, .needsReview)
+        XCTAssertEqual(reversed.interval.reason, "nonpositive_pair")
+
+        let roundTripped = try JSONDecoder().decode(DashboardDosePattern.Administration.self, from: JSONEncoder().encode(d2Approx))
+        XCTAssertEqual(roundTripped, d2Approx)
+        XCTAssertEqual(roundTripped.precision, .approximate)
+        XCTAssertNil(roundTripped.exactOccurredAt)
+
+        let legacyJSON = Data(#"{"id":"legacy","sessionID":"s","slot":1,"occurredAt":0}"#.utf8)
+        let legacyDecoded = try JSONDecoder().decode(DashboardDosePattern.Administration.self, from: legacyJSON)
+        XCTAssertEqual(legacyDecoded.precision, .exact)
+        XCTAssertNotNil(legacyDecoded.exactOccurredAt)
+    }
+
 }
