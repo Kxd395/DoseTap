@@ -153,6 +153,35 @@ final class SupplyReminderServiceTests: XCTestCase {
         XCTAssertFalse(service.isReminderDue)
     }
 
+    func testUnreadableDoseHistoryExplainsMissingEstimateEvenBeforeSettingAReminder() async throws {
+        let storage = EventStorage.inMemory(), client = Client()
+        let service = SupplyReminderService(repository: SessionRepository(storage: storage), client: client)
+        XCTAssertEqual(sqlite3_exec(storage.db, "ALTER TABLE dose_events RENAME TO unavailable_doses", nil, nil, nil), SQLITE_OK)
+        await service.reconcile()
+        XCTAssertNil(service.estimate)
+        XCTAssertTrue(service.doseHistoryUnavailable)
+        XCTAssertTrue(service.status.contains("dose history"), service.status)
+        XCTAssertTrue(client.requests.isEmpty)
+        XCTAssertEqual(sqlite3_exec(storage.db, "ALTER TABLE unavailable_doses RENAME TO dose_events", nil, nil, nil), SQLITE_OK)
+        await service.reconcile()
+        XCTAssertFalse(service.doseHistoryUnavailable)
+        XCTAssertFalse(service.status.contains("dose history"))
+    }
+
+    func testDisabledAndHandledRemindersExplainReadFailureWithoutReactivating() async throws {
+        for handled in [false, true] {
+            let storage = EventStorage.inMemory(), client = Client()
+            let service = try checkedReminder(.beforeRunningOut, storage: storage, client: client)
+            await service.setHandledOrDisabled(handled: handled)
+            XCTAssertEqual(sqlite3_exec(storage.db, "ALTER TABLE dose_events RENAME TO unavailable_doses", nil, nil, nil), SQLITE_OK)
+            await service.reconcile()
+            XCTAssertTrue(service.status.hasPrefix(handled ? "Handled" : "Disabled"), service.status)
+            XCTAssertTrue(service.status.contains("dose history"), service.status)
+            XCTAssertTrue(service.doseHistoryUnavailable)
+            XCTAssertTrue(client.requests.isEmpty)
+        }
+    }
+
     func testDeferredPlanCanStillRecordStockWhenDoseHistoryIsUnavailable() async throws {
         let storage = EventStorage.inMemory(), client = Client()
         let repo = SessionRepository(storage: storage)

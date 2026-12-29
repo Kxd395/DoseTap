@@ -82,6 +82,11 @@ struct SupplySettingsView: View {
                         Text("Estimated call-by date: \(formatSupplyCivilDay(day))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                    } else if service.doseHistoryUnavailable {
+                        Text("Could not read dose history to estimate a call-by date.")
+                            .font(.caption)
+                        Button("Retry reading history") { Task { await service.reconcile() } }
+                            .disabled(service.isBusy)
                     } else {
                         Text("Run Check my supply first to calculate a call-by date.")
                             .font(.caption)

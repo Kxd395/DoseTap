@@ -15,6 +15,7 @@ final class SupplyReminderService: ObservableObject {
 
     @Published private(set) var backup: SupplyBackup?
     @Published private(set) var estimate: SupplyEstimate?
+    @Published private(set) var doseHistoryUnavailable = false
     @Published private(set) var status = "Not checked"
     @Published private(set) var followUpStatus: String?
     @Published private(set) var suggestedEarlierCallByDay: String?
@@ -285,6 +286,7 @@ final class SupplyReminderService: ObservableObject {
         status = "Checking reminder…"
         backup = nil
         estimate = nil
+        doseHistoryUnavailable = false
         var earlierDateCheckFailed = false
         defer {
             if earlierDateCheckFailed {
@@ -310,6 +312,7 @@ final class SupplyReminderService: ObservableObject {
                     timeZone: zone
                 )
             } catch {
+                doseHistoryUnavailable = true
                 if let entry = loaded.reminder?.current, entry.enabled, entry.handledAt == nil {
                     if entry.mode == .beforeRunningOut {
                         // Neither the call-by date nor its follow-up can be recomputed safely.
@@ -324,7 +327,9 @@ final class SupplyReminderService: ObservableObject {
             guard let entry = loaded.reminder?.current else {
                 cancelPending()
                 client.removeDeliveredNotifications(withIdentifiers: [Self.requestID])
-                status = "Disabled — no reminder set"
+                status = doseHistoryUnavailable
+                    ? "No reminder set. Cannot estimate a date because dose history is unavailable. Retry reading history."
+                    : "Disabled. No reminder set."
                 await reconcileFollowUp(
                     backup: loaded,
                     primaryFireDate: nil,
@@ -339,7 +344,10 @@ final class SupplyReminderService: ObservableObject {
             guard entry.enabled, entry.handledAt == nil else {
                 client.removePendingRequests(withIdentifiers: [Self.requestID])
                 client.removeDeliveredNotifications(withIdentifiers: [Self.requestID])
-                status = entry.handledAt == nil ? "Disabled" : "Handled — acknowledged in DoseTap"
+                status = entry.handledAt == nil ? "Disabled" : "Handled. Acknowledged in DoseTap"
+                if doseHistoryUnavailable {
+                    status += ". Cannot estimate a date because dose history is unavailable. Retry reading history."
+                }
                 await reconcileFollowUp(
                     backup: loaded,
                     primaryFireDate: nil,
