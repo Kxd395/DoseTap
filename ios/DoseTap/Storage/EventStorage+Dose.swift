@@ -141,20 +141,15 @@ extension EventStorage {
         guard let identity = medicationSessionIdentity(nil, sessionDate: sessionDate) else {
             throw MedicationStorageInjectedFailure(code: .precondition, detail: "This night has conflicting session identities or cannot be read. No record was selected for editing.")
         }
-        let rows = fetchDoseEvents(sessionId: identity, sessionDate: sessionDate).sorted { $0.id < $1.id }
-        var statement: OpaquePointer?
-        let sql = "SELECT COUNT(*) FROM dose_events WHERE session_id = ?1 OR ((session_id IS NULL OR session_id = session_date) AND session_date = ?2)"
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
-            throw MedicationStorageInjectedFailure(code: .statement, detail: "History could not be read.")
-        }
-        defer { sqlite3_finalize(statement) }
-        sqlite3_bind_text(statement, 1, identity, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_text(statement, 2, sessionDate, -1, SQLITE_TRANSIENT)
-        guard sqlite3_step(statement) == SQLITE_ROW, Int(sqlite3_column_int(statement, 0)) == rows.count,
-              rows.allSatisfy({ $0.sessionDate == sessionDate }) else {
+        let rows = try checkedMedicationRows(on: sessionDate, identity: identity).sorted { $0.id < $1.id }
+        guard rows.allSatisfy({ $0.sessionId == nil || $0.sessionId == sessionDate || $0.sessionId == identity }) else {
             throw MedicationStorageInjectedFailure(code: .precondition, detail: "Some original records could not be read. Nothing has changed.")
         }
-        let isNew = identity == sessionDate && rows.isEmpty && fetchSessionId(forSessionDate: sessionDate) == nil
+        let sessions: [Bool] = try readExportRows("""
+            SELECT 1 FROM sleep_sessions WHERE session_date = ?1
+            UNION ALL SELECT 1 FROM current_session WHERE session_date = ?1
+            """, binding: sessionDate) { _ in true }
+        let isNew = identity == sessionDate && rows.isEmpty && sessions.isEmpty
         return HistoryRecordSnapshot(sessionId: isNew ? UUID().uuidString : identity, sessionDate: sessionDate, events: rows, isNew: isNew)
     }
 
@@ -163,6 +158,7 @@ extension EventStorage {
                                bounds: ClosedRange<Date>? = nil) -> MedicationMutationResult {
         performMedicationTransaction(operation: .reconcileDoseState, sessionId: review.sessionId,
                                      sessionDate: review.sessionDate, timestamp: change.timestamp) {
+            try requireReadableMedicationRows(sessionId: review.sessionId, sessionDate: review.sessionDate)
             let current = try historySnapshot(sessionDate: review.sessionDate)
             guard confirmed, current.events == review.events,
                   (current.sessionId == review.sessionId || (current.isNew && review.isNew)) else {
@@ -227,7 +223,9 @@ extension EventStorage {
                 sqlite3_bind_text(s, 5, review.sessionId, -1, SQLITE_TRANSIENT)
                 sqlite3_bind_text(s, 6, preserved, -1, SQLITE_TRANSIENT)
             }
-            let rows = fetchDoseEvents(sessionId: review.sessionId, sessionDate: review.sessionDate)
+            let rows = try checkedMedicationRows(on: review.sessionDate, identity: review.sessionId).filter {
+                $0.sessionId == review.sessionId || $0.sessionId == nil || $0.sessionId == review.sessionDate
+            }
             let first = rows.first { $0.eventType == "dose1" }
             let second = rows.first { $0.eventType == "dose2" }
             if let first, let second, !first.hasUnknownOccurrenceTime, !second.hasUnknownOccurrenceTime {
@@ -272,6 +270,7 @@ extension EventStorage {
                 throw MedicationStorageInjectedFailure(code: .precondition, detail: "The dose records changed. Close this correction and review the night again.")
             }
             let snapshot = loadCurrentSessionState()
+            guard !snapshot.readFailed else { throw MedicationReadError.incomplete }
             if snapshot.sessionId == review.sessionId, snapshot.sessionEnd == nil {
                 guard snapshot.sessionDate == review.sessionDate, snapshot.dose1Time == original.timestamp,
                       snapshot.dose2Time == nil, !snapshot.dose2Skipped else {
@@ -352,6 +351,7 @@ extension EventStorage {
     ) -> MedicationMutationResult {
         performMedicationTransaction(operation: .reconcileDoseState, sessionId: review.sessionId,
                                      sessionDate: review.sessionDate, timestamp: recordedAt) {
+            try requireReadableMedicationRows(sessionId: review.sessionId, sessionDate: review.sessionDate)
             let current = try historySnapshot(sessionDate: review.sessionDate)
             guard current.events == review.events,
                   (current.sessionId == review.sessionId || (current.isNew && review.isNew)) else {
@@ -526,6 +526,16 @@ extension EventStorage {
 
     // MARK: - Transaction Boundary
 
+    private func requireReadableMedicationRows(sessionId: String, sessionDate: String) throws {
+        do {
+            guard !loadCurrentSessionState().readFailed else { throw MedicationReadError.incomplete }
+            _ = try checkedMedicationRows(on: sessionDate, identity: sessionId)
+        } catch {
+            throw Self.prefixedMedicationFailure(.init(code: .statement,
+                detail: "Medication records could not be read. Reload and retry."), point: .preflight)
+        }
+    }
+
     private func medicationFailure(
         operation: MedicationMutationOperation,
         failure: MedicationStorageInjectedFailure,
@@ -585,6 +595,14 @@ extension EventStorage {
         }
 
         do {
+            // Read the affected night before secondary edits, without treating a
+            // verified contradiction as an error that would prevent its repair.
+            switch operation {
+            case .updateDose1Time, .updateDose2Time, .clearDoseSequence, .clearDose2, .clearSkip, .rollbackSnooze:
+                try requireReadableMedicationRows(sessionId: sessionId, sessionDate: sessionDate)
+            default:
+                break
+            }
             try body()
             if let injected = injectedMedicationFailure(at: .commit) {
                 throw Self.prefixedMedicationFailure(injected, point: .commit)
@@ -940,53 +958,6 @@ extension EventStorage {
         return sqlite3_column_int(statement, 0) == 1
     }
 
-    private func medicationDose1HasDependentEvents(
-        sessionId: String,
-        sessionDate: String
-    ) throws -> Bool {
-        guard let db else {
-            throw Self.prefixedMedicationFailure(
-                MedicationStorageInjectedFailure(
-                    code: .databaseUnavailable,
-                    detail: "SQLite database handle is unavailable"
-                ),
-                point: .preflight
-            )
-        }
-
-        let sql = """
-        SELECT EXISTS(
-            SELECT 1 FROM dose_events
-            WHERE (session_id = ? OR ((session_id IS NULL OR session_id = session_date) AND session_date = ?))
-              AND event_type IN ('dose2', 'extra_dose', 'dose2_skipped', 'snooze')
-        )
-        """
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK,
-              let statement else {
-            throw Self.prefixedMedicationFailure(
-                medicationStorageFailure(
-                    sqliteCode: sqlite3_extended_errcode(db),
-                    detail: String(cString: sqlite3_errmsg(db))
-                ),
-                point: .preflight
-            )
-        }
-        defer { sqlite3_finalize(statement) }
-        sqlite3_bind_text(statement, 1, sessionId, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_text(statement, 2, sessionDate, -1, SQLITE_TRANSIENT)
-        guard sqlite3_step(statement) == SQLITE_ROW else {
-            throw Self.prefixedMedicationFailure(
-                medicationStorageFailure(
-                    sqliteCode: sqlite3_extended_errcode(db),
-                    detail: String(cString: sqlite3_errmsg(db))
-                ),
-                point: .preflight
-            )
-        }
-        return sqlite3_column_int(statement, 0) == 1
-    }
-
     // MARK: - Dose Event Operations
 
     enum AlarmHandoffError: Error { case unreadableChoice }
@@ -1036,6 +1007,54 @@ extension EventStorage {
         }
     }
 
+    /// Read again under BEGIN IMMEDIATE, before any destructive statement.
+    /// Repository callers bind the write to the complete checked event revision.
+    private func liveMedicationPreflight(sessionId: String, night: String,
+                                          expected: [DoseCore.StoredDoseEvent]?,
+                                          firstDose: Bool = false, reviewed: Bool = false) throws -> MedicationEvidence {
+        let stale = Self.prefixedMedicationFailure(.init(code: .precondition,
+            detail: "Medication records changed. Review this night in History before continuing."), point: .preflight)
+        let evidence: MedicationEvidence
+        do {
+            evidence = try medicationEvidenceInTransaction(for: night)
+        } catch {
+            throw Self.prefixedMedicationFailure(.init(code: .statement,
+                detail: "Medication records could not be read. Reload and retry."), point: .preflight)
+        }
+        guard evidence.violations.isEmpty,
+              expected == nil || expected == evidence.activeEvents else { throw stale }
+        let snapshot = evidence.snapshot
+        if firstDose {
+            // Legacy explicit imports can advance dates. A reviewed command
+            // must still match its original night and open identity.
+            if evidence.activeID != sessionId {
+                let used: [Bool] = try readExportRows("""
+                    SELECT 1 FROM sleep_sessions WHERE session_id = ?1
+                    UNION ALL SELECT 1 FROM dose_events WHERE session_id = ?1
+                    """, binding: sessionId) { _ in true }
+                guard used.isEmpty else { throw stale }
+            }
+            if evidence.activeID != nil, snapshot.sessionDate != night {
+                guard expected == nil, !reviewed, evidence.activeID != sessionId,
+                      try checkedMedicationRows(on: night, identity: sessionId).allSatisfy({
+                          $0.eventType == CanonicalDoseEventType.historyCorrection.rawValue
+                      }) else { throw stale }
+                return evidence
+            }
+            guard !evidence.hasUnprojectedMedication,
+                  evidence.activeEvents.allSatisfy({ $0.eventType == "dose1" || $0.eventType == "history_correction" }),
+                  evidence.activeID == nil || evidence.activeID == sessionId,
+                  snapshot.sessionEnd == nil || snapshot.sessionId != sessionId,
+                  !reviewed || evidence.activeID == nil || snapshot.dose1Time == nil else { throw stale }
+        } else {
+            guard evidence.activeID == sessionId, snapshot.sessionDate == night,
+                  snapshot.dose1Time != nil,
+                  let first = evidence.activeEvents.first(where: { $0.eventType == "dose1" }),
+                  !first.hasUnknownOccurrenceTime else { throw stale }
+        }
+        return evidence
+    }
+
     /// Atomically replace Dose 1 before any dependent outcome is recorded.
     /// Completed or snoozed sequences must use the explicit history-edit APIs;
     /// this capture path is not allowed to erase downstream medication events.
@@ -1045,7 +1064,8 @@ extension EventStorage {
         sessionId: String? = nil,
         sessionDateOverride: String? = nil,
         sessionStart: Date? = nil,
-        metadata: String? = nil, reviewedAlarmChoice: Bool = false
+        metadata: String? = nil, reviewedAlarmChoice: Bool = false,
+        expectedActiveEvents: [DoseCore.StoredDoseEvent]? = nil
     ) -> MedicationMutationResult {
         let sessionDate = sessionDateOverride ?? sessionDateString(for: timestamp)
         let resolvedSessionId = sessionId ?? sessionDate
@@ -1059,24 +1079,14 @@ extension EventStorage {
             sessionDate: sessionDate,
             timestamp: timestamp
         ) {
-            if try medicationDose1HasDependentEvents(
-                sessionId: resolvedSessionId,
-                sessionDate: sessionDate
-            ) {
-                throw Self.prefixedMedicationFailure(
-                    MedicationStorageInjectedFailure(
-                        code: .precondition,
-                        detail: "Dose 1 cannot be replaced after a Dose 2, skip, extra dose, or snooze is recorded. Edit the history entry instead."
-                    ),
-                    point: .preflight
-                )
-            }
+            _ = try liveMedicationPreflight(sessionId: resolvedSessionId, night: sessionDate,
+                expected: expectedActiveEvents, firstDose: true, reviewed: reviewedAlarmChoice)
 
             try executeMedicationStatement(
                 """
                 DELETE FROM dose_events
-                WHERE session_id = ?
-                   OR ((session_id IS NULL OR session_id = session_date) AND session_date = ? AND event_type IN ('dose1','dose2','extra_dose','dose2_skipped','snooze'))
+                WHERE (session_id = ? OR ((session_id IS NULL OR session_id = session_date) AND session_date = ?))
+                  AND event_type = 'dose1'
                 """,
                 at: .delete
             ) { statement in
@@ -1173,7 +1183,8 @@ extension EventStorage {
         reasonNotes: String? = nil,
         sessionId: String? = nil,
         sessionDateOverride: String? = nil,
-        wakeMethod: Dose2WakeKind? = nil
+        wakeMethod: Dose2WakeKind? = nil,
+        expectedActiveEvents: [DoseCore.StoredDoseEvent]? = nil
     ) -> MedicationMutationResult {
         var metadata: [String: Any] = [:]
         if isEarly { metadata["is_early"] = true }
@@ -1211,23 +1222,13 @@ extension EventStorage {
                     throw MedicationStorageInjectedFailure(code: .precondition, detail: "Your work schedule changed before the dose was saved. Review the warning again.")
                 }
             }
-            guard try medicationDose1Exists(
-                sessionId: resolvedSessionId,
-                sessionDate: sessionDate
-            ) else {
-                throw Self.prefixedMedicationFailure(
-                    MedicationStorageInjectedFailure(
-                        code: .precondition,
-                        detail: "Take Dose 1 before recording Dose 2."
-                    ),
-                    point: .preflight
-                )
+            let evidence = try liveMedicationPreflight(sessionId: resolvedSessionId, night: sessionDate,
+                expected: expectedActiveEvents)
+            guard !evidence.snapshot.dose2Skipped || entryMode == .retrospective else {
+                throw Self.prefixedMedicationFailure(.init(code: .precondition,
+                    detail: "Review the saved skip before changing the outcome."), point: .preflight)
             }
-
-            let hasDose2 = try medicationDose2Exists(
-                sessionId: resolvedSessionId,
-                sessionDate: sessionDate
-            )
+            let hasDose2 = evidence.snapshot.dose2Time != nil
             if hasDose2 && !isExtraDose {
                 throw Self.prefixedMedicationFailure(
                     MedicationStorageInjectedFailure(
@@ -1320,7 +1321,8 @@ extension EventStorage {
         reasonNotes: String? = nil,
         surface: RegistrationSurface? = nil,
         sessionId: String? = nil,
-        sessionDateOverride: String? = nil
+        sessionDateOverride: String? = nil,
+        expectedActiveEvents: [DoseCore.StoredDoseEvent]? = nil
     ) -> MedicationMutationResult {
         let metadata: String?
         var object: [String: String] = [:]
@@ -1350,10 +1352,9 @@ extension EventStorage {
             sessionDate: sessionDate,
             timestamp: now
         ) {
-            guard try medicationDose1Exists(
-                sessionId: resolvedSessionId,
-                sessionDate: sessionDate
-            ) else {
+            let evidence = try liveMedicationPreflight(sessionId: resolvedSessionId, night: sessionDate,
+                expected: expectedActiveEvents)
+            guard evidence.snapshot.dose2Time == nil, !evidence.snapshot.dose2Skipped else {
                 throw Self.prefixedMedicationFailure(
                     MedicationStorageInjectedFailure(
                         code: .precondition,
@@ -1407,7 +1408,8 @@ extension EventStorage {
     public func saveSnooze(
         count: Int,
         sessionId: String? = nil,
-        sessionDateOverride: String? = nil
+        sessionDateOverride: String? = nil,
+        expectedActiveEvents: [DoseCore.StoredDoseEvent]? = nil
     ) -> MedicationMutationResult {
         let now = nowProvider()
         let sessionDate = sessionDateOverride ?? sessionDateString(for: now)
@@ -1421,10 +1423,9 @@ extension EventStorage {
             sessionDate: sessionDate,
             timestamp: now
         ) {
-            guard try medicationDose1Exists(
-                sessionId: resolvedSessionId,
-                sessionDate: sessionDate
-            ) else {
+            let evidence = try liveMedicationPreflight(sessionId: resolvedSessionId, night: sessionDate,
+                expected: expectedActiveEvents)
+            guard evidence.snapshot.dose2Time == nil, !evidence.snapshot.dose2Skipped, count == evidence.snapshot.snoozeCount + 1 else {
                 throw Self.prefixedMedicationFailure(
                     MedicationStorageInjectedFailure(
                         code: .precondition,
@@ -1500,6 +1501,7 @@ extension EventStorage {
             sessionDate: sessionDate,
             timestamp: timestamp
         ) {
+            try requireReadableMedicationRows(sessionId: resolvedSessionId, sessionDate: sessionDate)
             if let workWarning {
                 guard workWarning.sessionId == resolvedSessionId, try loadWorkWakeSchedule().revision == workWarning.revision else {
                     throw MedicationStorageInjectedFailure(code: .precondition, detail: "Your work schedule changed. Review the updated warning before saving.")
@@ -1524,7 +1526,9 @@ extension EventStorage {
                 throw MedicationStorageInjectedFailure(code: .precondition, detail: "Dose 2 has already been recorded. Reload this session.")
             }
             if let expectedDose1Time {
-                let originals = fetchDoseEvents(sessionId: resolvedSessionId, sessionDate: sessionDate).filter { $0.eventType == "dose1" }
+                let originals = try checkedMedicationRows(on: sessionDate, identity: resolvedSessionId).filter {
+                    $0.eventType == "dose1" && ($0.sessionId == resolvedSessionId || $0.sessionId == nil || $0.sessionId == sessionDate)
+                }
                 guard originals.count == 1, originals.first?.timestamp == expectedDose1Time,
                       expectedDose1UnknownTime == nil || originals.first?.hasUnknownOccurrenceTime == expectedDose1UnknownTime else {
                     throw MedicationStorageInjectedFailure(code: .precondition, detail: "Dose 1 changed. Reload before correcting this session.")
@@ -1631,6 +1635,7 @@ extension EventStorage {
             sessionDate: sessionDate,
             timestamp: nil
         ) {
+            try requireReadableMedicationRows(sessionId: resolvedSessionId, sessionDate: sessionDate)
             try executeMedicationStatement(
                 """
                 UPDATE dose_events

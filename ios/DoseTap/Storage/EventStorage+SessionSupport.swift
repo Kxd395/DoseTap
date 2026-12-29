@@ -165,6 +165,9 @@ extension EventStorage {
         guard databaseInitializationFailure == nil, db != nil else { throw LocalEventWriteError.notCommitted }
         try withSQLiteTransaction {
             if isNew {
+                // A failed or stale lookup must not let a quick log overwrite an open dose sequence.
+                let evidence = try medicationEvidenceInTransaction(for: sessionDate)
+                guard evidence.activeID == nil, evidence.violations.isEmpty else { throw LocalEventWriteError.notCommitted }
                 try executeMedicationStatement("INSERT OR REPLACE INTO current_session (id, session_id, session_date, session_start_utc, snooze_count, dose2_skipped) VALUES (1, ?, ?, ?, 0, 0)", at: .insert) { stmt in
                     sqlite3_bind_text(stmt, 1, sessionId, -1, SQLITE_TRANSIENT)
                     sqlite3_bind_text(stmt, 2, sessionDate, -1, SQLITE_TRANSIENT)
