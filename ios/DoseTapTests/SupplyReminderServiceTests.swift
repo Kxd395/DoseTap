@@ -56,6 +56,89 @@ final class SupplyReminderServiceTests: XCTestCase {
         SupplyReminderEntry(year: 2035, month: 10, day: 4, hour: 9, minute: 0)
     }
 
+    private func checkedReminder(_ mode: SupplyReminderDateMode, storage: EventStorage, client: Client) throws -> SupplyReminderService {
+        let clock = try XCTUnwrap(ISO8601DateFormatter().date(from: "2035-07-01T14:00:00Z"))
+        var reminder = entry()
+        reminder.mode = mode
+        var supply = SupplyBackup(reminder: SupplyReminderDocument(current: reminder))
+        try supply.recordShelfCheck(
+            .init(checkedAt: clock, checkedDay: "2035-07-01", recordedAt: clock, sealedBottleCount: 0, openBottle: .full),
+            plan: .init(dose1Mg: 4_500, dose2Mg: 4_500, effectiveDay: "2035-07-01", recordedAt: clock), now: clock)
+        try storage.saveSupply(supply)
+        return SupplyReminderService(repository: SessionRepository(storage: storage), client: client,
+                                     now: { clock }, timeZone: { TimeZone(secondsFromGMT: 0)! })
+    }
+
+    func testHistoryReadFailurePreservesAutomaticReminderAndFollowUpUntilRetry() async throws {
+        let storage = EventStorage.inMemory(), client = Client()
+        let service = try checkedReminder(.beforeRunningOut, storage: storage, client: client)
+        await service.reconcile()
+        let original = client.requests
+        XCTAssertEqual(Set(original.keys), Set(SupplyReminderService.allRequestIDs))
+        client.removed.removeAll()
+        client.onAdd = { XCTFail("Unreadable history must not replace an existing request") }
+        XCTAssertEqual(sqlite3_exec(storage.db, "ALTER TABLE dose_events RENAME TO unavailable_doses", nil, nil, nil), SQLITE_OK)
+        await service.reconcile()
+        XCTAssertTrue(client.removed.isEmpty)
+        XCTAssertEqual(client.requests, original)
+        XCTAssertNil(service.estimate)
+        XCTAssertNil(service.scheduledFireDate)
+        XCTAssertNil(service.followUpStatus)
+        XCTAssertFalse(service.isReminderDue)
+        XCTAssertTrue(service.status.contains("dose history") && service.status.contains("Retry"), service.status)
+        XCTAssertFalse(service.status.hasPrefix("Scheduled:"))
+
+        client.onAdd = nil
+        client.requests.removeAll()
+        XCTAssertEqual(sqlite3_exec(storage.db, "ALTER TABLE unavailable_doses RENAME TO dose_events", nil, nil, nil), SQLITE_OK)
+        await service.reconcile()
+        XCTAssertEqual(service.estimate?.callByDay, "2035-07-04")
+        XCTAssertTrue(service.status.hasPrefix("Scheduled:"), service.status)
+        XCTAssertNotNil(service.followUpStatus)
+        XCTAssertEqual(Set(client.requests.keys), Set(original.keys))
+    }
+
+    func testCorruptHistoryKeepsManualDateAndRestoresEarlierSuggestionOnRetry() async throws {
+        let storage = EventStorage.inMemory(), client = Client()
+        let service = try checkedReminder(.reminderDate, storage: storage, client: client)
+        await service.reconcile()
+        let manual = try XCTUnwrap(service.scheduledFireDate)
+        XCTAssertEqual(service.suggestedEarlierCallByDay, "2035-07-04")
+        let corrupt = "INSERT INTO dose_events (id,event_type,timestamp,session_date,session_id) VALUES ('bad','dose1','invalid','2035-06-30','s1')"
+        XCTAssertEqual(sqlite3_exec(storage.db, corrupt, nil, nil, nil), SQLITE_OK)
+        client.removed.removeAll()
+        await service.reconcile()
+        XCTAssertTrue(client.removed.isEmpty)
+        XCTAssertEqual(service.scheduledFireDate, manual)
+        XCTAssertNil(service.estimate)
+        XCTAssertNil(service.suggestedEarlierCallByDay)
+        XCTAssertTrue(service.status.hasPrefix("Scheduled:") && service.status.contains("dose history"), service.status)
+        client.requests.removeAll()
+        client.dropsAdds = true
+        await service.reconcile()
+        XCTAssertTrue(service.status.hasPrefix("Failed:") && service.status.contains("dose history"), service.status)
+        client.dropsAdds = false
+        XCTAssertEqual(sqlite3_exec(storage.db, "DELETE FROM dose_events WHERE id = 'bad'", nil, nil, nil), SQLITE_OK)
+        await service.reconcile()
+        XCTAssertTrue(service.status.hasPrefix("Scheduled:"), service.status)
+        XCTAssertEqual(service.suggestedEarlierCallByDay, "2035-07-04")
+        XCTAssertFalse(service.status.contains("dose history"))
+    }
+
+    func testHistoryReadFailureStillAllowsHandlingAndDisablingAutomaticReminders() async throws {
+        for handled in [true, false] {
+            let storage = EventStorage.inMemory(), client = Client()
+            let service = try checkedReminder(.beforeRunningOut, storage: storage, client: client)
+            await service.reconcile()
+            client.delivered = [SupplyReminderService.requestID]
+            XCTAssertEqual(sqlite3_exec(storage.db, "ALTER TABLE dose_events RENAME TO unavailable_doses", nil, nil, nil), SQLITE_OK)
+            await service.setHandledOrDisabled(handled: handled)
+            XCTAssertTrue(client.requests.isEmpty)
+            XCTAssertEqual(client.delivered, [])
+            XCTAssertTrue(service.status.hasPrefix(handled ? "Handled" : "Disabled"), service.status)
+        }
+    }
+
     func testDeferredSupplyPlanDoesNotSchedulePlaceholderDate() async throws {
         let client = Client(), repo = SessionRepository(storage: EventStorage.inMemory())
         let service = SupplyReminderService(repository: repo, client: client)

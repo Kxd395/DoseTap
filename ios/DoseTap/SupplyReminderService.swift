@@ -285,6 +285,12 @@ final class SupplyReminderService: ObservableObject {
         status = "Checking reminder…"
         backup = nil
         estimate = nil
+        var earlierDateCheckFailed = false
+        defer {
+            if earlierDateCheckFailed {
+                status += " Could not read dose history to check for an earlier call-by date. Retry scheduling."
+            }
+        }
         do {
             let loaded = try repository.loadSupply()
             backup = loaded
@@ -293,7 +299,8 @@ final class SupplyReminderService: ObservableObject {
             let currentNow = now()
             let todayDay = SupplyCivilDay.dosingNightDay(for: currentNow, in: zone)
             let lead = loaded.reminder?.current.leadDays ?? SupplyEstimateEngine.defaultLeadDays
-            if let nightRecords = try? repository.supplyNightDoseRecords() {
+            do {
+                let nightRecords = try repository.supplyNightDoseRecords()
                 estimate = SupplyEstimateEngine.estimate(
                     supply: loaded,
                     nightRecords: nightRecords,
@@ -302,6 +309,15 @@ final class SupplyReminderService: ObservableObject {
                     leadDays: lead,
                     timeZone: zone
                 )
+            } catch {
+                if let entry = loaded.reminder?.current, entry.enabled, entry.handledAt == nil {
+                    if entry.mode == .beforeRunningOut {
+                        // Neither the call-by date nor its follow-up can be recomputed safely.
+                        status = "Needs attention. Could not read dose history. Reminder and follow-up were not verified. Retry scheduling."
+                        return
+                    }
+                    earlierDateCheckFailed = true
+                }
             }
             let wf = loaded.refillWorkflow
 
