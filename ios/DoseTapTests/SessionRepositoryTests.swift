@@ -1993,19 +1993,21 @@ final class SessionRepositoryTests: XCTestCase {
 
     func test_saveDose2_persistsLiveReasonMetadata() async throws {
         storage.clearAllData()
-        let sessionDate = "2026-02-12"
         let dose1 = ISO8601DateFormatter().date(from: "2026-02-12T03:00:00Z")!
         let dose2 = ISO8601DateFormatter().date(from: "2026-02-12T05:10:00Z")!
 
-        storage.saveDose1(timestamp: dose1, sessionDateOverride: sessionDate)
-        repo.saveDose2(
+        // Exercise the live path from the same checked projection that accepts Dose 2.
+        XCTAssertTrue(repo.setDose1Time(dose1).isCommitted)
+        let sessionDate = try XCTUnwrap(repo.activeSessionDate)
+        let saved = repo.saveDose2(
             timestamp: dose2,
             isEarly: true,
             reason: "fell_asleep",
             reasonNotes: "Woke up late and took it immediately."
         )
 
-        let event = try XCTUnwrap(storage.fetchDoseEvents(sessionId: nil, sessionDate: sessionDate).first { $0.eventType == "dose2" })
+        XCTAssertTrue(saved.isCommitted)
+        let event = try XCTUnwrap(storage.fetchDoseEvents(sessionId: repo.activeSessionId, sessionDate: sessionDate).first { $0.eventType == "dose2" })
         let metadata = decodeJSONDictionary(event.metadata ?? "{}")
 
         XCTAssertEqual(metadata["reason"] as? String, "fell_asleep")
