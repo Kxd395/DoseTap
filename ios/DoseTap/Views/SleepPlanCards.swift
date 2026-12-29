@@ -277,7 +277,39 @@ struct PreSleepCardState: Equatable {
     }
 }
 
+struct TonightWakeLabel: View {
+    let wake: Date?
+    let scheduleLoadFailed: Bool
+
+    @ViewBuilder private var wakeValue: some View {
+        if let wake {
+            Text(wake, style: .time)
+        } else {
+            Text(scheduleLoadFailed ? "Schedule unavailable" : "No required wake time")
+        }
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                Label("Wake by", systemImage: "bed.double.fill")
+                    .fixedSize()
+                Spacer(minLength: 8)
+                wakeValue.fixedSize().accessibilityIdentifier("tonightWakeTime")
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Label("Wake by", systemImage: "bed.double.fill")
+                wakeValue.accessibilityIdentifier("tonightWakeTime")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.subheadline.weight(.semibold))
+    }
+}
+
 struct PreSleepCard: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let state: PreSleepCardState
     let onAction: (PreSleepCardAction) -> Void
     
@@ -327,39 +359,47 @@ struct PreSleepCard: View {
         }
     }
     
+    private var editLabel: some View {
+        Text("Edit")
+            .font(.caption.bold())
+            .foregroundColor(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(Color(.tertiarySystemFill)))
+    }
+
     var body: some View {
         Button {
             onAction(state.action)
         } label: {
             HStack(spacing: 8) {
-                Image(systemName: iconName)
-                    .font(.title3)
-                    .foregroundColor(iconColor)
-                
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Image(systemName: iconName)
+                        .font(.title3)
+                        .foregroundColor(iconColor)
+                        .accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(titleText)
                         .font(.subheadline.bold())
                     Text(subtitleText)
                         .font(.caption)
                         .foregroundColor(.secondary)
+                    if dynamicTypeSize.isAccessibilitySize && state.isLogged {
+                        editLabel
+                    }
                 }
-                
-                Spacer()
-                
-                if state.isLogged {
-                    Text("Edit")
-                        .font(.caption.bold())
-                        .foregroundColor(.secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(
-                            Capsule()
-                                .fill(Color(.tertiarySystemFill))
-                        )
-                } else {
-                    Image(systemName: "chevron.right")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    if state.isLogged {
+                        editLabel
+                    } else {
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .accessibilityHidden(true)
+                    }
                 }
             }
             .padding(.horizontal, 12)

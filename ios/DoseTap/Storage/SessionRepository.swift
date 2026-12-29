@@ -22,7 +22,7 @@ import UIKit
 public final class SessionRepository: ObservableObject, @preconcurrency DoseTapSessionStateProviding {
     
     // MARK: - Singleton
-    public static let shared = SessionRepository()
+    public static let shared = makeSharedRepository()
     
     // MARK: - Published State (UI binds to these)
     @Published public private(set) var activeSessionDate: String?

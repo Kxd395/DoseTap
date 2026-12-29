@@ -98,6 +98,9 @@ final class DoseTapUITests: XCTestCase {
         }
         if name.contains("testMorningCorrectDoseOrder") {
             app.launchArguments.append("--uitesting-mislabeled-second-dose")
+        }
+        if name.contains("testMorning") || name.contains("testExpiredSessionLaunch") {
+            // Reuse this database only within this test, including relaunch checks.
             app.launchEnvironment["DOSETAP_DAYTIME_TEST_ID"] = UUID().uuidString
         }
         if name.contains("testExpiredSessionLaunch") { app.launchArguments.append("--uitesting-expired-session") }

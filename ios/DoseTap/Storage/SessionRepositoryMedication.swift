@@ -101,6 +101,18 @@ public extension SessionRepository {
         return result
     }
 
+    internal static func makeSharedRepository() -> SessionRepository {
+        #if DEBUG && targetEnvironment(simulator)
+        // The app delegate builds its container before DoseTapApp.init. Seed
+        // isolated prior-night evidence before the first checked projection.
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--uitesting") && args.contains("--uitesting-expired-session") {
+            prepareExpiredSessionUITestFixture()
+        }
+        #endif
+        return SessionRepository()
+    }
+
     #if DEBUG && targetEnvironment(simulator)
     func prepareQuickLogWaitingUITestSession() {
         _ = setDose1Time(clock().addingTimeInterval(-60))
@@ -143,9 +155,11 @@ public extension SessionRepository {
         }
         let id = UUID().uuidString
         let date = storage.sessionDateString(for: start)
-        _ = storage.saveDose1(timestamp: start, sessionId: id, sessionDateOverride: date, sessionStart: start)
+        let first = storage.saveDose1(timestamp: start, sessionId: id, sessionDateOverride: date, sessionStart: start)
+        precondition(first.isCommitted, "Could not prepare prior-night Dose 1")
         if ProcessInfo.processInfo.arguments.contains("--uitesting-in-window-dose") {
-            _ = storage.saveDose2(timestamp: start.addingTimeInterval(170 * 60), sessionId: id, sessionDateOverride: date)
+            let second = storage.saveDose2(timestamp: start.addingTimeInterval(170 * 60), sessionId: id, sessionDateOverride: date)
+            precondition(second.isCommitted, "Could not prepare prior-night Dose 2")
         }
     }
 

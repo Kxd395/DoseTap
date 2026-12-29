@@ -13,6 +13,8 @@ import DoseCore
 public struct MorningCheckInView: View {
     @StateObject private var viewModel: MorningCheckInViewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private let missingDoseMessage = "A dose wasn't logged. Review it here or save and review it later in History."
     @State private var showPainEntryEditor = false
     @State private var usingSavedPainPattern = false
     @State private var editingPainEntry: PreSleepLogAnswers.PainEntry?
@@ -60,7 +62,7 @@ public struct MorningCheckInView: View {
                 questionnaire
                 .background(Color(.systemGroupedBackground))
                 .navigationTitle("Morning Check-In")
-                .navigationBarTitleDisplayMode(.large)
+                .navigationBarTitleDisplayMode(typeSize.isAccessibilitySize ? .inline : .large)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Menu {
@@ -127,6 +129,12 @@ public struct MorningCheckInView: View {
             ScrollView {
                 VStack(spacing: 24) {
                     headerSection
+                    if typeSize.isAccessibilitySize && viewModel.hasUntouchedMissingDose {
+                        Text(missingDoseMessage)
+                            .font(.callout)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     if !viewModel.isHistory && viewModel.prioritizesDoseReview {
                         MorningDoseHistoryReviewSection(viewModel: viewModel)
                     }
@@ -170,7 +178,9 @@ public struct MorningCheckInView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 4) {
                     if viewModel.hasUntouchedMissingDose {
-                        Label("A dose wasn't logged — review above or save to review later in History.", systemImage: "exclamationmark.circle.fill")
+                        Label(typeSize.isAccessibilitySize ? "Dose unlogged" : missingDoseMessage,
+                              systemImage: "exclamationmark.circle.fill")
+                            .accessibilityLabel(missingDoseMessage)
                             .font(.caption.weight(.medium))
                             .foregroundColor(.orange)
                             .frame(maxWidth: .infinity, alignment: .leading)

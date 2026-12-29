@@ -13,6 +13,7 @@ import DoseCore
 struct MorningDoseAuditCard: View {
     @ObservedObject var viewModel: MorningCheckInViewModel
     @State private var showNightDosesEditor = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var canEditDoses: Bool {
         !viewModel.isHistory && !viewModel.hasCommittedDoseReconciliation
@@ -54,10 +55,19 @@ struct MorningDoseAuditCard: View {
         }
     }
 
+    private var summaryLayout: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 10))
+    }
+
     private var compactSummaryBanner: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "checkmark.seal.fill")
-                .foregroundStyle(.green)
+        summaryLayout {
+            if !typeSize.isAccessibilitySize {
+                Image(systemName: "checkmark.seal.fill")
+                    .foregroundStyle(.green)
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text("Last Night's Doses")
                     .font(.subheadline.weight(.semibold))
@@ -66,7 +76,8 @@ struct MorningDoseAuditCard: View {
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("morning-dose2-in-window")
             }
-            Spacer()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
             if canEditDoses {
                 Button("Edit") { showNightDosesEditor = true }
                     .buttonStyle(.bordered)
@@ -98,19 +109,25 @@ struct MorningDoseAuditCard: View {
         } else {
             d2 = "Not logged"
         }
+        let separator = typeSize.isAccessibilitySize ? "\n" : " · "
+        let times = "Dose 1 \(d1)\(separator)Dose 2 \(d2)"
         if let interval = viewModel.recordedDoseIntervalText {
-            return "Dose 1 \(d1) · Dose 2 \(d2) · \(interval)"
+            return times + separator + interval
         }
-        return "Dose 1 \(d1) · Dose 2 \(d2)"
+        return times
     }
 
     private var auditHeader: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.circle.fill")
-                .foregroundStyle(.orange)
+        summaryLayout {
+            if !typeSize.isAccessibilitySize {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .foregroundStyle(.orange)
+                    .accessibilityHidden(true)
+            }
             Text("Last Night's Doses")
                 .font(.headline)
-            Spacer()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
             if canEditDoses && (viewModel.loggedDose1Time != nil || viewModel.loggedDose2Time != nil || viewModel.loggedDose1Skipped || viewModel.loggedDose2Skipped) {
                 Button("Edit doses") { showNightDosesEditor = true }
                     .font(.caption.weight(.semibold))

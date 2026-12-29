@@ -461,16 +461,10 @@ struct LegacyTonightView: View {
             Spacer().frame(height: 12)
 
             if homeState.showsPreSleepCard && !sessionRepo.checkInCompleted {
-                HStack {
-                    Label("Wake by", systemImage: "bed.double.fill")
-                    Spacer()
-                    if let wake = sleepPlanStore.wakeByDate(for: sessionRepo.preSleepDisplaySessionKey(for: Date())) {
-                        Text(wake, style: .time).accessibilityIdentifier("tonightWakeTime")
-                    } else {
-                        Text(sleepPlanStore.scheduleLoadFailed ? "Schedule unavailable" : "No required wake time").accessibilityIdentifier("tonightWakeTime")
-                    }
-                }
-                .font(.subheadline.weight(.semibold))
+                TonightWakeLabel(
+                    wake: sleepPlanStore.wakeByDate(for: sessionRepo.preSleepDisplaySessionKey(for: Date())),
+                    scheduleLoadFailed: sleepPlanStore.scheduleLoadFailed
+                )
                 .padding(.horizontal)
                 .padding(.bottom, 8)
             }

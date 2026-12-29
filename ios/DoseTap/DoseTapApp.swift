@@ -99,7 +99,6 @@ struct DoseTapApp: App {
         }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-expired-session") {
             UserDefaults.standard.set(true, forKey: SetupWizardService.setupCompletedKey)
-            SessionRepository.prepareExpiredSessionUITestFixture()
         }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-history-reset") {
             SessionRepository.shared.deleteSession(sessionDate: "2020-01-14")
