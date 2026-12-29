@@ -120,12 +120,13 @@ extension SettingsView {
                 NavigationLink {
                     SleepPlanDetailView()
                 } label: {
-                    HStack {
-                        Label("Weekly Schedule", systemImage: "calendar.badge.clock")
-                        Spacer()
-                        Text("Configure")
-                            .foregroundColor(.secondary)
-                    }
+                    Label {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Weekly Schedule")
+                            Text("Workdays, shift times and Morning Check-In")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    } icon: { Image(systemName: "calendar.badge.clock") }
                 }
 
                 SleepPlanSettingsRow(

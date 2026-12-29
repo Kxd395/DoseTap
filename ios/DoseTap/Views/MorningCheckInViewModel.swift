@@ -62,6 +62,12 @@ class MorningCheckInViewModel: ObservableObject {
     @Published var readinessForDay: Int = 3 {
         didSet { recordExplicitAnswer("overall.energy") }
     }
+    /// A frozen suggestion for this draft, independent of the manually reviewed work roster.
+    @Published var morningWorkPlan: MorningWorkPlan?
+    @Published var oneTimeShiftHours: PlannedShiftHours?
+    @Published var workPlanUnavailable = false
+    @Published var didOverrideWorkPlan = false
+    @Published var didOverrideDemand = false
     @Published var nightType: NightType = .unsure
     @Published var firstNightOffAfterWorkBlock: Bool = false
     @Published var wakeType: WakeType = .unsure
@@ -255,7 +261,15 @@ class MorningCheckInViewModel: ObservableObject {
         self.originalStressContext = [:]
         self.originalTimingContext = [:]
         sleepingContext.plan = plannedSetup
-        if loadRememberedSettings { loadSavedSettings(using: repository) }
+        if loadRememberedSettings {
+            loadSavedSettings(using: repository)
+            do {
+                morningWorkPlan = try (repository ?? .shared).workWakeSchedule().morningPlan(for: sessionDate)
+                applyWorkPlan()
+            } catch {
+                workPlanUnavailable = true
+            }
+        }
         configureDoseReconciliationState(using: repository)
     }
 
@@ -299,6 +313,8 @@ class MorningCheckInViewModel: ObservableObject {
             sleepingContext = context
         } else { sleepingContext.plan = plannedSetup }
         hydrateStressState(from: originalStressContext)
+        // Editing a saved check-in must never reapply today's weekly schedule.
+        restoreWorkPlan(from: originalTimingContext)
         hydrateTimingContextState(from: originalTimingContext)
         configureDoseReconciliationState(using: repository)
         if let savedExplicit = originalTimingContext["explicitlyAnsweredFields"] as? [String] {
@@ -641,10 +657,9 @@ class MorningCheckInViewModel: ObservableObject {
         } else {
             dict.removeValue(forKey: "explicitlyAnsweredFields")
         }
-        let hasExtraTimingContext = nightType != .unsure
-            || firstNightOffAfterWorkBlock
+        let hasExtraTimingContext = (!usingWorkPlan && (nightType != .unsure || firstNightOffAfterWorkBlock))
             || wakeType != .unsure
-            || nextDayDemand != .unsure
+            || ((!usingWorkPlan || didOverrideDemand) && nextDayDemand != .unsure)
             || dose2WakeMethod != .unsure
             || backToSleepDuration != .unsure
             || dict["dose2TakenReason"] != nil
@@ -721,6 +736,7 @@ class MorningCheckInViewModel: ObservableObject {
                 ].forEach { dict.removeValue(forKey: $0) }
             }
         }
+        storeWorkPlan(in: &dict)
         if !dict.isEmpty, let data = try? JSONSerialization.data(withJSONObject: dict) {
             timingContextJson = String(data: data, encoding: .utf8)
         }
