@@ -16,6 +16,7 @@ struct CompactDoseButton: View {
     @State private var dose1Review: DoseActionCoordinator.Dose1Review?
     @State private var dose2Confirmation: DoseActionCoordinator.Dose2Confirmation?
     @State private var bedtimeReview: DoseActionCoordinator.BedtimeDose2Review?
+    @State private var deferredBedtimeReview: DoseActionCoordinator.BedtimeDose2Review?
     @State private var actionFeedback: DoseActionFeedback?
     @State private var clearFeedbackTask: Task<Void, Never>?
     
@@ -84,9 +85,25 @@ struct CompactDoseButton: View {
                 Dose1ReviewSheet(review: review, coordinator: coordinator, onCommitted: handleActionResult)
                     .nightModePresentation()
             }
-            .sheet(item: $dose2Confirmation) { confirmation in
-                Dose2RecordConfirmationSheet(confirmation: confirmation, coordinator: coordinator, onCommitted: handleActionResult)
-                    .nightModePresentation()
+            .sheet(item: $dose2Confirmation, onDismiss: {
+                if let pending = deferredBedtimeReview {
+                    deferredBedtimeReview = nil
+                    bedtimeReview = pending
+                }
+            }) { confirmation in
+                Dose2RecordConfirmationSheet(
+                    confirmation: confirmation,
+                    coordinator: coordinator,
+                    onCommitted: handleActionResult,
+                    onSwitchToOutsideWindow: { selectedDate, wake in
+                        if let review = coordinator.transitionToOutsideWindowReview(from: confirmation, occurrence: selectedDate, wakeMethod: wake) {
+                            deferredBedtimeReview = review
+                        } else {
+                            handleActionResult(.blocked(reason: "The session changed. Reopen Record Dose 2 to review it."))
+                        }
+                    }
+                )
+                .nightModePresentation()
             }
             .sheet(item: $bedtimeReview) { review in
                 BedtimeDose2Sheet(review: review, coordinator: coordinator, onCommitted: handleActionResult)
@@ -207,7 +224,11 @@ struct CompactDoseButton: View {
     private func handleActionResult(_ result: DoseActionCoordinator.ActionResult) {
         let presentation = DoseActionResultPresentation(result: result)
         if let feedback = presentation.feedback {
-            showActionFeedback(feedback)
+            if case .attentionRequired = result, coordinator.completionCleanupNotice != nil {
+                // Tonight displays the persistent completion-cleanup warning above replaceable views.
+            } else {
+                showActionFeedback(feedback)
+            }
         }
         if let confirmation = presentation.confirmation {
             handleConfirmation(confirmation)
@@ -324,8 +345,8 @@ enum DoseControlCopy {
     static func primary(status: DoseStatus, isSkipped: Bool, hasDose2: Bool) -> Primary {
         switch status {
         case .noDose1:
-            return Primary(title: "Take Dose 1", subtitle: nil,
-                           accessibilityLabel: "Take Dose 1", accessibilityValue: "",
+            return Primary(title: "Record Dose 1", subtitle: nil,
+                           accessibilityLabel: "Record Dose 1", accessibilityValue: "",
                            accessibilityHint: "Opens the Dose 1 review before anything is recorded")
         case .dose1TimeUnknown:
             return Primary(title: "Dose 1 Time Unconfirmed",

@@ -14,6 +14,18 @@ struct BedtimeDose2Sheet: View {
     @State private var saving = false
     @State private var error: String?
 
+    init(
+        review: DoseActionCoordinator.BedtimeDose2Review,
+        coordinator: DoseActionCoordinator,
+        onCommitted: @escaping (DoseActionCoordinator.ActionResult) -> Void
+    ) {
+        self.review = review
+        self.coordinator = coordinator
+        self.onCommitted = onCommitted
+        self._earlier = State(initialValue: review.initialEarlier)
+        self._wake = State(initialValue: review.initialWake)
+    }
+
     private var displayedTime: Date { earlier ?? review.openedAt }
     private var timing: MedicationTiming { .classify(dose1: review.dose1Time, dose2: displayedTime) }
     private var warning: WorkWakeWarning? { review.warning(at: displayedTime) }
@@ -148,12 +160,15 @@ struct Dose2TimeChoice: View {
     let firstDose: Date
     let now: () -> Date
     @Binding var earlier: Date?
+    var defaultEarlierLowerBound: Date? = nil
     @Environment(\.dynamicTypeSize) private var textSize
 
     private var timeOptions: some View {
         Picker("Dose 2 taken at", selection: Binding(get: { earlier == nil }, set: { isNow in
             let current = now()
-            let earliest = min(current, firstDose.addingTimeInterval(1))
+            let minBound = defaultEarlierLowerBound.map { max(firstDose.addingTimeInterval(1), $0) }
+                ?? firstDose.addingTimeInterval(1)
+            let earliest = min(current, minBound)
             earlier = isNow ? nil : max(earliest, current.addingTimeInterval(-600))
         })) {
             Text("Now").tag(true)

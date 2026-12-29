@@ -113,7 +113,8 @@ struct DoseTapApp: App {
             let args = ProcessInfo.processInfo.arguments
             repository.prepareWorkWarningUITestSession(
                 working: args.contains("--uitesting-work-warning"),
-                elapsedMinutes: args.contains("--uitesting-late-dose2") ? 255 : (args.contains("--uitesting-early-dose2") ? 105 : 180)
+                elapsedMinutes: args.contains("--uitesting-just-open-dose2") ? 155 :
+                    (args.contains("--uitesting-late-dose2") ? 255 : (args.contains("--uitesting-early-dose2") ? 105 : 180))
             )
         }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-alarm-ringing") {

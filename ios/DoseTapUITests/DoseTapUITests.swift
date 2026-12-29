@@ -85,6 +85,7 @@ final class DoseTapUITests: XCTestCase {
             app.launchEnvironment["DOSETAP_DAYTIME_TEST_ID"] = UUID().uuidString
             app.launchArguments += ["--uitesting-dose2-confirmation", "-selectedTheme", "Night Mode", "-automaticNightModeEnabled", "NO"]
             if name.contains("Late") { app.launchArguments.append("--uitesting-late-dose2") }
+            if name.contains("Handoff") { app.launchArguments.append("--uitesting-just-open-dose2") }
             if name.contains("Early") { app.launchArguments.append("--uitesting-early-dose2") }
             if name.contains("LargeText") { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
         }
@@ -1497,6 +1498,38 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Reason"].exists)
         XCTAssertFalse(app.datePickers.firstMatch.exists)
         return hold
+    }
+
+    func testBedtimeEarlierHandoffPreservesWakeAndRequiresHold() {
+        let action = app.buttons["dose-primary-action"]
+        XCTAssertTrue(action.waitForExistence(timeout: 15))
+        for _ in 0..<6 where !action.isHittable { app.swipeUp() }
+        action.tap()
+        let natural = app.buttons["dose2-wake-natural"]
+        XCTAssertTrue(natural.waitForExistence(timeout: 6))
+        natural.tap()
+        app.buttons["Earlier tonight"].tap()
+        let ten = app.buttons["10m ago"]
+        XCTAssertTrue(ten.waitForExistence(timeout: 4))
+        ten.tap()
+        let review = app.buttons["dose2-review-outside-window"]
+        XCTAssertTrue(review.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["dose2-confirm-record"].isEnabled)
+        app.buttons["Now"].tap()
+        XCTAssertTrue(app.buttons["dose2-confirm-record"].isEnabled)
+        app.buttons["Earlier tonight"].tap()
+        ten.tap()
+        review.tap()
+        let hold = app.buttons["dose2-hold-record"]
+        XCTAssertTrue(hold.waitForExistence(timeout: 6))
+        XCTAssertTrue(hold.label.contains("Early"))
+        XCTAssertEqual(natural.value as? String, "Selected")
+        XCTAssertTrue(app.datePickers.firstMatch.exists)
+        hold.press(forDuration: 0.5)
+        XCTAssertTrue(hold.isHittable)
+        hold.press(forDuration: 3.4)
+        XCTAssertTrue(hold.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(action.exists)
     }
 
     func testBedtimeLateNowRequiresFullHoldWithoutWakeAnswer() {

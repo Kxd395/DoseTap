@@ -389,18 +389,65 @@ struct TimeUntilWindowCard: View {
     }
 }
 
+enum Dose2InWindowEarlierValidation: Equatable {
+    case valid
+    case invalidBounds(String)
+    case outsideWindow(MedicationTiming, Date)
+}
+
 /// The first dose-button activation only presents this review. Only its
 /// deliberate confirm action may consume the coordinator's session-bound intent.
 struct Dose2RecordConfirmationSheet: View {
     let confirmation: DoseActionCoordinator.Dose2Confirmation
     let coordinator: DoseActionCoordinator
     let onCommitted: (DoseActionCoordinator.ActionResult) -> Void
+    var onSwitchToOutsideWindow: ((Date, Dose2WakeKind) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var isSaving = false
     @State private var errorMessage: String?
+    @State private var confirmationExpired = false
     @State private var wakeMethod: Dose2WakeKind = .unknown
     @State private var earlier: Date?
+
+    private var windowOpenTime: Date {
+        confirmation.dose1Time.addingTimeInterval(Double(DoseCore.DoseWindowConfig().minIntervalMin) * 60)
+    }
+
+    private var earlierValidation: Dose2InWindowEarlierValidation {
+        Self.validateEarlierOccurrence(
+            earlier,
+            dose1Time: confirmation.dose1Time,
+            now: coordinator.dateProvider.now()
+        )
+    }
+
+    static func validateEarlierOccurrence(
+        _ earlier: Date?,
+        dose1Time: Date,
+        now: Date,
+        config: DoseCore.DoseWindowConfig = DoseCore.DoseWindowConfig()
+    ) -> Dose2InWindowEarlierValidation {
+        guard let earlier else { return .valid }
+        guard earlier.timeIntervalSince1970.isFinite,
+              earlier > dose1Time,
+              earlier <= now else {
+            return .invalidBounds("Choose a Dose 2 time after Dose 1 and no later than now.")
+        }
+        let timing = MedicationTiming.classify(dose1: dose1Time, dose2: earlier, config: config)
+        guard timing == .inWindow else {
+            return .outsideWindow(timing, earlier)
+        }
+        return .valid
+    }
+
+    private var isExpired: Bool {
+        confirmationExpired || (!isSaving && !coordinator.isDose2ConfirmationActive(confirmation))
+    }
+
+    private var canSubmitOrdinaryConfirm: Bool {
+        !isSaving && !isExpired && earlierValidation == .valid
+    }
 
     private var workNotice: WorkWakeWarning? {
         guard let notice = confirmation.workWarning else { return nil }
@@ -420,49 +467,96 @@ struct Dose2RecordConfirmationSheet: View {
                 if let workNotice, let repository = coordinator.sessionRepo {
                     WorkTargetNotice(warning: workNotice, repository: repository, onAdjusted: { dismiss() })
                 }
-                Dose2TimeChoice(firstDose: confirmation.dose1Time, now: coordinator.dateProvider.now, earlier: $earlier)
+                Dose2TimeChoice(
+                    firstDose: confirmation.dose1Time,
+                    now: coordinator.dateProvider.now,
+                    earlier: $earlier,
+                    defaultEarlierLowerBound: windowOpenTime
+                )
                 Section { Dose2WakeSelection(selection: $wakeMethod) }
             }
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
-                    if let errorMessage {
-                        Text(errorMessage)
+                    if isExpired {
+                        Text(errorMessage ?? "This confirmation expired. Close and review Record Dose 2 again.")
                             .font(.footnote)
                             .foregroundStyle(.red)
-                    }
-                    Button {
-                        guard !isSaving, scenePhase == .active else { return }
-                        isSaving = true
-                        errorMessage = nil
-                        let occurrence = earlier
-                        Task {
-                            let result = await coordinator.confirmDose2(
-                                confirmation,
-                                occurrence: occurrence,
-                                wakeMethod: wakeMethod
-                            )
-                            isSaving = false
-                            switch result {
-                            case .success, .attentionRequired:
-                                onCommitted(result)
-                                dismiss()
-                            case .blocked(let message), .retryRequired(let message):
-                                errorMessage = message
-                            case .needsConfirm:
-                                errorMessage = "The timing or work warning changed. Cancel and review Record Dose 2 again."
-                            }
-                        }
-                    } label: {
-                        Text(earlier == nil ? "Yes, Record Dose 2 Now" : "Yes, Record Dose 2 Earlier")
-                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("dose2-confirmation-expired-message")
+                        Button("Close and Review Again") { dismiss() }
+                            .buttonStyle(.borderedProminent)
                             .frame(maxWidth: .infinity, minHeight: 44)
+                            .accessibilityIdentifier("dose2-expired-close")
+                    } else {
+                        if case .outsideWindow(let timing, let selected) = earlierValidation {
+                            Text("That time is \(timing == .early ? "early" : "late"). Only log a dose already taken.")
+                                .font(.footnote)
+                                .foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("dose2-outside-window-guidance")
+                            if let onSwitchToOutsideWindow {
+                                Button {
+                                    onSwitchToOutsideWindow(selected, wakeMethod)
+                                    dismiss()
+                                } label: {
+                                    Text("Review Dose 2 for a 3-second hold")
+                                        .multilineTextAlignment(.center)
+                                        .frame(maxWidth: .infinity, minHeight: 44)
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(isSaving)
+                                .accessibilityIdentifier("dose2-review-outside-window")
+                            }
+                        } else if case .invalidBounds(let boundsMessage) = earlierValidation {
+                            Text(boundsMessage)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else if let errorMessage {
+                            Text(errorMessage)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Button {
+                            guard canSubmitOrdinaryConfirm, scenePhase == .active else { return }
+                            isSaving = true
+                            errorMessage = nil
+                            let occurrence = earlier
+                            Task {
+                                let result = await coordinator.confirmDose2(
+                                    confirmation,
+                                    occurrence: occurrence,
+                                    wakeMethod: wakeMethod
+                                )
+                                isSaving = false
+                                switch result {
+                                case .success, .attentionRequired:
+                                    onCommitted(result)
+                                    dismiss()
+                                case .blocked(let message), .retryRequired(let message):
+                                    errorMessage = message
+                                    confirmationExpired = !coordinator.isDose2ConfirmationActive(confirmation)
+                                case .needsConfirm:
+                                    errorMessage = "The timing or work warning changed. Close and review Record Dose 2 again."
+                                    confirmationExpired = true
+                                }
+                            }
+                        } label: {
+                            Text(earlier == nil ? "Yes, Record Dose 2 Now" : "Yes, Record Dose 2 Earlier")
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("dose2-confirm-record")
+                        .disabled(!canSubmitOrdinaryConfirm)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityIdentifier("dose2-confirm-record")
-                    .disabled(isSaving)
                 }
                 .padding()
                 .background(.bar)
+            }
+            .onChange(of: earlier) { _ in
+                errorMessage = nil
             }
             .navigationTitle("Confirm Dose 2")
             .navigationBarTitleDisplayMode(.inline)
