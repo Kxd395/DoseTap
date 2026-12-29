@@ -248,6 +248,7 @@
 		SUPUIB01 /* SupplySettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = SUPUIF01 /* SupplySettingsView.swift */; };
 		SYSUIB01 /* SystemAlarmSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = SYSUIF01 /* SystemAlarmSettingsView.swift */; };
 		D1UIB01 /* Dose1ReviewSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1UIF01 /* Dose1ReviewSheet.swift */; };
+		D2BEDB01 /* BedtimeDose2Sheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2BEDF01 /* BedtimeDose2Sheet.swift */; };
 		UNDO007 /* MedicationPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = UNDO008 /* MedicationPickerView.swift */; };
 		WHM001 /* WHOOPModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = WHM002 /* WHOOPModels.swift */; };
 		WP001 /* WeeklyPlanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = WP002 /* WeeklyPlanner.swift */; };
@@ -586,6 +587,7 @@
 		SUPUIF01 /* SupplySettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupplySettingsView.swift; sourceTree = "<group>"; };
 		SYSUIF01 /* SystemAlarmSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemAlarmSettingsView.swift; sourceTree = "<group>"; };
 		D1UIF01 /* Dose1ReviewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Dose1ReviewSheet.swift; sourceTree = "<group>"; };
+		D2BEDF01 /* BedtimeDose2Sheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BedtimeDose2Sheet.swift; sourceTree = "<group>"; };
 		UNDO008 /* MedicationPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MedicationPickerView.swift; sourceTree = "<group>"; };
 		WHM002 /* WHOOPModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WHOOPModels.swift; sourceTree = "<group>"; };
 		WP002 /* WeeklyPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeeklyPlanner.swift; sourceTree = "<group>"; };
@@ -1015,6 +1017,7 @@
 				BOTQ01F /* BottleQuantityView.swift */,
 				SYSUIF01 /* SystemAlarmSettingsView.swift */,
 				D1UIF01 /* Dose1ReviewSheet.swift */,
+				D2BEDF01 /* BedtimeDose2Sheet.swift */,
 				UNDO008 /* MedicationPickerView.swift */,
 				2EF211068DBC684F390BC8F9 /* DiagnosticExportView.swift */,
 				8FABFEE0765C943A32E6ACC2 /* NightReviewView.swift */,
@@ -1381,6 +1384,7 @@
 				BOTQ01B /* BottleQuantityView.swift in Sources */,
 				SYSUIB01 /* SystemAlarmSettingsView.swift in Sources */,
 				D1UIB01 /* Dose1ReviewSheet.swift in Sources */,
+				D2BEDB01 /* BedtimeDose2Sheet.swift in Sources */,
 				UNDO007 /* MedicationPickerView.swift in Sources */,
 				EDIT002 /* EditDoseTimeView.swift in Sources */,
 				NWB001 /* NightOutcomeView.swift in Sources */,
