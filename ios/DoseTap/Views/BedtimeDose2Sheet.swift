@@ -236,6 +236,7 @@ struct WorkTargetNotice: View {
     let warning: WorkWakeWarning
     let repository: SessionRepository
     let onAdjusted: () -> Void
+    @State private var showAdjustments = false
     @State private var changingWake = false
     @State private var wakeTime = Date()
     @State private var error: String?
@@ -248,21 +249,32 @@ struct WorkTargetNotice: View {
                 .accessibilityIdentifier("dose2-work-notice")
             Text("\(warning.dateLabel) · Wake at \(warning.wakeLabel)")
                 .font(.subheadline)
-            DisclosureGroup("Adjust this date") {
+            Button {
+                showAdjustments.toggle()
+            } label: {
+                Label("Adjust this date", systemImage: showAdjustments ? "chevron.up" : "chevron.down")
+            }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("dose2-adjust-date")
+            .accessibilityValue(showAdjustments ? "Expanded" : "Collapsed")
+            if showAdjustments {
                 Text("\(warning.target.title) · \(warning.timeZoneIdentifier)")
                     .font(.footnote)
                 Button("I'm not working this date") { save(working: false) }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("dose2-date-not-working")
                     .accessibilityLabel("I'm Not Working \(warning.dateLabel)")
                 Button("Change this date's wake time") {
                     wakeTime = warning.requiredWake
                     changingWake = true
                 }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("dose2-date-change-wake")
                 .accessibilityLabel("Change \(warning.dateLabel)'s Wake Time")
                 Text("Changing your schedule leaves Dose 2 unrecorded.")
                     .font(.footnote)
                 if let error { Text(error) }
             }
-            .accessibilityIdentifier("dose2-adjust-date")
         }
         .sheet(isPresented: $changingWake) {
             NavigationStack {
