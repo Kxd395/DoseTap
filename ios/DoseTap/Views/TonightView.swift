@@ -151,6 +151,28 @@ enum HomeStateResolver {
     }
 }
 
+enum TonightNightlyBarrier: Equatable {
+    case none
+    case verifiedClosedNight
+    case historyReviewRequired
+    case readFailure
+
+    static func resolve(
+        lastStorageReadFailed: Bool,
+        hasUnprojectedMedicationEvidence: Bool,
+        isCurrentNightVerifiedClosed: Bool
+    ) -> Self {
+        if lastStorageReadFailed { return .readFailure }
+        if hasUnprojectedMedicationEvidence {
+            return isCurrentNightVerifiedClosed ? .verifiedClosedNight : .historyReviewRequired
+        }
+        return .none
+    }
+
+    var allowsIndependentRecords: Bool { self != .readFailure }
+    var allowsNightlyDoseActions: Bool { self == .none }
+}
+
 // MARK: - Legacy Tonight View
 struct LegacyTonightView: View {
     @ObservedObject var core: DoseTapCore
@@ -160,7 +182,7 @@ struct LegacyTonightView: View {
     @EnvironmentObject var themeManager: ThemeManager
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.isInSplitView) private var isInSplitView
-    @ObservedObject private var sessionRepo = SessionRepository.shared
+    @ObservedObject var sessionRepo: SessionRepository
     @ObservedObject private var sleepPlanStore = SleepPlanStore.shared
     @State private var showMorningCheckIn = false
     @State private var showPreSleepLog = false
@@ -176,6 +198,28 @@ struct LegacyTonightView: View {
     @State private var preSleepEditingLog: StoredPreSleepLog? = nil
     @State private var morningCheckIn: StoredMorningCheckIn? = nil
 
+    init(
+        core: DoseTapCore,
+        eventLogger: EventLogger,
+        undoState: UndoStateManager,
+        coordinator: DoseActionCoordinator,
+        sessionRepo: SessionRepository = .shared
+    ) {
+        self.core = core
+        self.eventLogger = eventLogger
+        self.undoState = undoState
+        self.coordinator = coordinator
+        self._sessionRepo = ObservedObject(wrappedValue: sessionRepo)
+    }
+
+    private var nightlyBarrier: TonightNightlyBarrier {
+        TonightNightlyBarrier.resolve(
+            lastStorageReadFailed: sessionRepo.lastStorageReadFailed,
+            hasUnprojectedMedicationEvidence: sessionRepo.hasUnprojectedMedicationEvidence,
+            isCurrentNightVerifiedClosed: sessionRepo.isCurrentNightVerifiedClosed
+        )
+    }
+
     var body: some View {
         if isInSplitView {
             tonightContent
@@ -186,30 +230,171 @@ struct LegacyTonightView: View {
         }
     }
 
-    @ViewBuilder private var tonightContent: some View {
-        if sessionRepo.lastStorageReadFailed || sessionRepo.hasUnprojectedMedicationEvidence {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Label(sessionRepo.lastStorageReadFailed ? "Can’t verify tonight’s record" : "Review tonight in History",
-                          systemImage: "exclamationmark.triangle")
-                        .font(.title2.bold())
-                        .accessibilityAddTraits(.isHeader)
-                    if sessionRepo.lastStorageReadFailed {
-                        Text("Your medication records couldn’t be read. Unlock your phone and retry before relying on the dose status or reminders.")
-                    } else {
-                        Text("History already has medication information for tonight. Review that night before starting another record.")
+    @ViewBuilder private var completionCleanupBanner: some View {
+        if let cleanupNotice = coordinator.completionCleanupNotice {
+            DoseCompletionCleanupBanner(notice: cleanupNotice) {
+                Task {
+                    let result = await coordinator.retryCompletionReminderCleanup()
+                    if case .success = result {
+                        handleOverrideActionResult(result)
                     }
-                    Button("Reload Tonight") { sessionRepo.refreshForTimeChange() }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-                        .accessibilityIdentifier("tonight-retry-evidence")
                 }
-                .padding()
             }
-            .navigationTitle("Tonight")
-            .background(themeManager.currentTheme.backgroundColor.ignoresSafeArea())
-        } else {
-            verifiedTonightContent
+        }
+    }
+
+    @ViewBuilder private var tonightContent: some View {
+        Group {
+            switch nightlyBarrier {
+            case .readFailure:
+                readFailureContent
+            case .historyReviewRequired:
+                historyBarrierContent
+            case .verifiedClosedNight:
+                verifiedClosedNightContent
+            case .none:
+                verifiedTonightContent
+            }
+        }
+        .scrollIndicators(.hidden)
+        .background(themeManager.currentTheme.backgroundColor.ignoresSafeArea())
+        .toolbarBackground(themeManager.currentTheme.backgroundColor, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarColorScheme(themeManager.currentTheme.resolvedColorScheme, for: .navigationBar)
+        .navigationTitle("Tonight")
+        .navigationBarTitleDisplayMode(isInSplitView ? .automatic : .inline)
+        .toolbar(.visible, for: .navigationBar)
+        .toolbar { PageToolbar { EmptyView() } }
+        .modifier(TonightContentBounce())
+        .sheet(isPresented: $showMorningCheckIn) {
+            Group {
+                if let existing = morningCheckIn {
+                    MorningCheckInView(
+                        sessionId: existing.sessionId,
+                        sessionDate: existing.sessionDate,
+                        existingCheckIn: existing,
+                        onComplete: {
+                            appLogger.info("Morning check-in updated")
+                            reloadMorningCheckIn()
+                        }
+                    )
+                } else {
+                    MorningCheckInView(
+                        sessionId: sessionRepo.currentSessionIdString(),
+                        sessionDate: sessionRepo.currentSessionDateString(),
+                        onComplete: {
+                            appLogger.info("Morning check-in complete")
+                            reloadMorningCheckIn()
+                        }
+                    )
+                }
+            }
+            .nightModePresentation()
+        }
+        .sheet(isPresented: $showMedications) { MedicationPickerView().nightModePresentation() }
+        .onAppear { refreshTonightContext() }
+        .onChange(of: sessionRepo.currentSessionKey) { _ in
+            guard !sessionRepo.lastStorageReadFailed else { return }
+            sleepPlanStore.clearObsoleteOverrides(currentSessionKey: sessionRepo.preSleepDisplaySessionKey(for: Date()))
+            reloadPreSleepLog()
+            reloadMorningCheckIn()
+        }
+        .onReceive(sessionRepo.sessionDidChange) { _ in refreshTonightContext() }
+        .onChange(of: showMorningCheckIn) { newValue in
+            if !newValue { reloadMorningCheckIn() }
+        }
+    }
+
+    private var readFailureContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                completionCleanupBanner
+                Label("Can’t verify tonight’s record", systemImage: "exclamationmark.triangle")
+                    .font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
+                Text("Your medication records couldn’t be read. Unlock your phone and retry before relying on the dose status or reminders.")
+                Button("Reload Tonight") { sessionRepo.refreshForTimeChange() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .accessibilityIdentifier("tonight-retry-evidence")
+            }
+            .padding()
+        }
+    }
+
+    private var historyBarrierContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                TonightDateLabel()
+                    .accessibilityIdentifier("tonight-session-date")
+                completionCleanupBanner
+                Label("Review tonight in History", systemImage: "exclamationmark.triangle")
+                    .font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
+                Text("History already has medication information for tonight. Review that night before starting another record.")
+                Button("Reload Tonight") { sessionRepo.refreshForTimeChange() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .accessibilityIdentifier("tonight-retry-evidence")
+            }
+            .padding()
+            otherRecordButtons
+            Spacer().frame(height: 12)
+        }
+    }
+
+    private var verifiedClosedNightContent: some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 8) {
+                    TonightDateLabel()
+                        .accessibilityIdentifier("tonight-session-date")
+                    completionCleanupBanner
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("Morning check-in complete", systemImage: "checkmark.seal.fill")
+                            .font(.headline)
+                            .foregroundStyle(.green)
+                            .accessibilityAddTraits(.isHeader)
+                        Text("Last night’s medication record is closed until the evening rollover. Review or edit doses in History.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+                    .background(
+                        RoundedRectangle(cornerRadius: 12)
+                            .fill(Color(.secondarySystemBackground))
+                    )
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("tonight-verified-closed-night")
+                }
+                .padding(.horizontal)
+                .padding(.top, 8)
+
+                if let checkIn = morningCheckIn {
+                    MorningCheckInCompactCard(checkIn: checkIn) {
+                        showMorningCheckIn = true
+                    }
+                    .padding(.horizontal)
+                }
+
+                if horizontalSizeClass == .regular {
+                    HStack(alignment: .top, spacing: 16) {
+                        otherRecordButtons
+                            .frame(maxWidth: .infinity)
+                        WeeklyInsightsCard(sessionRepo: sessionRepo)
+                            .padding(.horizontal)
+                            .frame(maxWidth: .infinity)
+                    }
+                } else {
+                    WeeklyInsightsCard(sessionRepo: sessionRepo)
+                        .padding(.horizontal)
+                    otherRecordButtons
+                }
+
+                Spacer().frame(height: 12)
+            }
         }
     }
 
@@ -225,6 +410,9 @@ struct LegacyTonightView: View {
                     // A failed restore cleanup remains actionable even after a completed dose.
                     AlarmIndicatorView(dose1Time: sessionRepo.dose1Time)
                         .padding(.top, 4)
+
+                    completionCleanupBanner
+                        .padding(.top, 8)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal)
@@ -402,7 +590,7 @@ struct LegacyTonightView: View {
                         }
 
                         if homeState.showsSessionSummary {
-                            CompactSessionSummary(core: core, eventLogger: eventLogger)
+                            CompactSessionSummary(core: core, eventLogger: eventLogger, sessionRepo: sessionRepo)
                         }
 
                         if homeState.showsWeeklyInsights {
@@ -433,7 +621,7 @@ struct LegacyTonightView: View {
                 if homeState.showsSessionSummary {
                     Spacer().frame(height: 12)
 
-                    CompactSessionSummary(core: core, eventLogger: eventLogger)
+                    CompactSessionSummary(core: core, eventLogger: eventLogger, sessionRepo: sessionRepo)
                         .padding(.horizontal)
                 }
 
@@ -463,44 +651,6 @@ struct LegacyTonightView: View {
             Spacer().frame(height: 12)
             }
         }
-        .scrollIndicators(.hidden)
-        .background(themeManager.currentTheme.backgroundColor.ignoresSafeArea())
-        .toolbarBackground(themeManager.currentTheme.backgroundColor, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarColorScheme(themeManager.currentTheme.resolvedColorScheme, for: .navigationBar)
-        .navigationTitle("Tonight")
-        .navigationBarTitleDisplayMode(isInSplitView ? .automatic : .inline)
-        .toolbar(.visible, for: .navigationBar)
-        .toolbar { PageToolbar { EmptyView() } }
-        .modifier(TonightContentBounce())
-        .sheet(isPresented: $showMorningCheckIn) {
-            Group {
-            if let existing = morningCheckIn {
-                // Edit existing check-in
-                MorningCheckInView(
-                    sessionId: existing.sessionId,
-                    sessionDate: existing.sessionDate,
-                    existingCheckIn: existing,
-                    onComplete: {
-                        appLogger.info("Morning check-in updated")
-                        reloadMorningCheckIn()
-                    }
-                )
-            } else {
-                // New check-in
-                MorningCheckInView(
-                    sessionId: sessionRepo.currentSessionIdString(),
-                    sessionDate: sessionRepo.currentSessionDateString(),
-                    onComplete: {
-                        appLogger.info("Morning check-in complete")
-                        reloadMorningCheckIn()
-                    }
-                )
-            }
-            }
-            .nightModePresentation()
-        }
-        .sheet(isPresented: $showMedications) { MedicationPickerView().nightModePresentation() }
         .sheet(isPresented: $showPreSleepLog) {
                 PreSleepLogView(
                     existingLog: preSleepEditingLog,
@@ -589,35 +739,6 @@ struct LegacyTonightView: View {
             }
             .nightModePresentation()
         }
-        .onAppear {
-            // Check for incomplete sessions on view appear (skip permanently dismissed ones)
-            if let candidate = sessionRepo.mostRecentIncompleteSession(),
-               !Self.isDismissed(candidate) {
-                incompleteSessionDate = candidate
-            } else {
-                incompleteSessionDate = nil
-            }
-            sleepPlanStore.clearObsoleteOverrides(currentSessionKey: sessionRepo.preSleepDisplaySessionKey(for: Date()))
-            reloadPreSleepLog()
-            reloadMorningCheckIn()
-        }
-        .onChange(of: sessionRepo.currentSessionKey) { _ in
-            sleepPlanStore.clearObsoleteOverrides(currentSessionKey: sessionRepo.preSleepDisplaySessionKey(for: Date()))
-            reloadPreSleepLog()
-            reloadMorningCheckIn()
-        }
-        .onReceive(sessionRepo.sessionDidChange) { _ in
-            reloadPreSleepLog()
-            reloadMorningCheckIn()
-            if let candidate = sessionRepo.mostRecentIncompleteSession(), !Self.isDismissed(candidate) {
-                incompleteSessionDate = candidate
-            } else { incompleteSessionDate = nil }
-        }
-        .onChange(of: showMorningCheckIn) { newValue in
-            if !newValue {
-                reloadMorningCheckIn()
-            }
-        }
         .onChange(of: showPreSleepLog) { newValue in
             if !newValue {
                 preSleepEditingLog = nil
@@ -628,7 +749,13 @@ struct LegacyTonightView: View {
 
     private func handleOverrideActionResult(_ result: DoseActionCoordinator.ActionResult) {
         let presentation = DoseActionResultPresentation(result: result)
-        if let feedback = presentation.feedback {
+        let handledByPersistentCleanup: Bool
+        if case .attentionRequired = result, coordinator.completionCleanupNotice != nil {
+            handledByPersistentCleanup = true
+        } else {
+            handledByPersistentCleanup = false
+        }
+        if let feedback = presentation.feedback, !handledByPersistentCleanup {
             overrideFeedback = feedback
             clearOverrideFeedbackTask?.cancel()
             clearOverrideFeedbackTask = Task {
@@ -665,7 +792,10 @@ struct LegacyTonightView: View {
             .buttonStyle(.bordered)
             .accessibilityIdentifier("tonight-log-medication")
 
-            if (sessionRepo.dose2Time != nil || sessionRepo.isDose2TimeUnknown) && !sessionRepo.checkInCompleted {
+            if nightlyBarrier == .none,
+               sessionRepo.activeSessionId != nil,
+               (sessionRepo.dose2Time != nil || sessionRepo.isDose2TimeUnknown),
+               !sessionRepo.checkInCompleted {
                 Button(role: .destructive) {
                     extraDoseConfirmation = coordinator.prepareExtraDoseConfirmation(surface: .tonightButton)
                 } label: {
@@ -721,6 +851,19 @@ struct LegacyTonightView: View {
         if preSleepLog == nil {
             preSleepEditingLog = nil
         }
+    }
+
+    private func refreshTonightContext() {
+        guard !sessionRepo.lastStorageReadFailed else { return }
+        if let candidate = sessionRepo.mostRecentIncompleteSession(),
+           !Self.isDismissed(candidate) {
+            incompleteSessionDate = candidate
+        } else {
+            incompleteSessionDate = nil
+        }
+        sleepPlanStore.clearObsoleteOverrides(currentSessionKey: sessionRepo.preSleepDisplaySessionKey(for: Date()))
+        reloadPreSleepLog()
+        reloadMorningCheckIn()
     }
 
     private func reloadMorningCheckIn() {

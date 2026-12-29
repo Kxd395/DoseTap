@@ -110,6 +110,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         didSet { if lastStorageReadFailed { storage.medicationUndo = nil } }
     }
     @Published public private(set) var hasUnprojectedMedicationEvidence = false
+    @Published public private(set) var isCurrentNightVerifiedClosed = false
     private(set) var checkedActiveDoseEvents: [DoseCore.StoredDoseEvent] = []
 
     public var canStartOrdinaryDose1: Bool {
@@ -123,6 +124,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
     private func acceptEvidence(_ evidence: EventStorage.MedicationEvidence) {
         checkedActiveDoseEvents = evidence.activeEvents
         hasUnprojectedMedicationEvidence = evidence.hasUnprojectedMedication
+        isCurrentNightVerifiedClosed = evidence.isVerifiedMorningClosed
         lastStorageReadFailed = false
     }
 
@@ -132,7 +134,8 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         guard !lastStorageReadFailed,
               let evidence = try? storage.checkedMedicationEvidence(for: wallClockNight),
               evidence.violations.isEmpty, evidence.activeEvents == checkedActiveDoseEvents,
-              evidence.hasUnprojectedMedication == hasUnprojectedMedicationEvidence else { return false }
+              evidence.hasUnprojectedMedication == hasUnprojectedMedicationEvidence,
+              evidence.isVerifiedMorningClosed == isCurrentNightVerifiedClosed else { return false }
         let state = evidence.snapshot
         if evidence.activeID == nil { return activeSessionId == nil && dose1Time == nil }
         // Undo may leave an open, empty shell in SQLite after clearing the UI.
@@ -251,6 +254,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
     private func clearInMemoryState() {
         checkedActiveDoseEvents = []
         hasUnprojectedMedicationEvidence = false
+        isCurrentNightVerifiedClosed = false
         storage.medicationUndo = nil
         currentSessionKey = sessionKey(for: clock(), timeZone: timeZoneProvider(), rolloverHour: rolloverHour)
         activeSessionDate = nil
@@ -389,7 +393,8 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
 
         guard let evidence = try? storage.checkedMedicationEvidence(for: wallClockNight),
               evidence.violations.isEmpty, evidence.activeEvents == checkedActiveDoseEvents,
-              evidence.hasUnprojectedMedication == hasUnprojectedMedicationEvidence else {
+              evidence.hasUnprojectedMedication == hasUnprojectedMedicationEvidence,
+              evidence.isVerifiedMorningClosed == isCurrentNightVerifiedClosed else {
             lastStorageReadFailed = true
             return nil
         }

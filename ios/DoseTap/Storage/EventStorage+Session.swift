@@ -335,6 +335,7 @@ extension EventStorage {
         let snapshot: CurrentSessionState
         let activeEvents: [DoseCore.StoredDoseEvent]
         let hasUnprojectedMedication: Bool
+        let isVerifiedMorningClosed: Bool
         let violations: [DoseStateInvariantViolation]
         var recoveredSessionID: String?
 
@@ -480,9 +481,25 @@ extension EventStorage {
         }
         let closedEvidence = snapshot.sessionEnd != nil && snapshot.sessionDate == night
             && (snapshot.dose1Time != nil || snapshot.dose2Time != nil || snapshot.dose2Skipped || snapshot.snoozeCount > 0)
+        let violations = activeDoseViolations(snapshot: snapshot, events: active)
+        let closedSessionId = snapshot.sessionId
+        let hasOtherSessionRows = rows.contains { event in
+            let type = CanonicalDoseEventType(canonicalizing: event.eventType)
+            if type == .historyCorrection { return false }
+            guard let closedSessionId else { return true }
+            return !(event.sessionId == closedSessionId || event.sessionId == nil || event.sessionId == night)
+        }
+        let verifiedMorningClosed = violations.isEmpty
+            && snapshot.sessionEnd != nil
+            && snapshot.sessionDate == night
+            && snapshot.terminalState == "checkin_completed"
+            && closedSessionId != nil
+            && !hasOtherSessionRows
+            && (outside || closedEvidence)
         return MedicationEvidence(snapshot: snapshot, activeEvents: active,
             hasUnprojectedMedication: outside || closedEvidence,
-            violations: activeDoseViolations(snapshot: snapshot, events: active))
+            isVerifiedMorningClosed: verifiedMorningClosed,
+            violations: violations)
     }
 
     func checkedMedicationEvidence(for night: String, recoveringAt now: Date? = nil) throws -> MedicationEvidence {
