@@ -80,7 +80,11 @@ final class DoseTapUITests: XCTestCase {
         }
         if name.contains("testWorkWarningTargetSelector") { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"] }
         if name.contains("testWorkWarning") { app.launchArguments.append("--uitesting-work-warning") }
-        if name.contains("testDose2Confirmation") || name.contains("testReviewedNightWindow") { app.launchArguments.append("--uitesting-dose2-confirmation") }
+        if name.contains("testDose2Confirmation") || name.contains("testReviewedNightWindow") {
+            // Each journey owns a file-backed diary, including its process restarts.
+            app.launchEnvironment["DOSETAP_DAYTIME_TEST_ID"] = UUID().uuidString
+            app.launchArguments += ["--uitesting-dose2-confirmation", "-notifications_enabled", "NO"]
+        }
         if name.contains("testBedtime") {
             app.launchEnvironment["DOSETAP_DAYTIME_TEST_ID"] = UUID().uuidString
             app.launchArguments += ["--uitesting-dose2-confirmation", "-selectedTheme", "Night Mode", "-automaticNightModeEnabled", "NO"]
@@ -104,7 +108,9 @@ final class DoseTapUITests: XCTestCase {
             app.launchEnvironment["DOSETAP_DAYTIME_TEST_ID"] = UUID().uuidString
         }
         if name.contains("testExpiredSessionLaunch") { app.launchArguments.append("--uitesting-expired-session") }
-        if name.contains("testMorningCorrectDoseOrder") || name.contains("testMorningDefaultDoseIntent") || name.contains("testMorningPhysicalSymptomsWithoutPain") || name.contains("testMorningSleepingLargeText") {
+        if name.contains("testMorningCorrectDoseOrder") || name.contains("testMorningDefaultDoseIntent")
+            || name.contains("testMorningPhysicalSymptomsWithoutPain") || name.contains("testMorningSleepingLargeText")
+            || name.contains("testMorningSectionMenuJumps") {
             app.launchArguments += ["--uitesting-expired-session", "-morningCheckIn.rememberSettings", "NO"]
         }
         if name.contains("testHistoryManual") { app.launchArguments += ["--uitesting-history", "--uitesting-history-reset", "-setup_completed_v2", "YES"] }
@@ -1281,6 +1287,12 @@ final class DoseTapUITests: XCTestCase {
     /// DOSETAP-90: the alarm screen offers Record Dose 2 and Snooze. Record opens the
     /// same review as the Tonight button; cancelling it records nothing.
     func testDose2ConfirmationFromAlarmScreen() throws {
+        let trigger = app.buttons["uitest-start-dose2-alarm"]
+        XCTAssertTrue(trigger.waitForExistence(timeout: 15), "The alarm fixture must finish starting up")
+        let dose = app.buttons["dose-primary-action"]
+        XCTAssertTrue(dose.waitForExistence(timeout: 5))
+        XCTAssertTrue(dose.label.contains("Record Dose 2"), "Start with a pending second dose")
+        trigger.tap()
         let record = app.buttons["alarm-record-dose2"]
         XCTAssertTrue(record.waitForExistence(timeout: 15))
         XCTAssertTrue(app.buttons["alarm-snooze"].exists)
@@ -1290,7 +1302,8 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(app.buttons["dose2-confirm-record"].waitForExistence(timeout: 10),
                       "Record Dose 2 on the alarm screen must open the normal confirmation")
         app.buttons["dose2-cancel-record"].tap()
-        let dose = app.buttons["dose-primary-action"]
+        XCTAssertTrue(app.buttons["dose2-confirm-record"].waitForNonExistence(timeout: 5))
+        XCTAssertFalse(record.exists, "Cancelling the review must not re-open the alarm")
         XCTAssertTrue(dose.waitForExistence(timeout: 5))
         XCTAssertTrue(dose.label.contains("Record Dose 2"), "Cancelling the review must leave Dose 2 unrecorded")
     }
@@ -1308,6 +1321,9 @@ final class DoseTapUITests: XCTestCase {
         func acknowledge(_ title: String) {
             XCTAssertTrue(app.alerts[title].waitForExistence(timeout: 5))
             app.alerts[title].buttons["OK"].tap()
+            if title == "Answers saved" {
+                XCTAssertTrue(app.buttons["night-outcome-open"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+            }
         }
         let dose = app.buttons["dose-primary-action"]
         XCTAssertTrue(dose.waitForExistence(timeout: 15)); reveal(dose); dose.tap()
@@ -1711,6 +1727,7 @@ final class DoseTapUITests: XCTestCase {
         app.buttons["night-outcome-save"].tap()
         XCTAssertTrue(app.alerts["Answers saved"].waitForExistence(timeout: 5))
         app.alerts["Answers saved"].buttons["OK"].tap()
+        XCTAssertTrue(diary.wait(for: \.isHittable, toEqual: true, timeout: 5))
         diary.tap()
         // SwiftUI exposes a labeled row plus its nested native switch. Target
         // the control, since tapping the row can leave its value unchanged.
@@ -3246,7 +3263,9 @@ final class DoseTapUITests: XCTestCase {
         } else {
             for _ in 0..<30 where !level.isHittable { app.swipeDown() }
         }
-        XCTAssertTrue(level.isHittable); level.tap(); app.buttons["0/10"].tap()
+        XCTAssertTrue(level.isHittable)
+        level.tap()
+        app.tapVisibleMenuRow("0/10")
         XCTAssertEqual(level.value as? String, "0/10")
         let morningNote = app.descendants(matching: .any).matching(identifier: "pain-entry-notes").firstMatch; reveal(morningNote)
         XCTAssertTrue(["", "Add detail"].contains(morningNote.value as? String ?? "missing"), "A saved bedtime note must not become a new morning note")
@@ -3264,7 +3283,10 @@ final class DoseTapUITests: XCTestCase {
             useBack.tap()
             XCTAssertTrue(editor.waitForExistence(timeout: 5))
             XCTAssertFalse(save.isEnabled, "The second pattern also needs its own morning intensity")
-            reveal(level); level.tap(); app.buttons["7/10"].tap()
+            reveal(level)
+            level.tap()
+            app.tapVisibleMenuRow("7/10")
+            XCTAssertEqual(level.value as? String, "7/10")
             XCTAssertTrue(save.isEnabled)
             reveal(footArea); footArea.tap()
             let conflict = app.staticTexts["pain-entry-conflict"]; reveal(conflict)
@@ -3282,6 +3304,16 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(complete.isEnabled); complete.tap()
         XCTAssertTrue(app.buttons["dose-primary-action"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.navigationBars["Morning Check-In"].exists)
+    }
+
+    func testMorningSectionMenuJumps() {
+        let finish = app.buttons["Finish"].firstMatch
+        XCTAssertTrue(finish.waitForExistence(timeout: 15))
+        finish.tap()
+        // Alternate distant destinations. Closing the menu alone cannot pass this test.
+        for title in ["Notes", "Dose review", "Symptoms", "Sleep quality", "Morning functioning", "Night context"] {
+            app.jumpToMorningSection(title)
+        }
     }
 
     func testMorningPhysicalSymptomsWithoutPain() throws {
@@ -3988,6 +4020,37 @@ extension XCUIApplication {
                           "Could not fully reveal \(target) within \(scrollLimit) scrolls")
     }
 
+    /// A native menu can expose a visible row without a valid XCTest
+    /// activation point. Use the row's on-screen bounds and verify dismissal.
+    func tapVisibleMenuRow(_ title: String, file: StaticString = #filePath, line: UInt = #line) {
+        let item = buttons[title].firstMatch
+        guard item.exists || item.waitForExistence(timeout: 3) else {
+            XCTFail("Cannot find \(title) in the menu", file: file, line: line)
+            return
+        }
+        let row = item.frame
+        let window = frame
+        guard !row.isEmpty, window.contains(row) else {
+            XCTFail("The \(title) menu row is outside the app window", file: file, line: line)
+            return
+        }
+        let origin = coordinate(withNormalizedOffset: .zero)
+        let y = row.midY - window.minY
+        origin.withOffset(CGVector(dx: row.midX - window.minX, dy: y)).tap()
+        if item.waitForNonExistence(timeout: 3) { return }
+
+        // On a busy simulator a tap can leave the pop-up completely open.
+        // Only press again if the same row is still in the same place.
+        guard item.exists else { return }
+        guard item.frame == row else {
+            XCTFail("The \(title) menu row moved after selection", file: file, line: line)
+            return
+        }
+        let x = row.minX + row.width * 0.25 - window.minX
+        origin.withOffset(CGVector(dx: x, dy: y)).press(forDuration: 0.12)
+        XCTAssertTrue(item.waitForNonExistence(timeout: 5), "The \(title) menu did not close", file: file, line: line)
+    }
+
     func jumpToMorningSection(_ title: String, file: StaticString = #filePath, line: UInt = #line) {
         let menu = buttons["morning-section-menu"]
         XCTAssertTrue(menu.waitForExistence(timeout: 5), file: file, line: line)
@@ -3995,16 +4058,36 @@ extension XCUIApplication {
         let item = buttons[title].firstMatch
         let list = collectionViews["morning-section-list"]
         _ = item.waitForExistence(timeout: 3)
-        for _ in 0..<4 {
-            if item.exists && item.isHittable {
-                item.tap()
-                if list.exists { XCTAssertTrue(list.waitForNonExistence(timeout: 5), file: file, line: line) }
-                return
+        if list.exists {
+            for _ in 0..<4 {
+                if item.exists && item.isHittable {
+                    item.tap()
+                    XCTAssertTrue(list.waitForNonExistence(timeout: 5), file: file, line: line)
+                    return
+                }
+                list.swipeUp(velocity: .slow)
             }
-            guard list.exists else { break }
-            list.swipeUp(velocity: .slow)
+            XCTFail("Cannot reach \(title) in the morning section list", file: file, line: line)
+            return
         }
-        XCTFail("Cannot reach \(title) in the morning menu", file: file, line: line)
+
+        tapVisibleMenuRow(title, file: file, line: line)
+
+        // A tap outside the pop-up can also dismiss it. Check the destination
+        // before a later scroll to a specific questionnaire answer can mask a miss.
+        let heading: String
+        switch title {
+        case "Dose review": heading = "Last Night's Doses"
+        case "Symptoms": heading = "Any Issues?"
+        default: heading = title.capitalized
+        }
+        let anchor = staticTexts[heading].firstMatch
+        XCTAssertTrue(anchor.waitForExistence(timeout: 5), "Missing \(heading)", file: file, line: line)
+        let top = navigationBars["Morning Check-In"].frame.maxY
+        let bottom = buttons["morning-check-in-submit"].frame.minY
+        let bounds = anchor.frame
+        XCTAssertTrue(bounds.maxY > top && bounds.minY < bottom,
+                      "The menu did not bring \(heading) into view", file: file, line: line)
     }
 
     func revealDashboardMenuItem(_ item: XCUIElement) {

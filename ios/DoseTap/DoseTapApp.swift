@@ -49,6 +49,9 @@ struct DoseTapApp: App {
     /// Track previous timezone for change detection
     @State private var lastKnownTimezone: TimeZone = TimeZone.current
     @State private var didRunPostSetupBootstrap = false
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var alarmFixtureReady = false
+    #endif
     
     init() {
         #if DEBUG
@@ -117,9 +120,6 @@ struct DoseTapApp: App {
             )
         }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-alarm-ringing") {
-            // Simulator UI fixture: show the in-app alarm screen without waiting
-            // for a scheduled notification (DOSETAP-90).
-            // ContentView starts ringing once its full-screen cover can present.
             UserSettingsManager.shared.soundEnabled = false
         }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-durable-log") {
@@ -199,6 +199,18 @@ struct DoseTapApp: App {
                         .task {
                             await runPostSetupBootstrapTasksIfNeeded()
                         }
+                        #if DEBUG && targetEnvironment(simulator)
+                        .overlay(alignment: .bottom) {
+                            if alarmFixtureReady && scenePhase == .active {
+                                Button("Simulate Dose 2 alarm") {
+                                    alarmFixtureReady = false
+                                    container.alarmService.startRinging()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .accessibilityIdentifier("uitest-start-dose2-alarm")
+                            }
+                        }
+                        #endif
                 } else {
                     SetupWizardView(isSetupComplete: $isSetupComplete)
                         .environment(\.colorScheme, themeManager.currentTheme.resolvedColorScheme)
@@ -400,6 +412,12 @@ struct DoseTapApp: App {
         await container.alarmService.reconcileSession(
             container.sessionRepository, reason: .appActive
         )
+        #if DEBUG && targetEnvironment(simulator)
+        // Start the real in-app presenter on demand after setup, outside the
+        // launch race between alarm cleanup and the first visible frame.
+        let arguments = ProcessInfo.processInfo.arguments
+        alarmFixtureReady = arguments.contains("--uitesting") && arguments.contains("--uitesting-alarm-ringing")
+        #endif
     }
 
     private func requestNotificationPermissionIfNeeded() async {

@@ -212,6 +212,18 @@ missed outcomes. Work-night checks cover continuing, changing a single date and
 editing the wake time without recording a dose. A relaunch with the same test
 database must preserve the prior night without inserting the fixture again.
 
+Each Dose 2 confirmation journey reuses its own isolated diary across launches.
+In the alarm case, the debug simulator exposes a one-time trigger only after
+startup reminder reconciliation and scene activation. The test checks that
+Dose 2 is pending, triggers the real in-app ringing presenter, opens review
+and cancels. This checks the alarm UI without scheduling a system alarm.
+The History journey selects a visible section by its measured menu row and
+checks the destination heading before scrolling to the saved wake answer.
+It uses the existing 240-second History allowance for two cold relaunches.
+At accessibility text sizes the questionnaire uses a scrollable section list.
+To exercise all six standard menu destinations without a follow-up scroll,
+run `DoseTapUITests/DoseTapUITests/testMorningSectionMenuJumps`.
+
 The same iPhone safety job verifies manual daytime authoring against an isolated
 file-backed database. It saves an explicit zero through Tonight, saves a
 correction from History, then relaunches and reopens both revisions. The

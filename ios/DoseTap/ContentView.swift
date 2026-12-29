@@ -48,11 +48,6 @@ struct ContentView: View {
         .onAppear {
             refreshNightAppearance()
             themeManager.syncWindowInterfaceStyle()
-            #if DEBUG && targetEnvironment(simulator)
-            if ProcessInfo.processInfo.arguments.contains("--uitesting-alarm-ringing") {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { alarmService.startRinging() }
-            }
-            #endif
         }
         .onChange(of: themeManager.currentTheme) { _ in
             themeManager.syncWindowInterfaceStyle()
