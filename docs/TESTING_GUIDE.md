@@ -224,6 +224,8 @@ At accessibility text sizes the questionnaire uses a scrollable section list.
 To exercise all six standard menu destinations without a follow-up scroll,
 run `DoseTapUITests/DoseTapUITests/testMorningSectionMenuJumps`.
 
+Run `DoseTapUITests/AlarmReadabilityUITests` for Light, Dark and Night Mode at standard and largest text sizes. Each test checks that the warning and actions remain reachable, then uses Stop Alarm and verifies that Dose 2 is still pending after restarting without the fixture. Device alarm delivery needs a separate check.
+
 The same iPhone safety job verifies manual daytime authoring against an isolated
 file-backed database. It saves an explicit zero through Tonight, saves a
 correction from History, then relaunches and reopens both revisions. The

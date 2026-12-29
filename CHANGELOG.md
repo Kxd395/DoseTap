@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 0.5.2 (120) Wave 2D candidate
 
+- Keep the in-app Dose 2 alarm readable in Night Mode and let the warning and controls scroll at large text sizes.
 - Keep the optional wake question on the Dose 2 screen. Move timing reasons and notes to Morning Check-In. Early and late records require a three-second hold or a separate accessibility confirmation for an already taken dose.
 - Choose Now or Earlier tonight and review work-night limits on the same screen. A missed dose stays separate from a dose taken at an uncertain time.
 - Keep unknown times out of timing guidance, sleep comparisons and report intervals. Check the current night and prior entries again before committing a change or undo.

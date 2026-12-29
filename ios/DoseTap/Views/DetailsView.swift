@@ -27,92 +27,102 @@ func defaultTimelineMode(
 
 // MARK: - Alarm Ringing View
 struct AlarmRingingView: View {
+    @EnvironmentObject private var themeManager: ThemeManager
     @ObservedObject private var alarmService = AlarmService.shared
     let coordinator: DoseActionCoordinator
     @State private var isSnoozing = false
     @State private var snoozeMessage: String?
 
     var body: some View {
-        ZStack {
-            LinearGradient(
-                colors: [.red.opacity(0.9), .orange.opacity(0.9)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
-
-            VStack(spacing: 20) {
-                Image(systemName: "alarm.fill")
-                    .font(.system(size: 64))
-                    .foregroundColor(.white)
-                Text("Dose 2 Reminder")
-                    .font(.largeTitle.bold())
-                    .foregroundColor(.white)
-                Text("Stopping this alarm does not record Dose 2. Review your medication record in Tonight.")
-                    .multilineTextAlignment(.center)
-                    .foregroundColor(.white.opacity(0.95))
-                    .padding(.horizontal, 24)
-                // Record Dose 2 opens the same review as the Tonight button.
-                // Nothing is recorded until the user confirms there.
-                Button {
-                    // ContentView starts the review after this cover finishes dismissing.
-                    URLRouter.shared.dose2ReviewPendingAfterAlarm = true
-                    alarmService.stopRinging(acknowledge: true)
-                } label: {
-                    Label("Record Dose 2…", systemImage: "pills.fill")
-                        .font(.headline)
-                        .foregroundColor(.red)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .padding(.vertical, 8)
-                        .background(Color.white)
-                        .cornerRadius(12)
+        GeometryReader { viewport in
+            ScrollView {
+                VStack(spacing: 24) {
+                    reminder
+                    actions
                 }
-                .padding(.horizontal, 24)
-                .accessibilityIdentifier("alarm-record-dose2")
-                .accessibilityHint("Stops the alarm and opens the Dose 2 review. Nothing is recorded until you confirm.")
-
-                Button {
-                    snooze()
-                } label: {
-                    Group {
-                        if isSnoozing {
-                            ProgressView().tint(.white)
-                        } else {
-                            Text(DoseControlCopy.snoozeLabel(minutes: alarmService.snoozeDurationMinutes))
-                        }
-                    }
-                    .font(.headline)
-                    .foregroundColor(.white)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .padding(.vertical, 8)
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white, lineWidth: 2))
-                }
-                .disabled(isSnoozing)
-                .padding(.horizontal, 24)
-                .accessibilityIdentifier("alarm-snooze")
-
-                if let snoozeMessage {
-                    Text(snoozeMessage)
-                        .font(.callout.weight(.semibold))
-                        .foregroundColor(.white)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
-                        .accessibilityIdentifier("alarm-snooze-message")
-                }
-
-                Button {
-                    alarmService.stopRinging(acknowledge: true)
-                } label: {
-                    Text("Stop Alarm")
-                        .font(.headline)
-                        .foregroundColor(.white)
-                        .underline()
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .padding(.horizontal, 24)
-                .accessibilityHint("Stops the sound. Dose 2 stays unrecorded.")
+                .multilineTextAlignment(.center)
+                .padding(24)
+                .frame(maxWidth: 520)
+                .frame(maxWidth: .infinity, minHeight: viewport.size.height)
             }
         }
+        // The presentation applies the red filter once. A neutral foreground
+        // keeps the text and the filled button distinct from the dark surface.
+        .foregroundStyle(Color.primary)
+        .background(themeManager.currentTheme.backgroundColor.ignoresSafeArea())
+    }
+
+    private var reminder: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "alarm.fill")
+                .font(.system(size: 48))
+                .foregroundStyle(themeManager.currentTheme == .night ? Color.white : .red)
+                .padding(18)
+                .background(Color.red.opacity(0.12), in: Circle())
+                .accessibilityHidden(true)
+            Text("Dose 2 Reminder")
+                .font(.largeTitle.bold())
+                .accessibilityAddTraits(.isHeader)
+            Text("Stopping this alarm does not record Dose 2. Review your medication record in Tonight.")
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var actions: some View {
+        VStack(spacing: 16) {
+            Button {
+                // ContentView starts review after dismissal. Only review can record a dose.
+                URLRouter.shared.dose2ReviewPendingAfterAlarm = true
+                alarmService.stopRinging(acknowledge: true)
+            } label: {
+                Label("Record Dose 2…", systemImage: "pills.fill")
+                    .foregroundStyle(themeManager.currentTheme.backgroundColor)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .padding(.vertical, 8)
+                    .background(Color.primary, in: RoundedRectangle(cornerRadius: 12))
+                    .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("alarm-record-dose2")
+            .accessibilityHint("Stops the alarm and opens the Dose 2 review. Nothing is recorded until you confirm.")
+
+            Button {
+                snooze()
+            } label: {
+                Group {
+                    if isSnoozing {
+                        ProgressView().tint(Color.primary)
+                    } else {
+                        Text(DoseControlCopy.snoozeLabel(minutes: alarmService.snoozeDurationMinutes))
+                    }
+                }
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .padding(.vertical, 8)
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary, lineWidth: 2))
+                .contentShape(Rectangle())
+            }
+            .disabled(isSnoozing)
+            .accessibilityIdentifier("alarm-snooze")
+
+            if let snoozeMessage {
+                Text(snoozeMessage)
+                    .font(.callout.weight(.semibold))
+                    .accessibilityIdentifier("alarm-snooze-message")
+            }
+
+            Button {
+                alarmService.stopRinging(acknowledge: true)
+            } label: {
+                Text("Stop Alarm")
+                    .underline()
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityHint("Stops the sound. Dose 2 stays unrecorded.")
+        }
+        .font(.headline)
+        .buttonStyle(.plain)
     }
 }
 

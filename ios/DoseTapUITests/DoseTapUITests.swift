@@ -3655,6 +3655,78 @@ final class DoseTapUITests: XCTestCase {
     }
 }
 
+/// DOSETAP-93: keep the warning and all controls reachable at both text sizes.
+/// Stop must leave the pending dose untouched even after a relaunch.
+final class AlarmReadabilityUITests: XCTestCase {
+    func testLight() { verifyAlarm(theme: "Light") }
+    func testDark() { verifyAlarm(theme: "Dark") }
+    func testNight() { verifyAlarm(theme: "Night Mode") }
+    func testLightLargestText() { verifyAlarm(theme: "Light", largestText: true) }
+    func testDarkLargestText() { verifyAlarm(theme: "Dark", largestText: true) }
+    func testNightLargestText() { verifyAlarm(theme: "Night Mode", largestText: true) }
+
+    private func verifyAlarm(theme: String, largestText: Bool = false) {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        let category = largestText ? "UICTContentSizeCategoryAccessibilityXXXL" : "UICTContentSizeCategoryL"
+        app.launchEnvironment["DOSETAP_DAYTIME_TEST_ID"] = UUID().uuidString
+        app.launchArguments = [
+            "--uitesting", "--uitesting-dose2-confirmation", "--uitesting-alarm-ringing",
+            "-notifications_enabled", "NO", "-UIPreferredContentSizeCategoryName", category
+        ]
+        app.launch()
+        defer { app.terminate() }
+        let trigger = app.buttons["uitest-start-dose2-alarm"]
+        XCTAssertTrue(trigger.waitForExistence(timeout: 15))
+        func assertPending() {
+            let dose = app.buttons["dose-primary-action"]
+            XCTAssertTrue(dose.waitForExistence(timeout: 10))
+            XCTAssertTrue(dose.label.contains("Record Dose 2"))
+            XCTAssertFalse(app.buttons["dose2-confirm-record"].exists)
+        }
+        assertPending()
+        // A seeded first dose can activate automatic Night Mode regardless of launch defaults.
+        let appearance = app.buttons["Theme quick switch"]
+        XCTAssertTrue(appearance.waitForExistence(timeout: 5))
+        for _ in 0..<3 {
+            if appearance.value as? String == theme { break }
+            appearance.tap()
+        }
+        XCTAssertEqual(appearance.value as? String, theme)
+        trigger.tap()
+        let heading = app.staticTexts["Dose 2 Reminder"]
+        XCTAssertTrue(heading.waitForExistence(timeout: 10))
+        let warning = app.staticTexts["Stopping this alarm does not record Dose 2. Review your medication record in Tonight."]
+        let stop = app.buttons["Stop Alarm"]
+        let screen = app.frame
+        func capture(_ part: String) {
+            let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            image.name = "Alarm \(theme) \(category) \(part)"
+            image.lifetime = .keepAlways
+            add(image)
+        }
+        capture("reminder")
+        for control in [heading, warning, app.buttons["alarm-record-dose2"], app.buttons["alarm-snooze"], stop] {
+            XCTAssertTrue(control.exists)
+            for _ in 0..<4 {
+                if screen.contains(control.frame) && control.isHittable { break }
+                app.swipeUp(velocity: .slow)
+            }
+            XCTAssertTrue(screen.contains(control.frame), "\(control.label) must fit in the visible area")
+            XCTAssertTrue(control.isHittable, "\(control.label) must be reachable")
+        }
+        if largestText { capture("actions") }
+        stop.tap()
+        XCTAssertTrue(stop.waitForNonExistence(timeout: 5))
+        assertPending()
+        app.terminate()
+        app.launchArguments.removeAll { $0 == "--uitesting-dose2-confirmation" || $0 == "--uitesting-alarm-ringing" }
+        app.launch()
+        assertPending()
+    }
+}
+
 final class DoseTapDiaryHistoryUITests: XCTestCase {
     override func setUp() {
         super.setUp()
