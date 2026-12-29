@@ -72,6 +72,12 @@ For the active session:
 - Invalidate medication undo on dependent changes. Recheck the exact session, event and revision in the deletion transaction. Reject any Dose 2 removal with a dependent extra dose, even when called directly.
 - An encrypted restore requires a durable recovery marker, a verified snapshot of any previous database and full application validation on replacement and recovery. Preserve recovery evidence on failure. Never report success merely because SQLite opened or a file was moved.
 
+### Dose 2 wake corrections (DOSETAP-133)
+
+- An explicit confirmation stores an optional wake link in the existing `night_outcome.v1` JSON with the Dose 2 event ID, choice, previous answer (absent or Unknown) and revision. The short-lived Undo receipt includes the exact resulting diary bytes or verified absence. A new process does not recover an expired Undo.
+- Recheck the original record and diary under the same write transaction. Undo, direct clearing and reviewed changes from taken to skipped or unrecorded retire the linked answer with a reasoned revision. Keep earlier revisions, backup alarm, day type and other independent answers. A taken-to-taken correction keeps the wake choice with the corrected record and preserves the original attribution in history.
+- A separate change of wake answer retires its link. Refuse automatic removal on ambiguous identity, unowned answers or a stale revision. Review independent wake answers in History before clearing the dose. Never discard an earlier medication correction by deleting its only audit trail through quick Undo.
+
 ## Failure Classification
 
 The persistence boundary distinguishes database unavailable/open failure, full disk, corruption, constraints, busy/locked storage, I/O failure, statement failure, transaction failure, stale-state precondition, and unknown failure. Transaction stages are `open`, `preflight`, `begin`, `delete`, `insert`, `update`, `commit`, and `rollback`.

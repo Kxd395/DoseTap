@@ -37,6 +37,24 @@ public struct ReviewedSleepWindow: Codable, Hashable, Sendable {
     }
 }
 
+extension StoredDoseEvent {
+    enum MeasurementPrecision: String { case exact, approximate, unknown }
+
+    /// Read only the effective occurrence. A correction can retain earlier rows in nested audit data.
+    var measurementPrecision: MeasurementPrecision? {
+        guard let metadata else { return .exact }
+        guard let object = try? JSONSerialization.jsonObject(with: Data(metadata.utf8)) as? [String: Any]
+        else { return nil }
+        guard let raw = object["time_precision"] else { return .exact }
+        guard let value = raw as? String else { return nil }
+        return MeasurementPrecision(rawValue: value)
+    }
+
+    public var exactOccurrenceTime: Date? {
+        measurementPrecision == .exact && timestamp.timeIntervalSinceReferenceDate.isFinite ? timestamp : nil
+    }
+}
+
 /// Local boundary checks only. Recompute after any source change; this is not sleep coverage.
 public struct ReviewedWindowAssessment: Codable, Hashable, Sendable {
     public enum Status: String, Codable, Sendable { case missing, checked, needsReview }
@@ -86,18 +104,25 @@ public struct ReviewedWindowAssessment: Codable, Hashable, Sendable {
         }) {
             reasons.insert(.invalidDoseRecords)
         }
-        if first.count > 1 || second.count + skipped.count > 1 ||
+        if first.count + doses.filter({ $0.eventType == "dose1_skipped" }).count > 1 ||
+            second.count + skipped.count > 1 ||
             ((!second.isEmpty || !skipped.isEmpty || !extras.isEmpty || !snoozes.isEmpty) && first.count != 1) ||
             (!extras.isEmpty && second.count != 1) { reasons.insert(.invalidDoseRecords) }
-        for dose in taken + skipped + snoozes {
-            if !dose.timestamp.timeIntervalSinceReferenceDate.isFinite || dose.timestamp > now ||
-                (dose.eventType != "dose1" && first.first.map { dose.timestamp < $0.timestamp } == true) ||
-                (dose.eventType == "extra_dose" && second.first.map { dose.timestamp < $0.timestamp } == true) {
+        // Keep all reports for the structural checks above. Only exact instants constrain other events.
+        let firstTime = first.first?.exactOccurrenceTime
+        let secondTime = second.first?.exactOccurrenceTime
+        for dose in taken {
+            guard dose.measurementPrecision != nil else { reasons.insert(.invalidDoseRecords); continue }
+            guard let time = dose.exactOccurrenceTime else { continue }
+            if (dose.eventType != "dose1" && firstTime.map { time < $0 } == true) ||
+                (dose.eventType == "extra_dose" && secondTime.map { time < $0 } == true) {
                 reasons.insert(.invalidDoseRecords)
-            } else if dose.eventType != "dose2_skipped" && dose.eventType != "snooze" &&
-                        (dose.timestamp < window.start || dose.timestamp >= window.end) {
+            } else if time < window.start || time >= window.end {
                 reasons.insert(.doseOutsideWindow)
             }
+        }
+        if let firstTime, (skipped + snoozes).contains(where: { $0.timestamp < firstTime }) {
+            reasons.insert(.invalidDoseRecords)
         }
         for other in otherWindows where other != window {
             if other.validationError(now: now) != nil || other.sessionID == sessionID {

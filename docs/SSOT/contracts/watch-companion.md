@@ -45,6 +45,11 @@ The iPhone persists an additive SQLite ledger table `watch_command_receipts` key
 5. Sleep events use `command_id` as `sleep_events.id` and check row existence before writing so duplicate delivery never overwrites a later user edit. Watch attribution is derived from joining `watch_command_receipts` without altering `sleep_events` columns.
 6. Retention prunes finalized receipts older than 14 days and caps finalized history at the newest 1000 rows while preserving `in_flight` rows younger than 1 hour.
 
+### Sleep-event Undo on iPhone (DOSETAP-133 / DOSETAP-115)
+
+- The iPhone stores the Undo receipt and either the exact event deletion with its sync tombstone or a verified cancellation of an undelivered log in one SQLite transaction. Check pending targets for an already persisted event. A terminal failure, another command kind or an independently edited event cannot authorize a deletion.
+- Check the final acknowledgment and target state before commit. Storage errors, incomplete reads, conflicting receipts and failed commits return `retryLater` without caching success. Duplicate delivery replays the same decision for that command and target. Publish deletion diagnostics and session changes only after a committed removal. An interrupted pending log must stay retryable if recovery cannot read the event.
+
 ## Late and Offline Sleep-Event Session Boundary Policy
 
 `WatchSleepEventSessionPolicy` evaluates each `logSleepEvent` against the iPhone's current timezone and 18:00 rollover key (`sessionKey`):

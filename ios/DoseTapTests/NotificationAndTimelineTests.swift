@@ -281,6 +281,25 @@ final class AlarmSchedulingTests: XCTestCase {
         }
     }
 
+    func testDose2WakeConfirmationUndoLeavesEditableDiary() async throws {
+        let (app, _, _) = try makeUndoFixture()
+        let repo = app.sessionRepository
+        let night = try XCTUnwrap(repo.activeSessionDate)
+        guard case .needsConfirm(.dose2Record(let review)) = await app.doseCoordinator.takeDose2() else {
+            return XCTFail("Expected Dose 2 confirmation")
+        }
+        _ = await app.doseCoordinator.confirmDose2(review, wakeMethod: .natural)
+        XCTAssertEqual(try repo.nightOutcomeSnapshot(sessionDate: night).record?.answers.wakeMethod, .natural)
+        guard case .success = await app.undoState.performUndoResult() else { return XCTFail("Expected Undo") }
+        repo.reload()
+        let snapshot = try repo.nightOutcomeSnapshot(sessionDate: night)
+        var answers = try XCTUnwrap(snapshot.record?.answers)
+        XCTAssertEqual(answers.wakeMethod, .unknown)
+        answers.dayType = .dayOff
+        XCTAssertTrue(repo.saveNightOutcome(answers, review: snapshot, reason: "").isCommitted)
+        XCTAssertNil(repo.dose2Time)
+    }
+
     func testUndoDose2AndSkipRestoreOnlyRemainingReminders() async throws {
         for skip in [false, true] {
             let (app, client, now) = try makeUndoFixture()
