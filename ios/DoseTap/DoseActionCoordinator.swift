@@ -206,7 +206,7 @@ final class DoseActionCoordinator: ObservableObject {
         fileprivate let sessionId: String
         let dose1Time: Date
         fileprivate let override: DoseOverride
-        fileprivate let workWarning: WorkWakeWarning?
+        let workWarning: WorkWakeWarning?
         fileprivate let reason: String?
         fileprivate let reasonNotes: String?
         fileprivate let surface: RegistrationSurface
@@ -502,6 +502,15 @@ final class DoseActionCoordinator: ObservableObject {
         return .success(message: "Undo saved and remaining Dose 2 reminders restored")
     }
 
+    /// Tonight can show the advisory in the same review as the explicit record button.
+    /// Other surfaces retain their independent work-warning response.
+    func reviewDose2OnTonight() async -> ActionResult {
+        sessionRepo?.refreshForTimeChange()
+        return await evaluateDose2(override: .none, acknowledgedWorkWarning: nil, reason: nil,
+                                   reasonNotes: nil, surface: .tonightButton, explicitlyConfirmed: false,
+                                   inlineWorkNotice: true)
+    }
+
     func takeDose2(
         override: DoseOverride = .none,
         acknowledgedWorkWarning: WorkWakeWarning? = nil,
@@ -632,7 +641,8 @@ final class DoseActionCoordinator: ObservableObject {
         sessionRepo?.refreshForTimeChange()
         guard let repository = sessionRepo,
               repository.activeSessionId == confirmation.sessionId,
-              repository.dose1Time == confirmation.dose1Time,
+              repository.dose1TimeForReminders == confirmation.dose1Time,
+              repository.activeSessionEnd == nil, repository.wakeFinalTime == nil, !repository.checkInCompleted,
               repository.dose2Time == nil, !repository.dose2Skipped else {
             return .blocked(reason: "The session changed. Review the current record before confirming Dose 2.")
         }
@@ -647,11 +657,19 @@ final class DoseActionCoordinator: ObservableObject {
             guard timing == .inWindow else {
                 return .blocked(reason: "That time is outside the Dose 2 window. Use Resolve Dose 2 or History for outside-window times.")
             }
+            guard let date = repository.activeSessionDate,
+                  let schedule = try? repository.workWakeSchedule() else {
+                return .retryRequired(message: "Your work schedule could not be read. Reopen Tonight and retry.")
+            }
+            let notice = schedule.warning(sessionId: confirmation.sessionId, sessionDate: date,
+                                          dose1: confirmation.dose1Time, now: occurrence,
+                                          doseTargetMinutes: repository.activeDoseTargetMinutes)
+            if let notice, notice != confirmation.workWarning { return .needsConfirm(.workWake(notice)) }
             return await performDose2(
                 at: occurrence,
                 eventName: "Dose 2",
                 isLate: false,
-                workWarning: confirmation.workWarning,
+                workWarning: notice,
                 isEarly: false,
                 entryMode: .retrospective,
                 recordedAt: now,
@@ -723,7 +741,8 @@ final class DoseActionCoordinator: ObservableObject {
         reasonNotes: String?,
         surface: RegistrationSurface,
         explicitlyConfirmed: Bool,
-        wakeMethod: Dose2WakeKind? = nil
+        wakeMethod: Dose2WakeKind? = nil,
+        inlineWorkNotice: Bool = false
     ) async -> ActionResult {
         let sig = DoseSignpost.begin(.takeDose2, "override=\(override),surface=\(surface.rawValue)")
         defer { DoseSignpost.end(.takeDose2, sig) }
@@ -757,7 +776,9 @@ final class DoseActionCoordinator: ObservableObject {
                 } catch {
                     return .retryRequired(message: "Your work schedule could not be read. Review it in Weekly Schedule and retry.")
                 }
-                if let warning = workWarning, warning != acknowledgedWorkWarning { return .needsConfirm(.workWake(warning)) }
+                if let warning = workWarning, warning != acknowledgedWorkWarning, !inlineWorkNotice {
+                    return .needsConfirm(.workWake(warning))
+                }
             }
             if input.dose2Time != nil {
                 guard override == .extraDoseConfirmed else {

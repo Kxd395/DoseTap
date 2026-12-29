@@ -2408,12 +2408,13 @@ final class DoseTapUITests: XCTestCase {
         let action = app.buttons["dose-primary-action"]
         XCTAssertTrue(action.waitForExistence(timeout: 15))
         action.tap()
-        let warning = app.navigationBars["Work and Wake Warning"]
+        let warning = app.navigationBars["Confirm Dose 2"]
         XCTAssertTrue(warning.waitForExistence(timeout: 5))
         let before = XCTAttachment(screenshot: app.screenshot())
         before.name = "Work warning before dated exception"
         before.lifetime = .keepAlways
         add(before)
+        app.buttons["dose2-adjust-date"].tap()
         let notWorking = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "I'm Not Working ")).firstMatch
         XCTAssertTrue(notWorking.exists)
         notWorking.tap()
@@ -2430,6 +2431,9 @@ final class DoseTapUITests: XCTestCase {
         let action = app.buttons["dose-primary-action"]
         XCTAssertTrue(action.waitForExistence(timeout: 15))
         action.tap()
+        let adjustments = app.buttons["dose2-adjust-date"]
+        XCTAssertTrue(adjustments.waitForExistence(timeout: 5))
+        adjustments.tap()
         let changeWake = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Change ")).firstMatch
         XCTAssertTrue(changeWake.waitForExistence(timeout: 5))
         changeWake.tap()
@@ -2558,11 +2562,10 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(action.waitForExistence(timeout: 15))
         let night = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Tonight – ")).firstMatch.label
         action.tap()
-        let record = app.buttons["Continue to Record Dose 2"]
-        XCTAssertTrue(record.waitForExistence(timeout: 5))
-        record.tap()
         let confirm = app.buttons["dose2-confirm-record"]
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "Acknowledging a work warning must not record Dose 2")
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["dose2-work-notice"].exists)
+        XCTAssertFalse(app.buttons["Continue to Record Dose 2"].exists, "The notice belongs in the single review")
         confirm.tap()
         XCTAssertTrue(app.staticTexts[night].waitForExistence(timeout: 5))
         XCTAssertFalse(action.exists)

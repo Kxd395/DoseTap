@@ -166,7 +166,6 @@ struct LegacyTonightView: View {
     @State private var extraDoseConfirmation: DoseActionCoordinator.ExtraDoseConfirmation?
     @State private var showEditTonightDoses = false
     @State private var overrideFeedback: DoseActionFeedback?
-    @State private var pendingWorkWakeWarning: WorkWakeWarning?
     @State private var clearOverrideFeedbackTask: Task<Void, Never>?
     @State private var incompleteSessionDate: String? = nil
     @State private var showIncompleteCheckIn = false
@@ -545,15 +544,6 @@ struct LegacyTonightView: View {
             )
             .nightModePresentation()
         }
-        .sheet(item: $pendingWorkWakeWarning) { warning in
-            WorkWakeWarningSheet(
-                warning: warning,
-                repository: sessionRepo,
-                coordinator: coordinator,
-                onResult: handleOverrideActionResult
-            )
-            .nightModePresentation()
-        }
         // Incomplete session check-in sheet
         .sheet(isPresented: $showIncompleteCheckIn) {
             Group {
@@ -623,9 +613,6 @@ struct LegacyTonightView: View {
                     }
                 }
             }
-        }
-        if case .workWake(let warning) = presentation.confirmation {
-            pendingWorkWakeWarning = warning
         }
         if case .blocked(let reason) = result {
             appLogger.warning("Dose override blocked: \(reason, privacy: .private)")

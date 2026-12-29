@@ -376,13 +376,12 @@ struct Dose2RecordConfirmationSheet: View {
     @State private var isSaving = false
     @State private var errorMessage: String?
     @State private var wakeMethod: Dose2WakeKind = .unknown
-    @State private var takenNow = true
-    @State private var earlierTime = Date()
+    @State private var earlier: Date?
 
-    private var now: Date { coordinator.dateProvider.now() }
-
-    private var earliestSelectable: Date {
-        confirmation.dose1Time.addingTimeInterval(60)
+    private var workNotice: WorkWakeWarning? {
+        guard let notice = confirmation.workWarning else { return nil }
+        if let earlier, earlier <= notice.targetAt { return nil }
+        return notice
     }
 
     var body: some View {
@@ -394,42 +393,10 @@ struct Dose2RecordConfirmationSheet: View {
                     Text("Confirm only if you have already taken it. Opening or stopping an alarm does not record a dose.")
                         .foregroundStyle(.secondary)
                 }
-                Section("Dose 2 taken at") {
-                    Picker("Recorded occurrence", selection: $takenNow) {
-                        Text("Now").tag(true)
-                        Text("Earlier tonight").tag(false)
-                    }
-                    .pickerStyle(.segmented)
-                    .onChange(of: takenNow) { isNow in
-                        if !isNow {
-                            let defaultEarlier = max(earliestSelectable, now.addingTimeInterval(-10 * 60))
-                            earlierTime = min(now, defaultEarlier)
-                        }
-                        errorMessage = nil
-                    }
-                    if !takenNow {
-                        HStack(spacing: 8) {
-                            ForEach([10, 15, 30], id: \.self) { minutes in
-                                let candidate = now.addingTimeInterval(Double(-minutes) * 60)
-                                let isValid = candidate > confirmation.dose1Time
-                                Button("\(minutes)m ago") {
-                                    earlierTime = candidate
-                                    errorMessage = nil
-                                }
-                                .buttonStyle(.bordered)
-                                .font(.caption.weight(.medium))
-                                .disabled(!isValid)
-                            }
-                        }
-                        DatePicker(
-                            "Taken at",
-                            selection: $earlierTime,
-                            in: min(earliestSelectable, now)...now,
-                            displayedComponents: [.date, .hourAndMinute]
-                        )
-                        .onChange(of: earlierTime) { _ in errorMessage = nil }
-                    }
+                if let workNotice, let repository = coordinator.sessionRepo {
+                    WorkTargetNotice(warning: workNotice, repository: repository, onAdjusted: { dismiss() })
                 }
+                Dose2TimeChoice(firstDose: confirmation.dose1Time, now: coordinator.dateProvider.now, earlier: $earlier)
                 Section { Dose2WakeSelection(selection: $wakeMethod) }
             }
             .safeAreaInset(edge: .bottom) {
@@ -443,7 +410,7 @@ struct Dose2RecordConfirmationSheet: View {
                         guard !isSaving, scenePhase == .active else { return }
                         isSaving = true
                         errorMessage = nil
-                        let occurrence = takenNow ? nil : earlierTime
+                        let occurrence = earlier
                         Task {
                             let result = await coordinator.confirmDose2(
                                 confirmation,
@@ -462,7 +429,7 @@ struct Dose2RecordConfirmationSheet: View {
                             }
                         }
                     } label: {
-                        Text(takenNow ? "Yes — Record Dose 2 Now" : "Yes — Record Dose 2 Earlier")
+                        Text(earlier == nil ? "Yes, Record Dose 2 Now" : "Yes, Record Dose 2 Earlier")
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }
@@ -490,146 +457,6 @@ struct Dose2RecordConfirmationSheet: View {
                 coordinator.cancelDose2Confirmation(confirmation)
                 dismiss()
             }
-        }
-    }
-}
-
-struct WorkWakeWarningSheet: View {
-    @State var warning: WorkWakeWarning
-    let repository: SessionRepository
-    var coordinator: DoseActionCoordinator? = nil
-    var recordOccurrence: ((WorkWakeWarning) async -> DoseActionCoordinator.ActionResult)? = nil
-    let onResult: (DoseActionCoordinator.ActionResult) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var error: String?
-    @State private var saving = false
-    @State private var changingWake = false
-    @State private var wakeTime = Date()
-    @State private var dose2Confirmation: DoseActionCoordinator.Dose2Confirmation?
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                if !changingWake {
-                Section {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Label("Later than your work-night target", systemImage: "clock.badge.exclamationmark")
-                            .font(.headline)
-                            .foregroundStyle(.orange)
-                        Text("The selected dose time is later than the target you saved for this working date.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 4)
-                    LabeledContent("Working date", value: warning.dateLabel)
-                    LabeledContent("Wake time", value: warning.wakeLabel)
-                    LabeledContent("Warning target", value: warning.target.title)
-                } footer: {
-                    Text("Times use \(warning.timeZoneIdentifier). This advisory does not change your medication timing window.")
-                }
-                Section {
-                    Button("Continue to Record Dose 2") {
-                        saving = true
-                        Task {
-                            let result: DoseActionCoordinator.ActionResult
-                            if let recordOccurrence {
-                                result = await recordOccurrence(warning)
-                            } else if let coordinator {
-                                result = await coordinator.takeDose2(acknowledgedWorkWarning: warning)
-                            } else {
-                                result = .blocked(reason: "Reopen the dose record and retry.")
-                            }
-                            saving = false
-                            switch result {
-                            case .success, .attentionRequired:
-                                dismiss()
-                                onResult(result)
-                            case .needsConfirm(.workWake(let updated)):
-                                warning = updated
-                                error = "Your schedule changed. Review the updated warning."
-                            case .needsConfirm(.dose2Record(let confirmation)):
-                                dose2Confirmation = confirmation
-                            case .blocked(let message), .retryRequired(let message): error = message
-                            case .needsConfirm: error = "Dose state changed. Cancel and review the current dose action."
-                            }
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .frame(maxWidth: .infinity)
-                    .disabled(saving)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                    .sheet(item: $dose2Confirmation) { confirmation in
-                        Group {
-                            if let coordinator {
-                                Dose2RecordConfirmationSheet(confirmation: confirmation, coordinator: coordinator) { result in
-                                    onResult(result)
-                                    dismiss()
-                                }
-                            }
-                        }
-                        .nightModePresentation()
-                    }
-                }
-                Section {
-                    Button {
-                        saveException(isWorking: false)
-                    } label: {
-                        Label("I'm not working this date", systemImage: "calendar.badge.minus")
-                    }
-                    .accessibilityLabel("I'm Not Working \(warning.dateLabel)")
-                    .disabled(saving)
-                    Button {
-                        wakeTime = warning.requiredWake
-                        changingWake = true
-                    } label: {
-                        Label("Change this date's wake time", systemImage: "alarm")
-                    }
-                    .accessibilityLabel("Change \(warning.dateLabel)'s Wake Time")
-                    .disabled(saving)
-                } header: {
-                    Text("Adjust this date")
-                } footer: {
-                    Text("Schedule changes leave Dose 2 unrecorded.")
-                }
-                }
-                if changingWake {
-                    Section {
-                        DatePicker("Required wake", selection: $wakeTime, displayedComponents: .hourAndMinute)
-                            .datePickerStyle(.wheel)
-                            .labelsHidden()
-                            .accessibilityLabel("Required wake time")
-                            .environment(\.timeZone, TimeZone(identifier: warning.timeZoneIdentifier) ?? .current)
-                        Button("Save Wake Time") { saveException(isWorking: true) }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.large)
-                            .frame(maxWidth: .infinity)
-                            .disabled(saving)
-                    } header: {
-                        Text(warning.dateLabel)
-                    } footer: {
-                        Text("Times use \(warning.timeZoneIdentifier). This updates only this date and leaves Dose 2 unrecorded. Your recurring schedule stays the same.")
-                    }
-                }
-                if let error { Text(error).foregroundStyle(.primary).accessibilityLabel("Not saved. \(error)") }
-            }
-            .navigationTitle(changingWake ? "Change Wake Time" : "Work and Wake Warning")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(saving) } }
-        }
-        .interactiveDismissDisabled(saving)
-    }
-
-    private func saveException(isWorking: Bool) {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: warning.timeZoneIdentifier) ?? .current
-        let minutes = changingWake ? calendar.component(.hour, from: wakeTime) * 60 + calendar.component(.minute, from: wakeTime) : nil
-        let result = repository.changeWorkWakeDate(warning, isWorking: isWorking, wakeMinutes: minutes)
-        if result.isCommitted {
-            dismiss() // Schedule changes never submit a medication action.
-        } else {
-            error = result.failure?.detail ?? "Schedule was not saved. Please retry."
         }
     }
 }

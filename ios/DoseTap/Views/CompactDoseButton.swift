@@ -13,7 +13,6 @@ struct CompactDoseButton: View {
     /// Optional binding to open Morning Check-In sheet when user taps primary
     /// button in `.finalizing` state.
     var showMorningCheckIn: Binding<Bool>? = nil
-    @State private var workWakeWarning: WorkWakeWarning?
     @State private var dose1Review: DoseActionCoordinator.Dose1Review?
     @State private var dose2Confirmation: DoseActionCoordinator.Dose2Confirmation?
     @State private var bedtimeReview: DoseActionCoordinator.BedtimeDose2Review?
@@ -88,14 +87,6 @@ struct CompactDoseButton: View {
             .sheet(item: $dose2Confirmation) { confirmation in
                 Dose2RecordConfirmationSheet(confirmation: confirmation, coordinator: coordinator, onCommitted: handleActionResult)
                     .nightModePresentation()
-            }
-            .sheet(item: $workWakeWarning) { warning in
-                Group {
-                    if let repository = coordinator.sessionRepo {
-                        WorkWakeWarningSheet(warning: warning, repository: repository, coordinator: coordinator, onResult: handleActionResult)
-                    }
-                }
-                .nightModePresentation()
             }
             .sheet(item: $bedtimeReview) { review in
                 BedtimeDose2Sheet(review: review, coordinator: coordinator, onCommitted: handleActionResult)
@@ -191,7 +182,7 @@ struct CompactDoseButton: View {
             if core.dose1Time == nil {
                 result = await coordinator.takeDose1()
             } else {
-                result = await coordinator.takeDose2()
+                result = await coordinator.reviewDose2OnTonight()
             }
             handleActionResult(result)
         }
@@ -221,8 +212,8 @@ struct CompactDoseButton: View {
             dose1Review = review
         case .dose2Record(let request):
             dose2Confirmation = request
-        case .workWake(let warning):
-            workWakeWarning = warning
+        case .workWake:
+            handleActionResult(.blocked(reason: "Your work schedule changed. Reopen Record Dose 2 to review it."))
         case .earlyDose, .outsideWindowOccurrence, .afterSkip:
             openBedtimeReview()
         case .extraDose:

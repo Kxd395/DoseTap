@@ -209,6 +209,23 @@ final class DoseActionCoordinatorClockTests: XCTestCase {
         XCTAssertNotNil(metadata["work_warning_acknowledgement"])
     }
 
+    func testInlineWorkAdvisoryNeedsExplicitRecordAndOnlyAppliesToSelectedTime() async throws {
+        let prior = UserSettingsManager.shared.targetIntervalMinutes
+        UserSettingsManager.shared.targetIntervalMinutes = 165
+        defer { UserSettingsManager.shared.targetIntervalMinutes = prior }
+        XCTAssertTrue(repository.saveWorkWakeSchedule(WorkWakeSchedule(timeZoneIdentifier: "UTC", workingWeekdays: Set(1...7), target: .doseTarget)).isCommitted)
+        dateProvider.advance(by: 30 * 60)
+        guard case .needsConfirm(.dose2Record(let review)) = await coordinator.reviewDose2OnTonight() else { return XCTFail("Expected a single review") }
+        XCTAssertNotNil(review.workWarning)
+        XCTAssertNil(repository.dose2Time)
+        let earlier = dose1Time.addingTimeInterval(155 * 60)
+        guard case .success = await coordinator.confirmDose2(review, occurrence: earlier) else { return XCTFail("Earlier record") }
+        let date = try XCTUnwrap(repository.activeSessionDate)
+        let event = try XCTUnwrap(storage.fetchDoseEvents(sessionId: repository.activeSessionId, sessionDate: date).first { $0.eventType == "dose2" })
+        XCTAssertEqual(event.timestamp, earlier)
+        XCTAssertFalse(event.metadata?.contains("work_warning_acknowledgement") == true)
+    }
+
     func testRetrospectiveWorkWarningPreservesOccurrenceAndRequiresSeparateConfirmation() async throws {
         let previousTarget = UserSettingsManager.shared.targetIntervalMinutes
         UserSettingsManager.shared.targetIntervalMinutes = 165
