@@ -204,6 +204,7 @@ final class AlarmSchedulingTests: XCTestCase {
         var timeZone: TimeZone
         var notificationsEnabled = true
         var activeSessionID: String?
+        weak var repository: SessionRepository?
 
         init(now: Date, timeZone: TimeZone) {
             self.now = now
@@ -1078,6 +1079,7 @@ final class AlarmSchedulingTests: XCTestCase {
         let repo = SessionRepository(storage: storage ?? .inMemory(),
             notificationScheduler: SystemNotificationScheduler(alarmService: alarm),
             clock: { env.now }, timeZoneProvider: { .current })
+        env.repository = repo
         let core = DoseTapCore(), undo = UndoStateManager()
         core.setSessionRepository(repo)
         let coordinator = DoseActionCoordinator(core: core, alarmService: alarm, dateProvider: UndoClock(environment: env),
@@ -1279,6 +1281,49 @@ final class AlarmSchedulingTests: XCTestCase {
         XCTAssertTrue(service.dose2RemindersDisabled(sessionId: "new"))
         service.resetForNewSession(closingSessionId: "new")
         XCTAssertFalse(service.dose2RemindersDisabled(sessionId: "new"))
+    }
+
+    func testNotificationSwitchOffRemovesOnlyDoseRequestsImmediatelyAndVerifiesRetry() async {
+        let client = FakeNotificationCenter(), env = makeEnvironment()
+        let alarms = makeService(client: client, environment: env)
+        let first = env.now, target = first.addingTimeInterval(180 * 60)
+        _ = await alarms.scheduleDose2Alarm(at: target, dose1Time: first)
+        _ = await alarms.scheduleDose2Reminders(dose1Time: first)
+        XCTAssertTrue(alarms.alarmScheduled && alarms.reminderScheduled)
+        let unrelated = SupplyReminderService.requestID
+        client.requestsByIdentifier[unrelated] = UNNotificationRequest(identifier: unrelated,
+            content: UNMutableNotificationContent(), trigger: nil)
+
+        env.notificationsEnabled = false
+        client.onAuthorization = { XCTFail("Switching off must not request permission") }
+        client.ignoresRemoval = true
+        let failed = await alarms.disableDoseNotifications()
+        XCTAssertEqual(failed, .unverified)
+        XCTAssertNotNil(alarms.lastSchedulingError)
+        XCTAssertFalse(alarms.alarmScheduled)
+        XCTAssertFalse(alarms.reminderScheduled)
+        client.ignoresRemoval = false
+        let retry = await alarms.disableDoseNotifications()
+        XCTAssertEqual(retry, .cancelled)
+        XCTAssertNil(alarms.lastSchedulingError)
+        XCTAssertEqual(Array(client.requestsByIdentifier.keys), [unrelated])
+        XCTAssertEqual(alarms.targetWakeTime, target, "Disabling notifications must preserve the chosen deadline")
+    }
+
+    func testNotificationSwitchOffInvalidatesSuspendedNotificationWrites() async {
+        for wake in [true, false] {
+            let client = FakeNotificationCenter(), env = makeEnvironment()
+            let alarms = makeService(client: client, environment: env)
+            client.onAuthorization = {
+                env.notificationsEnabled = false
+                _ = await alarms.disableDoseNotifications()
+            }
+            let result = wake
+                ? await alarms.scheduleDose2Alarm(at: env.now.addingTimeInterval(180 * 60), dose1Time: env.now)
+                : await alarms.scheduleDose2Reminders(dose1Time: env.now)
+            XCTAssertEqual(result.failure?.code, .cancelled)
+            XCTAssertTrue(client.requestsByIdentifier.isEmpty)
+        }
     }
 
     func testNotificationOnlyWakeAndWindowRemindersStopWhenDisabledEvenWithMatchingRequests() async {
@@ -1629,6 +1674,38 @@ final class AlarmSchedulingTests: XCTestCase {
         XCTAssertTrue(client.requestsByIdentifier.isEmpty)
         XCTAssertNil(alarms.targetWakeTime)
         XCTAssertNotNil(repo.dose2Time)
+    }
+
+    func testFinalWakeStopsNotificationAlarmBeforeCheckInAndBlocksSnoozeAndRetry() async throws {
+        let (app, client, now) = try makeUndoFixture()
+        let repo = app.sessionRepository, alarms = app.alarmService
+        let session = try XCTUnwrap(repo.activeSessionId), first = try XCTUnwrap(repo.dose1Time)
+        let target = first.addingTimeInterval(195 * 60)
+        _ = await alarms.scheduleDose2Alarm(at: target, dose1Time: first)
+        _ = await alarms.scheduleDose2Reminders(dose1Time: first)
+        XCTAssertTrue(alarms.canStartSnooze(in: repo))
+        XCTAssertTrue(repo.logSleepEvent(eventType: "wake_temp", timestamp: now))
+        let ignored = await alarms.completeFinalWake(in: repo, sessionId: session, wakeTime: now)
+        XCTAssertEqual(ignored, .notApplicable)
+        XCTAssertTrue(alarms.alarmScheduled && alarms.reminderScheduled)
+        let events = repo.fetchDoseEventsForActiveSession()
+        XCTAssertTrue(repo.setWakeFinalTime(now))
+        XCTAssertFalse(alarms.canStartSnooze(in: repo))
+        let snoozed = await alarms.snoozeAlarm(dose1Time: first)
+        XCTAssertNil(snoozed)
+        alarms.checkForDueAlarm(now: target, repository: repo)
+        XCTAssertFalse(alarms.isAlarmRinging)
+        let result = await alarms.completeFinalWake(in: repo, sessionId: session, wakeTime: now)
+        XCTAssertEqual(result, .cancelled)
+        XCTAssertTrue(client.requestsByIdentifier.isEmpty)
+        XCTAssertNil(alarms.targetWakeTime)
+        guard case .blocked = await app.doseCoordinator.retryDose1Alarm(sessionId: session, dose1: first,
+            targetMinutes: 195) else { return XCTFail("A stale alarm action must not restart this night") }
+        XCTAssertTrue(client.requestsByIdentifier.isEmpty)
+        XCTAssertFalse(repo.checkInCompleted)
+        XCTAssertEqual(repo.fetchDoseEventsForActiveSession(), events)
+        XCTAssertNil(repo.dose2Time)
+        XCTAssertFalse(repo.dose2Skipped)
     }
 
     func testCompletionDuringPendingReadSupersedesReconciliation() async {
@@ -2167,7 +2244,8 @@ final class AlarmSchedulingTests: XCTestCase {
                 return current
             },
             alarmPreferences: alarmPreferences,
-            activeSessionIDProvider: { environment.activeSessionID }
+            activeSessionIDProvider: { environment.activeSessionID },
+            repositoryProvider: { environment.repository }
         )
     }
 

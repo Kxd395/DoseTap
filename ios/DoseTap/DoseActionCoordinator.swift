@@ -397,7 +397,7 @@ final class DoseActionCoordinator: ObservableObject {
         guard let repo = sessionRepo else { return false }
         repo.refreshForTimeChange()
         return !repo.lastStorageReadFailed && repo.activeSessionId == sessionId && repo.dose1Time.map { abs($0.timeIntervalSince(dose1)) < 0.001 } == true
-            && repo.dose2Time == nil && !repo.dose2Skipped && !repo.checkInCompleted
+            && repo.dose2Time == nil && !repo.dose2Skipped && !repo.checkInCompleted && repo.finalWakeForDose1 == nil
     }
 
     // MARK: - Result Types

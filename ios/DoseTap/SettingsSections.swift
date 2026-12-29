@@ -354,12 +354,16 @@ extension SettingsView {
                 cleanupStaleStagedExportsIfIdle()
             }
             .onChange(of: settings.notificationsEnabled) { enabled in
-                guard enabled else { return }
                 Task {
-                    await validateNotificationAuthorization()
+                    if enabled {
+                        await validateNotificationAuthorization()
+                    } else if await AlarmService.shared.disableDoseNotifications() == .unverified {
+                        notificationPermissionMessage = "Dose notifications are off, but a reminder may still sound. Check notification permissions in iOS Settings."
+                        showingNotificationPermissionAlert = true
+                    }
                 }
             }
-            .alert("Notifications Disabled in iOS", isPresented: $showingNotificationPermissionAlert) {
+            .alert("Dose Notifications", isPresented: $showingNotificationPermissionAlert) {
                 Button("Open Settings") {
                     openSystemNotificationSettings()
                 }

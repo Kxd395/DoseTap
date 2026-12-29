@@ -62,6 +62,12 @@ extension SessionRepository {
         return (wakes.map(\.timestampUTC).max(), checkedIn)
     }
 
+    /// A wake logged before a later Dose 1 does not end that dose's reminders.
+    var finalWakeForDose1: Date? {
+        guard let wakeFinalTime, let dose1Time, wakeFinalTime >= dose1Time else { return nil }
+        return wakeFinalTime
+    }
+
     /// A read failure is not an empty night. Require the projection and ledger
     /// to agree before allowing a restored schedule or an explicit new choice.
     func restoredAlarmDose() throws -> StoredEventExportRecord? {
@@ -70,7 +76,7 @@ extension SessionRepository {
             throw ExportReadError.unreadable
         }
         guard snapshot.sessionEnd == nil, snapshot.terminalState == nil, snapshot.dose2Time == nil,
-              !snapshot.dose2Skipped, wakeFinalTime == nil, !checkInCompleted, let first = snapshot.dose1Time else { return nil }
+              !snapshot.dose2Skipped, finalWakeForDose1 == nil, !checkInCompleted, let first = snapshot.dose1Time else { return nil }
         guard let id = activeSessionId, let date = activeSessionDate, (snapshot.sessionId ?? snapshot.sessionDate) == id,
               snapshot.sessionDate == date, dose1Time == first, snapshot.snoozeCount == snoozeCount,
               dose2Time == nil, !dose2Skipped else { throw ExportReadError.unreadable }
