@@ -24,9 +24,14 @@ public struct MorningCheckInView: View {
     @State private var editTrackingArmed = false
     @State private var showDiscardConfirmation = false
 
+    @State private var showingSections = false
+    @State private var selectedSection: SectionLink?
+
     private enum SectionLink: String, CaseIterable {
+        case doses = "Dose review"
         case sleep = "Sleep quality"
         case night = "Night context"
+        case functioning = "Morning functioning"
         case symptoms = "Symptoms"
         case notes = "Notes"
     }
@@ -63,16 +68,45 @@ public struct MorningCheckInView: View {
                 .background(Color(.systemGroupedBackground))
                 .navigationTitle("Morning Check-In")
                 .navigationBarTitleDisplayMode(typeSize.isAccessibilitySize ? .inline : .large)
+                // A compact pop-up can clip the final destinations at large
+                // accessibility sizes. Keep all links in a scrollable list.
+                .sheet(isPresented: $showingSections, onDismiss: {
+                    guard let destination = selectedSection else { return }
+                    selectedSection = nil
+                    scroll.scrollTo(destination, anchor: .top)
+                }) {
+                    NavigationStack {
+                        List {
+                            sectionButtons {
+                                selectedSection = $0
+                                showingSections = false
+                            }
+                        }
+                        .accessibilityIdentifier("morning-section-list")
+                        .navigationTitle("Go to section")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Close") { showingSections = false }
+                            }
+                        }
+                    }
+                }
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
-                        Menu {
-                            ForEach(SectionLink.allCases, id: \.self) { section in
-                                Button(section.rawValue) { scroll.scrollTo(section, anchor: .top) }
+                        if typeSize.isAccessibilitySize {
+                            Button { showingSections = true } label: {
+                                Label("Go to section", systemImage: "list.bullet")
                             }
-                        } label: {
-                            Label("Go to section", systemImage: "list.bullet")
+                            .accessibilityIdentifier("morning-section-menu")
+                        } else {
+                            Menu {
+                                sectionButtons { scroll.scrollTo($0, anchor: .top) }
+                            } label: {
+                                Label("Go to section", systemImage: "list.bullet")
+                            }
+                            .accessibilityIdentifier("morning-section-menu")
                         }
-                        .accessibilityIdentifier("morning-section-menu")
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         // "Cancel", not "Close check-in": closing never completes
@@ -137,18 +171,21 @@ public struct MorningCheckInView: View {
                     }
                     if !viewModel.isHistory && viewModel.prioritizesDoseReview {
                         MorningDoseHistoryReviewSection(viewModel: viewModel)
+                            .id(SectionLink.doses)
                     }
                     MorningCheckInQuickModeSection(viewModel: viewModel)
                         .id(SectionLink.sleep)
                     MorningSleepingSetupSection(viewModel: viewModel)
                     if !viewModel.isHistory && !viewModel.prioritizesDoseReview {
                         MorningDoseHistoryReviewSection(viewModel: viewModel)
+                            .id(SectionLink.doses)
                     } else if viewModel.isHistory {
                         Text("Treatment night: \(viewModel.sessionDate). These answers do not add doses or close tonight's session. Use Add / Correct Records for medication changes.").font(.footnote)
                     }
                     MorningCheckInNightContextSection(viewModel: viewModel)
                         .id(SectionLink.night)
                     MorningCheckInMorningFunctioningSection(viewModel: viewModel)
+                        .id(SectionLink.functioning)
                     MorningCheckInWorkSafetySection(viewModel: viewModel)
                     MorningCheckInClinicalContextSection(viewModel: viewModel)
                     MorningCheckInSymptomTogglesSection(viewModel: viewModel)
@@ -197,6 +234,14 @@ public struct MorningCheckInView: View {
                 .padding(.horizontal)
                 .padding(.bottom, 8)
                 .background(.bar)
+            }
+        }
+    }
+
+    private func sectionButtons(_ navigate: @escaping (SectionLink) -> Void) -> some View {
+        ForEach(SectionLink.allCases, id: \.self) { section in
+            if section != .doses || !viewModel.isHistory {
+                Button(section.rawValue) { navigate(section) }
             }
         }
     }

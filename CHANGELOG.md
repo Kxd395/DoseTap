@@ -12,7 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep the optional wake question on the Dose 2 screen. Move timing reasons and notes to Morning Check-In. Early and late records require a three-second hold or a separate accessibility confirmation for an already taken dose.
 - Choose Now or Earlier tonight and review work-night limits on the same screen. A missed dose stays separate from a dose taken at an uncertain time.
 - Keep unknown times out of timing guidance, sleep comparisons and report intervals. Check the current night and prior entries again before committing a change or undo.
-- Validate encrypted restores and retain recovery evidence through interrupted replacements. Preserve reminder settings and the paired Watch companion on the iPhone upgrade.
+- Validate encrypted restores and retain recovery evidence through interrupted replacements. Keep the Watch companion embedded with the iPhone app.
+- Keep verified snoozes and future warning times when editing only a dose amount. Recover interrupted Undo requests before cleaning up reminders.
+- Jump from the morning menu to Dose review or Morning functioning. Keep the save action visible at large text sizes and preserve existing notes when changing other answers.
+- Prepare a physician report against the selected cutoff even when the clock advances. Show visit questions near the start of the saved preview.
 
 ### 0.4.19 (21) — manual history records
 
