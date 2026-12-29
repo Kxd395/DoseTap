@@ -1116,6 +1116,52 @@ final class SystemDoseAlarmTests: XCTestCase {
         func now() -> Date { instant }
     }
 
+    func testEditingDoseOneAcrossWakeMatchesSavedMarkersAndOnlyCancelsAfterCommit() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-02T03:00:00Z"))
+        let wake = now.addingTimeInterval(-1800)
+        let before = wake.addingTimeInterval(-600)
+        let after = wake.addingTimeInterval(600)
+        for usePlan in [false, true] {
+            let storage = EventStorage.inMemory(), native = Native()
+            let repo = SessionRepository(storage: storage, notificationScheduler: FakeNotificationScheduler(),
+                clock: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+            let alarms = service(native, now: now)
+            let coordinator = DoseActionCoordinator(core: DoseTapCore(), alarmService: alarms,
+                dateProvider: EditClock(instant: now), sessionRepo: repo)
+            XCTAssertTrue(repo.setWakeFinalTime(wake))
+            XCTAssertTrue(repo.setDose1Time(after, metadata: #"{"reminder_interval_minutes":180,"dose2_reminder_enabled":true}"#).isCommitted)
+            let day = try XCTUnwrap(repo.activeSessionDate)
+            func edit(_ time: Date) async throws -> DoseActionCoordinator.ActionResult {
+                let review = try repo.historySnapshot(sessionDate: day)
+                if usePlan {
+                    let plan = NightDoseEditPlan(dose1: .taken(at: time, approximate: false, amountMg: nil),
+                                                 dose2: .unrecorded, reason: "Correct first dose time")
+                    return await coordinator.saveNightDoseEditPlan(plan, review: review, surface: "tonight", source: "test")
+                }
+                let id = try XCTUnwrap(review.events.first { $0.eventType == "dose1" }?.id)
+                let change = HistoryDoseChange(eventType: "dose1", timestamp: time, replacingEventID: id,
+                                               remove: false, reason: "Correct first dose time")
+                return await coordinator.saveHistoryDoseChange(change, review: review, confirmed: true, warningConfirmed: true)
+            }
+            let target = after.addingTimeInterval(180 * 60)
+            native.target = target
+            XCTAssertNil(repo.finalWakeForDose1)
+            _ = try await edit(before)
+            XCTAssertEqual(repo.dose1Time, before)
+            XCTAssertEqual(repo.finalWakeForDose1, wake)
+            XCTAssertEqual(storage.loadCurrentSessionState().terminalState, "finalizing_wake")
+            XCTAssertNil(native.target)
+            XCTAssertNil(try repo.restoredAlarmDose())
+            _ = try await edit(after)
+            repo.reload()
+            XCTAssertEqual(repo.dose1Time, after)
+            XCTAssertNil(repo.finalWakeForDose1)
+            XCTAssertNil(storage.loadCurrentSessionState().terminalState)
+            XCTAssertNotNil(try repo.restoredAlarmDose())
+            XCTAssertNil(repo.dose2Time)
+        }
+    }
+
     func testEditingDose1KeepsTonightIntervalAndReschedulesFromCorrectedTime() async throws {
         let first = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-02T02:00:00Z"))
         let now = first.addingTimeInterval(3600)

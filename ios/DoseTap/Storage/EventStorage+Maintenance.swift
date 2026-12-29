@@ -468,6 +468,11 @@ extension EventStorage {
         guard sqlite3_step(stmt) == SQLITE_DONE else {
             throw CloudKitTombstoneStoreError.stepFailed(String(cString: sqlite3_errmsg(db)))
         }
+        // A trigger can ignore an INSERT without a SQLite error. Check this
+        // statement here, only when the product actually uses the queue.
+        guard sqlite3_changes(db) == 1 else {
+            throw CloudKitTombstoneStoreError.stepFailed("The deletion could not be queued.")
+        }
     }
 
     func deleteRecordByIdOrThrow(table: String, id: String, tombstoneRecordType: String?) throws {

@@ -269,6 +269,9 @@ extension EventStorage {
                 sqlite3_bind_int(s, 3, rows.contains { $0.eventType == "dose2_skipped" } ? 1 : 0)
                 sqlite3_bind_text(s, 4, review.sessionId, -1, SQLITE_TRANSIENT)
             }
+            if change.eventType == "dose1" {
+                try reconcileOpenWake(editedSessionID: review.sessionId)
+            }
         }
     }
 
@@ -363,6 +366,7 @@ extension EventStorage {
                 sqlite3_bind_text(s, 2, isoFormatter.string(from: second), -1, SQLITE_TRANSIENT)
                 sqlite3_bind_text(s, 3, review.sessionId, -1, SQLITE_TRANSIENT)
             }
+            try reconcileOpenWake(editedSessionID: review.sessionId)
         }
     }
 
@@ -550,6 +554,7 @@ extension EventStorage {
                 sqlite3_bind_int(s, 3, resolvedDose2Skipped ? 1 : 0)
                 sqlite3_bind_text(s, 4, review.sessionId, -1, SQLITE_TRANSIENT)
             }
+            try reconcileOpenWake(editedSessionID: review.sessionId)
         }
     }
 
@@ -648,7 +653,6 @@ extension EventStorage {
                     }
                 }
                 try enqueueCloudKitTombstoneOrThrow(recordType: "DoseTapDoseEvent", recordName: prior.id)
-                guard sqlite3_changes(db) == 1 else { throw Self.staleUndo }
             }
             try body()
             if let dose2Change {

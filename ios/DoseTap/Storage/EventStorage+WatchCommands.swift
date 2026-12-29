@@ -218,7 +218,6 @@ extension EventStorage {
 
             if let event {
                 try enqueueCloudKitTombstoneOrThrow(recordType: "DoseTapSleepEvent", recordName: event.id)
-                guard sqlite3_changes(db) == 1 else { throw ExportReadError.unreadable }
                 try deleteRecordByIdInCurrentTransactionOrThrow(table: "sleep_events", id: event.id)
                 guard sqlite3_changes(db) == 1 else { throw ExportReadError.unreadable }
             }

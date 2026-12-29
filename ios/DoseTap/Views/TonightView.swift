@@ -1110,18 +1110,26 @@ struct TonightEventsSheet: View {
                 }
             }
             .sheet(item: $editingEvent) { event in
-                EditEventTimeView(
-                    event: event,
-                    sessionDate: SessionRepository.shared.currentSessionKey,
-                    onSave: { newTime in
-                        onEditTime?(UUID(uuidString: event.id) ?? UUID(), newTime)
-                    },
-                    onSaveNotes: onEditNotes.map { handler in
-                        { notes in
-                            handler(UUID(uuidString: event.id) ?? UUID(), notes)
-                        }
+                Group {
+                    if EventType.editsFinalWake(event.eventType, replacing: nil) {
+                        HistoryRecordsEditor(sessionDate: event.sessionDate, initialSleepID: event.id)
+                    } else {
+                        EditEventTimeView(
+                            event: event,
+                            sessionDate: event.sessionDate,
+                            onSave: { newTime in
+                                guard let id = UUID(uuidString: event.id) else { return }
+                                onEditTime?(id, newTime)
+                            },
+                            onSaveNotes: onEditNotes.map { handler in
+                                { notes in
+                                    guard let id = UUID(uuidString: event.id) else { return }
+                                    handler(id, notes)
+                                }
+                            }
+                        )
                     }
-                )
+                }
                 .nightModePresentation()
             }
             .sheet(isPresented: $showAddEvent) {

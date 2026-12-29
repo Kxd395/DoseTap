@@ -249,6 +249,35 @@ final class SessionRepositoryTests: XCTestCase {
         }
     }
 
+    func testDoseTwoUndoUsesLocalDeletionWhenCloudDisabledAndRequiresActualQueueWriteWhenEnabled() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-12T03:15:00Z"))
+        for sync in [false, true] {
+            let store = EventStorage(dbPath: ":memory:", medicationFaultInjector: nil, keepsCloudDeletionQueue: sync)
+            let repo = SessionRepository(storage: store, clock: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
+            let first = now.addingTimeInterval(-10_800)
+            XCTAssertTrue(repo.setDose1Time(first).isCommitted)
+            XCTAssertTrue(repo.setDose2Time(now, wakeMethod: .natural).isCommitted)
+            let receipt = try XCTUnwrap(repo.medicationUndo)
+            // Force the last statement count to be zero. No other write can stand in for an enqueue.
+            XCTAssertEqual(sqlite3_exec(store.db, "DELETE FROM cloudkit_tombstones WHERE 0", nil, nil, nil), SQLITE_OK)
+            if sync {
+                XCTAssertEqual(sqlite3_exec(store.db, """
+                    CREATE TRIGGER ignore_enqueue BEFORE INSERT ON cloudkit_tombstones
+                    BEGIN SELECT RAISE(IGNORE); END
+                    """, nil, nil, nil), SQLITE_OK)
+                XCTAssertFalse(repo.undoMedication(receipt).isCommitted)
+                XCTAssertEqual(store.loadCurrentSessionState().dose2Time, now)
+                XCTAssertTrue(store.fetchCloudKitTombstones().isEmpty)
+                XCTAssertEqual(sqlite3_exec(store.db, "DROP TRIGGER ignore_enqueue", nil, nil, nil), SQLITE_OK)
+            }
+            XCTAssertTrue(repo.undoMedication(receipt).isCommitted)
+            XCTAssertEqual(store.loadCurrentSessionState().dose1Time, first)
+            XCTAssertNil(store.loadCurrentSessionState().dose2Time)
+            XCTAssertEqual(store.fetchCloudKitTombstones().filter { $0.recordName == receipt.eventID }.count, sync ? 1 : 0)
+            XCTAssertFalse(repo.undoMedication(receipt).isCommitted)
+        }
+    }
+
     func testRejectedWakeDeletionRollsBackObservationAndBothSessionMarkers() throws {
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-11T23:15:00Z"))
         let store = EventStorage.inMemory()

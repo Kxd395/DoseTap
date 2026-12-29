@@ -728,6 +728,15 @@ final class DoseActionCoordinator: ObservableObject {
         let warning = ActionResult.attentionRequired(message: "\(saved). Reload Tonight to verify your reminders.")
         guard repo.verifyMedicationForAction(), repo.activeSessionId == review.sessionId,
               let first = repo.dose1TimeForReminders else { return warning }
+        // A corrected Dose 1 can move before an already recorded final wake.
+        // Verify cancellation before considering any reminder for the new time.
+        if let wake = repo.finalWakeForDose1 {
+            switch await alarmService.completeFinalWake(in: repo, sessionId: review.sessionId, wakeTime: wake) {
+            case .cancelled: return .success(message: "\(saved). Final wake recorded. Dose 2 reminders stopped.")
+            case .unverified: return .attentionRequired(message: AlarmService.finalWakeWarning)
+            case .notApplicable: return warning
+            }
+        }
         if alarmService.dose2RemindersDisabled(sessionId: review.sessionId) {
             return await disableDose1Reminders(sessionId: review.sessionId, dose1: first)
         }
