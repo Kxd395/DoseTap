@@ -159,7 +159,7 @@ final class AppContainer: ObservableObject {
                     return false
                 }
             }
-            guard sessionRepository.undoMedication(target).isCommitted else {
+            guard alarmService.commitOutcomeUndo(target, prior: priorAlarm, in: sessionRepository) else {
                 undoState.reportFailure("Undo was not saved — review tonight's doses and reminders in History.")
                 return false
             }

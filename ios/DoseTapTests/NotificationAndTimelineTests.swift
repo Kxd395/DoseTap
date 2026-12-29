@@ -488,6 +488,59 @@ final class AlarmSchedulingTests: XCTestCase {
         return (app, client, original, try XCTUnwrap(app.sessionRepository.medicationUndo))
     }
 
+    func testInterruptedOutcomeUndoRestoresOnlyAfterTheLedgerReversalCommitted() async throws {
+        for skip in [false, true] {
+            for committed in [false, true] {
+                let defaults = makeDefaults()
+                let (app, client, original, _) = try await snoozedFixture(defaults)
+                let repo = app.sessionRepository
+                let alarm = app.alarmService
+                let predecessor = repo.checkedActiveDoseEvents
+                let prior = try XCTUnwrap(alarm.captureOutcomeReminder(in: repo))
+                if skip { _ = await app.doseCoordinator.skipDose() }
+                else {
+                    guard case .needsConfirm(.dose2Record(let review)) = await app.doseCoordinator.takeDose2() else {
+                        return XCTFail("Expected Dose 2 review")
+                    }
+                    _ = await app.doseCoordinator.confirmDose2(review, wakeMethod: .natural)
+                }
+                let target = try XCTUnwrap(repo.medicationUndo)
+                let completed = repo.checkedActiveDoseEvents
+                let key = "alarmService_schedule_v1"
+                XCTAssertNil(defaults.data(forKey: key))
+                var intentBeforeCommit: Data?
+                repo.storage.medicationFaultInjector = { point in
+                    guard point == .commit else { return nil }
+                    intentBeforeCommit = defaults.data(forKey: key)
+                    return committed ? nil : .init(code: .io, detail: "Injected")
+                }
+                XCTAssertEqual(alarm.commitOutcomeUndo(target, prior: prior, in: repo), committed)
+                repo.storage.medicationFaultInjector = nil
+                let intent = try XCTUnwrap(intentBeforeCommit)
+                if !committed {
+                    XCTAssertNil(defaults.data(forKey: key), "A rejected Undo must discard its pending recovery")
+                }
+                // Simulate process death immediately before or after the SQLite commit.
+                defaults.set(intent, forKey: key)
+                app.clock.now = original.addingTimeInterval(60)
+                let fresh = makeService(client: client, environment: app.clock, defaults: defaults)
+                XCTAssertNil(fresh.targetWakeTime, "A pending reversal alone cannot authorize a wake")
+                let reopened = SessionRepository(storage: repo.storage, notificationScheduler: FakeNotificationScheduler(),
+                    clock: { app.clock.now }, timeZoneProvider: { .current })
+                let expected = committed ? original.addingTimeInterval(600) : nil
+                for _ in 0..<2 {
+                    let report = await fresh.reconcileSession(reopened, reason: .appActive)
+                    XCTAssertNil(report.wakeResult.failure)
+                    XCTAssertEqual(fresh.targetWakeTime, expected)
+                    XCTAssertEqual(fresh.snoozeCount, committed ? 1 : 0)
+                    XCTAssertEqual(wakeNotificationDeadlines(client)[AlarmService.NotificationID.dose2Alarm],
+                                   expected?.timeIntervalSince1970)
+                    XCTAssertEqual(reopened.checkedActiveDoseEvents, committed ? predecessor : completed)
+                }
+            }
+        }
+    }
+
     func testOutcomeUndoRestoresSnoozedWakeAcrossOriginalDeadlineAndRestart() async throws {
         for skip in [false, true] {
             for watch in [false, true] {
