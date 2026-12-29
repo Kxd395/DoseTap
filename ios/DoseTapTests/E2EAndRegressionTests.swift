@@ -1314,6 +1314,8 @@ final class EncryptedRestoreRecoveryTests: XCTestCase {
                 "UPDATE current_session SET session_end_utc='unreadable'",
                 "UPDATE dose_events SET timestamp='unreadable'",
                 "UPDATE dose_events SET metadata='broken'",
+                "INSERT INTO dose_events (id,event_type,timestamp,session_date,session_id) VALUES ('historic','dose2','2026-01-01T12:00:00Zbad','2026-01-01','prior')",
+                "INSERT INTO dose_events (id,event_type,timestamp,session_date,session_id,metadata) VALUES ('historic','dose1','2026-01-01T12:00:00Z','2026-01-01','prior','broken')",
                 "INSERT INTO daytime_checkins VALUES ('bad','id','{}')",
                 "INSERT INTO sleep_events (id,event_type,timestamp,session_date) VALUES ('bad','water','bad','2026-01-03')",
                 "INSERT INTO medication_preset_revisions VALUES ('bad','id',NULL,'time','{}')"

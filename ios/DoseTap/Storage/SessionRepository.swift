@@ -1,6 +1,5 @@
 import Foundation
 import Combine
-import UserNotifications
 import DoseCore
 import os.log
 #if canImport(OSLog)
@@ -14,32 +13,6 @@ import SwiftUI
 #if canImport(UIKit)
 import UIKit
 #endif
-
-// MARK: - Notification Scheduling Protocol
-
-/// Protocol for notification scheduling to enable testing without real UNUserNotificationCenter
-public protocol NotificationScheduling: Sendable {
-    @MainActor
-    func cancelNotifications(withIdentifiers ids: [String])
-}
-
-/// Production implementation wrapping UNUserNotificationCenter
-public final class SystemNotificationScheduler: NotificationScheduling {
-    public static let shared = SystemNotificationScheduler()
-    
-    @MainActor public func cancelNotifications(withIdentifiers ids: [String]) {
-        if Set(ids) == Set(AlarmService.wakeNotificationIdentifiers + AlarmService.reminderNotificationIdentifiers) {
-            // Only the deleted session's dose alarms and reminders use these identifiers.
-            AlarmService.shared.cancelAllAlarms()
-            AlarmService.shared.clearDose2AlarmState()
-            return
-        }
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
-        if ids.contains("dosetap_dose2_alarm") {
-            AlarmService.shared.cancelWakeAlarms()
-        }
-    }
-}
 
 // MARK: - Session Repository
 /// Single source of truth for session state. UI should bind to this, not DoseTapCore directly.
@@ -91,22 +64,9 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
     
     /// Canonical list of notification identifiers that are session-scoped.
     /// Tests and production code should both use this list to ensure consistency.
-    public static let sessionNotificationIdentifiers: [String] = [
-        // AlarmService.NotificationID.wakeAlarm
-        "dosetap_dose2_alarm",
-        // AlarmService.NotificationID.preAlarm
-        "dosetap_dose2_pre_alarm",
-        // AlarmService.NotificationID.followUp_1..._3
-        "dosetap_followup_1",
-        "dosetap_followup_2",
-        "dosetap_followup_3",
-        // AlarmService.NotificationID.secondDose
-        "dosetap_second_dose",
-        // AlarmService.NotificationID.windowWarning15/windowWarning5
-        "dosetap_window_15min",
-        "dosetap_window_5min"
-    ]
-    
+    public static let sessionNotificationIdentifiers =
+        AlarmService.wakeNotificationIdentifiers + AlarmService.reminderNotificationIdentifiers
+
     // MARK: - Initialization
     
     /// Initialize with default shared storage and system notification scheduler
@@ -221,6 +181,22 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         }
         let state = evidence.snapshot
 
+        if !state.readFailed, state.sessionEnd == nil,
+           let id = state.sessionId ?? state.sessionDate, let date = state.sessionDate,
+           activeSessionId != id || activeSessionDate != date {
+            do {
+                (wakeFinalTime, checkInCompleted) = try sessionPresentation(sessionID: id, date: date)
+                awaitingRolloverMessage = wakeFinalTime != nil && !checkInCompleted ? "Wake logged. Complete check-in to close the session." : nil
+                dose1TimezoneOffsetMinutes = nil
+                lastLoggedPhase = nil
+            } catch {
+                lastStorageReadFailed = true
+                sessionDidChange.send()
+                scheduleRolloverTimer()
+                return
+            }
+        }
+
         if let d1 = state.dose1Time, let d2 = state.dose2Time {
             let delta = d2.timeIntervalSince(d1)
             if delta < 0 || delta > 12 * 60 * 60 {
@@ -251,6 +227,20 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         
         repoLogger.info("SessionRepo reloaded: session=\(self.activeSessionDate ?? "none"), dose1=\(self.dose1Time?.description ?? "nil"), dose2=\(self.dose2Time?.description ?? "nil")")
         scheduleRolloverTimer()
+    }
+
+    func reloadAfterRestore() {
+        let previous = (activeSessionId, dose1Time, dose1TimezoneOffsetMinutes)
+        dataResetGeneration &+= 1
+        supplyGeneration &+= 1
+        clearInMemoryState()
+        lastMedicationMutationError = nil
+        sleepEventSaveError = nil
+        reload()
+        if let id = previous.0, activeSessionId == id, let first = previous.1, let dose1Time,
+           abs(first.timeIntervalSince(dose1Time)) < 0.001 {
+            dose1TimezoneOffsetMinutes = previous.2
+        }
     }
 
     /// Manual hook to recompute session key after external time or timezone changes.
@@ -684,15 +674,6 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         repoLogger.info("SessionRepo: Cancelled pending notifications for deleted session")
     }
     
-    func dose1OccurrenceIsInCurrentNight(_ time: Date) -> Bool {
-        guard sessionKey(for: time, timeZone: timeZoneProvider(), rolloverHour: rolloverHour) == currentSessionKey else { return false }
-        // An earlier occurrence must survive the same boundaries used by
-        // evaluateSessionBoundaries; otherwise saving immediately archives it.
-        let now = clock()
-        let prep = prepTime(for: now)
-        return now < cutoffTime(for: time) && !(now >= prep && time < prep)
-    }
-
     /// Record dose 1 time
     @discardableResult
     public func setDose1Time(_ time: Date, metadata: String? = nil, reviewedAlarmChoice: Bool = false) -> MedicationMutationResult {
@@ -982,83 +963,6 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         return result
     }
     
-    // MARK: - Pre-Sleep Log
-    
-    /// Session key to use when saving pre-sleep logs.
-    /// If no active session yet (no Dose 1), target the upcoming night.
-    public func preSleepDisplaySessionKey(for date: Date = Date()) -> String {
-        if let activeSessionDate = activeSessionDate {
-            return activeSessionDate
-        }
-        return preSleepSessionKey(for: date, timeZone: timeZoneProvider(), rolloverHour: rolloverHour)
-    }
-
-    /// Session key to use for pre-sleep log storage (prefers active session id).
-    public func preSleepLogSessionKey(for date: Date = Date()) -> String {
-        if let activeSessionId = activeSessionId {
-            return activeSessionId
-        }
-        if let activeSessionDate = activeSessionDate {
-            return activeSessionDate
-        }
-        return preSleepSessionKey(for: date, timeZone: timeZoneProvider(), rolloverHour: rolloverHour)
-    }
-
-    /// Planner-facing session key. Can move to upcoming night after morning check-in.
-    public func plannerSessionKey(for date: Date = Date()) -> String {
-        if let activeSessionDate = activeSessionDate {
-            return activeSessionDate
-        }
-        if UserSettingsManager.shared.plannerUsesUpcomingNightAfterCheckIn {
-            return preSleepSessionKey(for: date, timeZone: timeZoneProvider(), rolloverHour: rolloverHour)
-        }
-        return sessionKey(for: date, timeZone: timeZoneProvider(), rolloverHour: rolloverHour)
-    }
-    
-    /// Save pre-sleep log and broadcast change; throws on persistence failure.
-    @discardableResult
-    public func savePreSleepLog(
-        answers: PreSleepLogAnswers,
-        completionState: String = "complete",
-        existingLog: StoredPreSleepLog? = nil
-    ) throws -> StoredPreSleepLog {
-        let now = clock()
-        let sessionKey = existingLog?.sessionId ?? preSleepLogSessionKey(for: now)
-        
-        // Diagnostic logging: Pre-sleep started (Tier 2) - log on first save, not edits
-        if existingLog == nil {
-            Task {
-                await DiagnosticLogger.shared.log(.preSleepLogStarted, sessionId: sessionKey)
-            }
-        }
-        
-        let log = try storage.savePreSleepLogOrThrow(
-            sessionId: sessionKey,
-            answers: answers,
-            completionState: completionState,
-            now: now,
-            timeZone: timeZoneProvider(),
-            existingLog: existingLog,
-            prospectiveCaptureEligible: existingLog == nil && completionState == "complete",
-            prospectiveCaptureSessionID: activeSessionId
-        )
-        
-        // Diagnostic logging: Pre-sleep saved or skipped (Tier 2)
-        Task {
-            let event: DiagnosticEvent = completionState == "skipped" ? .preSleepLogAbandoned : .preSleepLogSaved
-            await DiagnosticLogger.shared.log(event, sessionId: sessionKey)
-        }
-        
-        #if DEBUG
-        let count = storage.fetchPreSleepLogCount(sessionId: sessionKey)
-        let latest = storage.fetchMostRecentPreSleepLog(sessionId: sessionKey)?.createdAtUtc ?? "nil"
-        repoLogger.debug("Pre-sleep log saved session=\(sessionKey) count=\(count) latest_utc=\(latest)")
-        #endif
-        
-        sessionDidChange.send()
-        return log
-    }
-    
     /// Clear tonight's session (for reset/testing)
     public func clearTonight() {
         deleteSession(sessionDate: activeSessionDate ?? currentSessionKey)
@@ -1096,7 +1000,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         if marksFinalWake {
             storage.medicationUndo = nil
             wakeFinalTime = timestamp
-            awaitingRolloverMessage = "Wake logged — complete check-in to close session"
+            awaitingRolloverMessage = "Wake logged. Complete check-in to close the session."
         }
         sleepEventSaveError = nil
         Task {

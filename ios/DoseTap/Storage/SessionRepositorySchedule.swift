@@ -1,5 +1,32 @@
 import Foundation
 import DoseCore
+import UserNotifications
+
+// MARK: - Notification Scheduling Protocol
+
+/// Protocol for notification scheduling to enable testing without real UNUserNotificationCenter
+public protocol NotificationScheduling: Sendable {
+    @MainActor
+    func cancelNotifications(withIdentifiers ids: [String])
+}
+
+/// Production implementation wrapping UNUserNotificationCenter
+public final class SystemNotificationScheduler: NotificationScheduling {
+    public static let shared = SystemNotificationScheduler()
+
+    @MainActor public func cancelNotifications(withIdentifiers ids: [String]) {
+        if Set(ids) == Set(AlarmService.wakeNotificationIdentifiers + AlarmService.reminderNotificationIdentifiers) {
+            // Only the deleted session's dose alarms and reminders use these identifiers.
+            AlarmService.shared.cancelAllAlarms()
+            AlarmService.shared.clearDose2AlarmState()
+            return
+        }
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
+        if ids.contains("dosetap_dose2_alarm") {
+            AlarmService.shared.cancelWakeAlarms()
+        }
+    }
+}
 
 @MainActor
 public extension SessionRepository {
@@ -83,6 +110,46 @@ public extension SessionRepository {
 
 @MainActor
 extension SessionRepository {
+    func dose1OccurrenceIsInCurrentNight(_ time: Date) -> Bool {
+        guard sessionKey(for: time, timeZone: timeZoneProvider(), rolloverHour: rolloverHour) == currentSessionKey else { return false }
+        // An earlier occurrence must survive the same boundaries used by
+        // evaluateSessionBoundaries; otherwise saving immediately archives it.
+        let now = clock()
+        let prep = prepTime(for: now)
+        return now < cutoffTime(for: time) && !(now >= prep && time < prep)
+    }
+
+    /// Session key to use when saving pre-sleep logs.
+    /// If no active session yet (no Dose 1), target the upcoming night.
+    public func preSleepDisplaySessionKey(for date: Date = Date()) -> String {
+        if let activeSessionDate = activeSessionDate {
+            return activeSessionDate
+        }
+        return preSleepSessionKey(for: date, timeZone: timeZoneProvider(), rolloverHour: rolloverHour)
+    }
+
+    /// Session key to use for pre-sleep log storage (prefers active session id).
+    public func preSleepLogSessionKey(for date: Date = Date()) -> String {
+        if let activeSessionId = activeSessionId {
+            return activeSessionId
+        }
+        if let activeSessionDate = activeSessionDate {
+            return activeSessionDate
+        }
+        return preSleepSessionKey(for: date, timeZone: timeZoneProvider(), rolloverHour: rolloverHour)
+    }
+
+    /// Planner-facing session key. Can move to upcoming night after morning check-in.
+    public func plannerSessionKey(for date: Date = Date()) -> String {
+        if let activeSessionDate = activeSessionDate {
+            return activeSessionDate
+        }
+        if UserSettingsManager.shared.plannerUsesUpcomingNightAfterCheckIn {
+            return preSleepSessionKey(for: date, timeZone: timeZoneProvider(), rolloverHour: rolloverHour)
+        }
+        return sessionKey(for: date, timeZone: timeZoneProvider(), rolloverHour: rolloverHour)
+    }
+
     func timeFromMinutes(_ minutes: Int, on date: Date, timeZone: TimeZone) -> Date {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
@@ -158,5 +225,48 @@ extension SessionRepository {
             let hourWord = hours == 1 ? "hour" : "hours"
             return "Timezone shifted \(hours) \(hourWord) \(minutes) minutes \(direction)"
         }
+    }
+}
+
+@MainActor
+extension SessionRepository {
+    // MARK: - Pre-Sleep Log
+
+    /// Save pre-sleep log and broadcast change; throws on persistence failure.
+    @discardableResult
+    public func savePreSleepLog(
+        answers: PreSleepLogAnswers,
+        completionState: String = "complete",
+        existingLog: StoredPreSleepLog? = nil
+    ) throws -> StoredPreSleepLog {
+        let now = clock()
+        let sessionKey = existingLog?.sessionId ?? preSleepLogSessionKey(for: now)
+
+        // Diagnostic logging: Pre-sleep started (Tier 2) - log on first save, not edits
+        if existingLog == nil {
+            Task {
+                await DiagnosticLogger.shared.log(.preSleepLogStarted, sessionId: sessionKey)
+            }
+        }
+
+        let log = try storage.savePreSleepLogOrThrow(
+            sessionId: sessionKey,
+            answers: answers,
+            completionState: completionState,
+            now: now,
+            timeZone: timeZoneProvider(),
+            existingLog: existingLog,
+            prospectiveCaptureEligible: existingLog == nil && completionState == "complete",
+            prospectiveCaptureSessionID: activeSessionId
+        )
+
+        // Diagnostic logging: Pre-sleep saved or skipped (Tier 2)
+        Task {
+            let event: DiagnosticEvent = completionState == "skipped" ? .preSleepLogAbandoned : .preSleepLogSaved
+            await DiagnosticLogger.shared.log(event, sessionId: sessionKey)
+        }
+
+        sessionDidChange.send()
+        return log
     }
 }

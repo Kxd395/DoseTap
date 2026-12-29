@@ -430,25 +430,34 @@ extension EventStorage {
             if rc == SQLITE_DONE {
                 return events.sorted { $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp < $1.timestamp }
             }
-            guard rc == SQLITE_ROW, let id = try medicationText(row, 0),
-                  let type = try medicationText(row, 1), let time = try medicationDate(row, 2),
-                  try medicationText(row, 3) == night else { throw MedicationReadError.incomplete }
-            let metadata = try medicationText(row, 4)
-            // A removed record is an audit tombstone, never a dose or a time
-            // source. Preserve opaque legacy notes verbatim in history exports.
-            if let metadata, CanonicalDoseEventType(canonicalizing: type) != .historyCorrection {
-                guard let object = try JSONSerialization.jsonObject(with: Data(metadata.utf8)) as? [String: Any] else {
+            guard rc == SQLITE_ROW else { throw MedicationReadError.incomplete }
+            let event = try checkedMedicationEvent(row)
+            guard event.sessionDate == night else { throw MedicationReadError.incomplete }
+            events.append(event)
+        }
+    }
+
+    /// Keep current-session and whole-backup decoding identical, including the
+    /// distinction between an occurrence and an opaque legacy audit tombstone.
+    func checkedMedicationEvent(_ row: OpaquePointer) throws -> DoseCore.StoredDoseEvent {
+        guard let id = try medicationText(row, 0), let type = try medicationText(row, 1),
+              let time = try medicationDate(row, 2), let night = try medicationText(row, 3),
+              validMedicationDay(night) else { throw MedicationReadError.incomplete }
+        let metadata = try medicationText(row, 4)
+        // A removed record is an audit tombstone, never a dose or a time
+        // source. Preserve opaque legacy notes verbatim in history exports.
+        if let metadata, CanonicalDoseEventType(canonicalizing: type) != .historyCorrection {
+            guard let object = try JSONSerialization.jsonObject(with: Data(metadata.utf8)) as? [String: Any] else {
+                throw MedicationReadError.incomplete
+            }
+            if let precision = object["time_precision"] {
+                guard let value = precision as? String, ["exact", "approximate", "unknown"].contains(value) else {
                     throw MedicationReadError.incomplete
                 }
-                if let precision = object["time_precision"] {
-                    guard let value = precision as? String, ["exact", "approximate", "unknown"].contains(value) else {
-                        throw MedicationReadError.incomplete
-                    }
-                }
             }
-            events.append(.init(id: id, eventType: type, timestamp: time, sessionDate: night,
-                metadata: metadata, sessionId: try medicationText(row, 5)))
         }
+        return .init(id: id, eventType: type, timestamp: time, sessionDate: night,
+                     metadata: metadata, sessionId: try medicationText(row, 5))
     }
 
     /// The caller owns a read transaction or BEGIN IMMEDIATE. Scope the invariant

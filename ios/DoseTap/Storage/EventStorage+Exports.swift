@@ -1101,6 +1101,11 @@ extension EventStorage {
     /// preserving current data across both errors and process interruption (DOSETAP-107, P0-04, P1-06, P1-07).
     @discardableResult
     public func restoreEncryptedBackup(from sourceURL: URL, passphrase: String) throws -> EncryptedBackupMetadata {
+        try restoreEncryptedBackup(from: sourceURL, passphrase: passphrase, inspectCandidate: nil)
+    }
+
+    func restoreEncryptedBackup(from sourceURL: URL, passphrase: String,
+                                inspectCandidate: ((EventStorage) throws -> Void)?) throws -> EncryptedBackupMetadata {
         let trimmed = passphrase.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw EncryptedBackupError.weakPassphrase }
         guard !restoreRecoveryRequired else { throw EncryptedBackupError.recoveryRequired }
@@ -1112,8 +1117,10 @@ extension EventStorage {
             throw EncryptedBackupError.invalidEnvelope
         }
 
-        let encoded = try Data(contentsOf: sourceURL)
-        guard encoded.count <= EncryptedBackupCrypto.maxBackupBytes else {
+        let input = try FileHandle(forReadingFrom: sourceURL)
+        defer { try? input.close() }
+        guard let encoded = try input.read(upToCount: EncryptedBackupCrypto.maxBackupBytes + 1),
+              encoded.count <= EncryptedBackupCrypto.maxBackupBytes else {
             throw EncryptedBackupError.invalidEnvelope
         }
 
@@ -1168,7 +1175,7 @@ extension EventStorage {
 
         do {
             try plaintext.write(to: files.candidate, options: [.atomic, .completeFileProtection])
-            try verifyStagedBackupDatabase(at: files.candidate.path, version: envelope.schemaVersion)
+            try verifyStagedBackupDatabase(at: files.candidate.path, version: envelope.schemaVersion, inspect: inspectCandidate)
             try restoreFaultInjector?(.snapshot)
             try snapshotDatabase(from: active, to: files.scratch)
             try files.requireStandalone(files.scratch)
@@ -1230,7 +1237,8 @@ extension EventStorage {
     }
 
     // Only disposable, protected copies are migrated here. Never open the recovery evidence for writing.
-    private func verifyStagedBackupDatabase(at path: String, version: Int? = nil, migrate: Bool = true) throws {
+    private func verifyStagedBackupDatabase(at path: String, version: Int? = nil, migrate: Bool = true,
+                                            inspect: ((EventStorage) throws -> Void)? = nil) throws {
         let stage = EventStorage(unopenedRestorePath: path)
         do {
             guard sqlite3_open_v2(path, &stage.db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FILEPROTECTION_COMPLETE, nil) == SQLITE_OK,
@@ -1241,6 +1249,11 @@ extension EventStorage {
             try stage.checkRestoreSource(version: version)
             guard !migrate || stage.createTables() else { throw EncryptedBackupError.integrityCheckFailed }
             try stage.validateRestoredDatabase()
+        } catch {
+            throw EncryptedBackupError.integrityCheckFailed
+        }
+        try inspect?(stage)
+        do {
             guard sqlite3_close(stage.db) == SQLITE_OK else { throw EncryptedBackupError.integrityCheckFailed }
             stage.db = nil
             // On iOS, switching a disposable WAL copy to DELETE may leave its
@@ -1315,38 +1328,19 @@ extension EventStorage {
     // including closed nights, then reconcile the active projection within the same read transaction.
     private func validateRestoreMedication() throws {
         let invalid = EncryptedBackupError.integrityCheckFailed
-        let sessions = try readExportRows("""
-            SELECT id, session_id, session_date, session_start_utc, session_end_utc, dose1_time, dose2_time,
-                   snooze_count, dose2_skipped FROM current_session
-            """) { row -> String in
-            let fields = try (0..<9).map { try StoredExportColumn(statement: row, index: Int32($0)) }
-            guard fields[0].integer == 1, let id = fields[1].text, !id.isEmpty, fields[2].text?.isEmpty == false,
-                  let count = fields[7].integer, (0...Int64(Int32.max)).contains(count),
-                  let skipped = fields[8].integer, (0...1).contains(skipped) else { throw invalid }
-            for value in fields[3...6] where value.type != "null" {
-                guard let text = value.text, isoFormatter.date(from: text) != nil else { throw invalid }
-            }
-            return id
-        }
+        let ids = try readExportRows("SELECT id FROM current_session") { try StoredExportColumn(statement: $0, index: 0).integer }
         let state = loadCurrentSessionState()
-        guard sessions.count <= 1, !state.readFailed, sessions.first == state.sessionId else { throw invalid }
-        _ = try supplyDoseEvidence() // strict UTF-8, nonempty identities, calendar dates and occurrence timestamps
+        guard !state.readFailed, ids == (state.sessionDate == nil ? [] : [1]) else { throw invalid }
+        _ = try supplyDoseEvidence()
         var active: [CanonicalDoseEventType: [Date]] = [:]
-        _ = try readExportRows("SELECT session_id, session_date, event_type, timestamp, metadata FROM dose_events") { row in
-            let fields = try (0..<5).map { try StoredExportColumn(statement: row, index: Int32($0)) }
-            guard let id = fields[0].text, !id.isEmpty, let day = fields[1].text,
-                  let raw = fields[2].text, let type = CanonicalDoseEventType(canonicalizing: raw),
-                  let text = fields[3].text, let time = Self.parseExportDate(text) else { throw invalid }
-            if type != .historyCorrection, fields[4].type != "null" {
-                guard let metadata = fields[4].text,
-                      let object = try JSONSerialization.jsonObject(with: Data(metadata.utf8)) as? [String: Any] else { throw invalid }
-                if let precision = object["time_precision"] {
-                    guard let label = precision as? String, ["exact", "approximate", "unknown"].contains(label) else { throw invalid }
-                }
-            }
-            if state.sessionEnd == nil, id == state.sessionId || (id == day && day == state.sessionDate) {
-                guard raw == type.rawValue, day == state.sessionDate else { throw invalid }
-                active[type, default: []].append(time)
+        _ = try readExportRows("SELECT id, event_type, timestamp, session_date, metadata, session_id FROM dose_events") { row in
+            let event = try checkedMedicationEvent(row)
+            guard let type = CanonicalDoseEventType(canonicalizing: event.eventType) else { throw invalid }
+            let day = event.sessionDate
+            if state.sessionEnd == nil, let currentID = state.sessionId ?? state.sessionDate,
+               event.sessionId == currentID || ((event.sessionId == nil || event.sessionId == day) && day == state.sessionDate) {
+                guard event.eventType == type.rawValue, day == state.sessionDate else { throw invalid }
+                active[type, default: []].append(event.timestamp)
             }
         }
         func matches(_ type: CanonicalDoseEventType, _ time: Date?) -> Bool {

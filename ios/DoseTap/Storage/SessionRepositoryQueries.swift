@@ -1,6 +1,94 @@
 import Foundation
 import DoseCore
 
+// MARK: - Encrypted backup and restore
+
+@MainActor
+extension SessionRepository {
+    func createEncryptedBackup(passphrase: String, to url: URL) throws -> EncryptedBackupMetadata {
+        try storage.createEncryptedBackup(passphrase: passphrase, to: url)
+    }
+
+    struct RestoreConflict: LocalizedError {
+        var errorDescription: String? {
+            "Restore stopped. The backup could replace a newer dose, skip, snooze or final wake for tonight. Your records were kept. Choose a backup that includes these entries."
+        }
+    }
+
+    /// The file's display date does not establish that it contains a later dose.
+    /// Inspect the exact same encrypted bytes with the normal verified reader before
+    /// replacing a night with local evidence. No additional backup format or key.
+    func restoreKeepingTonight(from url: URL, passphrase: String) throws -> EncryptedBackupMetadata {
+        let current = storage.loadCurrentSessionState()
+        guard !current.readFailed, !lastStorageReadFailed, storage.databaseInitializationFailure == nil else {
+            throw ExportReadError.unreadable
+        }
+        let today = sessionKey(for: clock(), timeZone: timeZoneProvider(), rolloverHour: rolloverHour)
+        let dates = Set([today, activeSessionDate, current.sessionEnd == nil ? current.sessionDate : nil].compactMap { $0 })
+        let local = try dates.flatMap { try eventExportRecords(sessionDate: $0) }.filter {
+            $0.sourceTable == "dose_events" || normalizeStoredEventType($0.eventType) == "wake_final"
+        }
+        guard !local.isEmpty else {
+            guard current.sessionEnd != nil || (current.dose1Time == nil && current.dose2Time == nil && !current.dose2Skipped)
+                else { throw RestoreConflict() }
+            return try storage.restoreEncryptedBackup(from: url, passphrase: passphrase)
+        }
+        // Read the protected, migrated candidate while the restore transaction
+        // still owns it. No second import or unprotected preview database.
+        return try storage.restoreEncryptedBackup(from: url, passphrase: passphrase) { incoming in
+            let rows = try dates.flatMap { try incoming.eventExportRecords(sessionDate: $0) }
+            guard local.allSatisfy({ saved in
+                rows.contains { $0.sourceTable == saved.sourceTable && $0.id == saved.id &&
+                    $0.sessionDate == saved.sessionDate && $0.sessionId == saved.sessionId &&
+                    $0.eventType == saved.eventType && $0.timestampUTC == saved.timestampUTC && $0.details == saved.details }
+            }) else { throw RestoreConflict() }
+        }
+    }
+
+    /// A dose timestamp has no stored timezone in a legacy backup. Never inherit
+    /// another session's offset or infer the original zone from today's device.
+    func sessionPresentation(sessionID: String, date: String) throws -> (Date?, Bool) {
+        let source = try exportSourceSnapshot(sessionDate: date)
+        let unambiguous = !source.identityResolution.isRawOnly
+        func belongs(_ id: String?) -> Bool {
+            id == sessionID || (unambiguous && (id == nil || id == date))
+        }
+        let wakes = try eventExportRecords(sessionDate: date).filter {
+            $0.sourceTable == "sleep_events" && belongs($0.sessionId) && normalizeStoredEventType($0.eventType) == "wake_final"
+        }
+        let checkedIn = source.records.contains {
+            $0.sourceTable == "morning_checkins" && belongs($0.columns["session_id"]?.text)
+        }
+        return (wakes.map(\.timestampUTC).max(), checkedIn)
+    }
+
+    /// A read failure is not an empty night. Require the projection and ledger
+    /// to agree before allowing a restored schedule or an explicit new choice.
+    func restoredAlarmDose() throws -> StoredEventExportRecord? {
+        let snapshot = storage.loadCurrentSessionState()
+        guard !lastStorageReadFailed, !snapshot.readFailed, storage.databaseInitializationFailure == nil else {
+            throw ExportReadError.unreadable
+        }
+        guard snapshot.sessionEnd == nil, snapshot.terminalState == nil, snapshot.dose2Time == nil,
+              !snapshot.dose2Skipped, wakeFinalTime == nil, !checkInCompleted, let first = snapshot.dose1Time else { return nil }
+        guard let id = activeSessionId, let date = activeSessionDate, (snapshot.sessionId ?? snapshot.sessionDate) == id,
+              snapshot.sessionDate == date, dose1Time == first, snapshot.snoozeCount == snoozeCount,
+              dose2Time == nil, !dose2Skipped else { throw ExportReadError.unreadable }
+        let rows = try eventExportRecords(sessionDate: date).filter { $0.sourceTable == "dose_events" }
+        let doses = rows.filter { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 }
+        guard doses.count == 1, let dose = doses.first, dose.timestampUTC == first,
+              (dose.sessionId ?? date) == id,
+              rows.allSatisfy({ row in
+                  switch CanonicalDoseEventType(canonicalizing: row.eventType) {
+                  case .dose1, .historyCorrection, .snooze: return true
+                  default: return false
+                  }
+              }), rows.filter({ CanonicalDoseEventType(canonicalizing: $0.eventType) == .snooze }).count == snoozeCount
+              else { throw ExportReadError.unreadable }
+        return dose
+    }
+}
+
 @MainActor
 public extension SessionRepository {
     struct NapSummary {
