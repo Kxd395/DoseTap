@@ -1,19 +1,10 @@
 import DoseCore
 import SwiftUI
 
-/// Unified night-level dose editor used across Morning Check-In, Tonight, and History.
-/// Edits Dose 1 and Dose 2 together in one atomic transaction, supports 1-tap Move/Swap,
-/// midnight-safe time picking, unknown-time recording, and 1-tap audit reasons.
-struct NightDosesEditorSheet: View {
-    @EnvironmentObject private var container: AppContainer
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var scenePhase
-
-    let sessionDate: String
-    var surface: String = "history_editor"
-    var source: String = "history_user_review"
-    var onSaved: (String) -> Void = { _ in }
-
+/// Existing instants are evidence. Only a new picker selection is minute-granular.
+/// The preview, warning, validation and write all use the same draft.
+@MainActor
+struct NightDoseEditorDraft {
     enum Dose1Mode: String, CaseIterable, Identifiable {
         case taken = "Taken"
         case unknownTime = "Unsure of time"
@@ -32,44 +23,68 @@ struct NightDosesEditorSheet: View {
         var id: String { rawValue }
     }
 
-    private static let quickReasons = [
-        "Logged Dose 2 as Dose 1",
-        "Forgot to log",
-        "Wrong time",
-        "Swapped Dose 1 & Dose 2",
-        "Mistap"
-    ]
+    var dose1Mode: Dose1Mode = .unrecorded
+    var dose1Time: Date = Date()
+    var dose1Approximate = false
+    var dose1AmountEntry = DoseAmountEntry()
 
-    @State private var review: HistoryRecordSnapshot?
-    @State private var loadError: String?
+    var dose2Mode: Dose2Mode = .unrecorded
+    var dose2Time: Date = Date()
+    var dose2Approximate = false
+    var dose2AmountEntry = DoseAmountEntry()
 
-    @State private var dose1Mode: Dose1Mode = .unrecorded
-    @State private var dose1Time: Date = Date()
-    @State private var dose1Approximate = false
-    @State private var dose1AmountEntry = DoseAmountEntry()
+    init() {}
 
-    @State private var dose2Mode: Dose2Mode = .unrecorded
-    @State private var dose2Time: Date = Date()
-    @State private var dose2Approximate = false
-    @State private var dose2AmountEntry = DoseAmountEntry()
+    init(snapshot: HistoryRecordSnapshot, bounds: ClosedRange<Date>, targetSeconds: TimeInterval) {
+        func clampToBounds(_ date: Date) -> Date {
+            let minute = Calendar.current.dateInterval(of: .minute, for: date)?.start ?? date
+            return min(bounds.upperBound, max(bounds.lowerBound, minute))
+        }
+        let defaultD1 = clampToBounds(bounds.lowerBound.addingTimeInterval(6 * 3600)) // 22:00
+        let defaultD2 = clampToBounds(defaultD1.addingTimeInterval(targetSeconds))
 
-    @State private var reason = ""
-    @State private var outsideWindowConfirmed = false
-    @State private var saving = false
-    @State private var saveError: String?
-    @State private var initialized = false
+        if let d1 = snapshot.events.first(where: { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 }) {
+            if d1.hasUnknownOccurrenceTime {
+                dose1Mode = .unknownTime
+                dose1Time = defaultD1
+            } else {
+                dose1Mode = .taken
+                dose1Time = d1.timestamp
+                dose1Approximate = d1.hasApproximateOccurrence
+            }
+            if let amt = MorningCheckInViewModel.parseDoseAmount(from: snapshot.events, eventType: "dose1") {
+                dose1AmountEntry = DoseAmountEntry(amountMg: amt)
+            }
+        } else if snapshot.events.contains(where: { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1Skipped }) {
+            dose1Mode = .skipped
+            dose1Time = defaultD1
+        } else {
+            dose1Mode = .unrecorded
+            dose1Time = defaultD1
+        }
 
-    private var now: Date { container.dateProvider.now() }
-
-    private var bounds: ClosedRange<Date> {
-        container.sessionRepository.treatmentNightEstimateBounds(for: sessionDate, now: now)
+        if let d2 = snapshot.events.first(where: { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2 }) {
+            if d2.hasUnknownOccurrenceTime {
+                dose2Mode = .unknownTime
+                dose2Time = defaultD2
+            } else {
+                dose2Mode = .taken
+                dose2Time = d2.timestamp
+                dose2Approximate = d2.hasApproximateOccurrence
+            }
+            if let amt = MorningCheckInViewModel.parseDoseAmount(from: snapshot.events, eventType: "dose2") {
+                dose2AmountEntry = DoseAmountEntry(amountMg: amt)
+            }
+        } else if snapshot.events.contains(where: { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2Skipped }) {
+            dose2Mode = .skipped
+            dose2Time = defaultD2
+        } else {
+            dose2Mode = .unrecorded
+            dose2Time = clampToBounds(dose1Time.addingTimeInterval(targetSeconds))
+        }
     }
 
-    private var spansMidnight: Bool {
-        !Calendar.current.isDate(bounds.lowerBound, inSameDayAs: bounds.upperBound)
-    }
-
-    private var nightPlan: NightDoseEditPlan {
+    func makePlan(reason: String, outsideWindowConfirmed: Bool) -> NightDoseEditPlan {
         let d1: NightDose1State
         switch dose1Mode {
         case .unrecorded:
@@ -78,7 +93,7 @@ struct NightDosesEditorSheet: View {
             d1 = .skipped
         case .taken:
             d1 = .taken(
-                at: roundedToMinute(dose1Time),
+                at: dose1Time,
                 approximate: dose1Approximate,
                 amountMg: dose1AmountEntry.confirmedAmountMg
             )
@@ -97,7 +112,7 @@ struct NightDosesEditorSheet: View {
                 d2 = .skipped
             case .taken:
                 d2 = .taken(
-                    at: roundedToMinute(dose2Time),
+                    at: dose2Time,
                     approximate: dose2Approximate,
                     amountMg: dose2AmountEntry.confirmedAmountMg
                 )
@@ -113,25 +128,71 @@ struct NightDosesEditorSheet: View {
             outsideWindowConfirmed: outsideWindowConfirmed
         )
     }
+}
+
+/// Unified night-level dose editor used across Morning Check-In, Tonight, and History.
+/// Edits Dose 1 and Dose 2 together in one atomic transaction, supports 1-tap Move/Swap,
+/// midnight-safe time picking, unknown-time recording, and 1-tap audit reasons.
+struct NightDosesEditorSheet: View {
+    @EnvironmentObject private var container: AppContainer
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+
+    let sessionDate: String
+    var surface: String = "history_editor"
+    var source: String = "history_user_review"
+    var onSaved: (String) -> Void = { _ in }
+
+    private static let quickReasons = [
+        "Logged Dose 2 as Dose 1",
+        "Forgot to log",
+        "Wrong time",
+        "Swapped Dose 1 & Dose 2",
+        "Mistap"
+    ]
+
+    @State private var review: HistoryRecordSnapshot?
+    @State private var loadError: String?
+
+    @State private var draft = NightDoseEditorDraft()
+    @State private var reason = ""
+    @State private var outsideWindowConfirmed = false
+    @State private var saving = false
+    @State private var saveError: String?
+    @State private var initialized = false
+
+    private var now: Date { container.dateProvider.now() }
+
+    private var bounds: ClosedRange<Date> {
+        container.sessionRepository.treatmentNightEstimateBounds(for: sessionDate, now: now)
+    }
+
+    private var spansMidnight: Bool {
+        !Calendar.current.isDate(bounds.lowerBound, inSameDayAs: bounds.upperBound)
+    }
+
+    private var nightPlan: NightDoseEditPlan {
+        draft.makePlan(reason: reason, outsideWindowConfirmed: outsideWindowConfirmed)
+    }
 
     private var validationError: String? {
         guard let review else { return loadError ?? "Loading night records…" }
-        if [.taken, .unknownTime].contains(dose1Mode), dose1AmountEntry.hasInvalidText {
+        if [.taken, .unknownTime].contains(draft.dose1Mode), draft.dose1AmountEntry.hasInvalidText {
             return "Dose 1. " + DoseAmountEntry.correction
         }
-        if [.taken, .unknownTime].contains(dose1Mode),
-           [.taken, .unknownTime].contains(dose2Mode), dose2AmountEntry.hasInvalidText {
+        if [.taken, .unknownTime].contains(draft.dose1Mode),
+           [.taken, .unknownTime].contains(draft.dose2Mode), draft.dose2AmountEntry.hasInvalidText {
             return "Dose 2. " + DoseAmountEntry.correction
         }
         return nightPlan.validationError(existing: review.events, bounds: bounds, now: now)
     }
 
     private var canMoveDose1ToDose2: Bool {
-        dose1Mode == .taken && dose2Mode == .unrecorded
+        draft.dose1Mode == .taken && draft.dose2Mode == .unrecorded
     }
 
     private var canSwapBothDoses: Bool {
-        dose1Mode == .taken && dose2Mode == .taken
+        draft.dose1Mode == .taken && draft.dose2Mode == .taken
     }
 
     var body: some View {
@@ -147,7 +208,7 @@ struct NightDosesEditorSheet: View {
                     summarySection
                     quickOrderSection
                     dose1Section
-                    if dose1Mode == .taken || dose1Mode == .unknownTime {
+                    if draft.dose1Mode == .taken || draft.dose1Mode == .unknownTime {
                         dose2Section
                     }
                     reasonSection
@@ -180,22 +241,18 @@ struct NightDosesEditorSheet: View {
             initialized = true
             load()
         }
-        .onChange(of: dose1Time) { _ in outsideWindowConfirmed = false; saveError = nil }
-        .onChange(of: dose2Time) { _ in outsideWindowConfirmed = false; saveError = nil }
-        .onChange(of: dose1Mode) { newMode in
+        .onChange(of: draft.dose1Time) { _ in outsideWindowConfirmed = false; saveError = nil }
+        .onChange(of: draft.dose2Time) { _ in outsideWindowConfirmed = false; saveError = nil }
+        .onChange(of: draft.dose1Mode) { newMode in
             outsideWindowConfirmed = false
             saveError = nil
             if newMode == .skipped || newMode == .unrecorded {
-                dose2Mode = .unrecorded
+                draft.dose2Mode = .unrecorded
             }
         }
-        .onChange(of: dose2Mode) { newMode in
+        .onChange(of: draft.dose2Mode) { _ in
             outsideWindowConfirmed = false
             saveError = nil
-            if newMode == .taken && dose1Mode == .taken && dose2Time <= dose1Time {
-                let target = Double(container.sessionRepository.activeDoseTargetMinutes) * 60
-                dose2Time = clampToBounds(dose1Time.addingTimeInterval(target))
-            }
         }
     }
 
@@ -228,7 +285,7 @@ struct NightDosesEditorSheet: View {
                 Button {
                     moveDose1ToDose2()
                 } label: {
-                    Label("Move Dose 1 (\(dose1Time.formatted(date: .omitted, time: .shortened))) → Dose 2", systemImage: "arrow.down.circle.fill")
+                    Label("Move Dose 1 (\(draft.dose1Time.formatted(date: .omitted, time: .shortened))) → Dose 2", systemImage: "arrow.down.circle.fill")
                         .font(.subheadline.weight(.semibold))
                 }
                 .accessibilityIdentifier("night-doses-move-d1-to-d2")
@@ -251,34 +308,34 @@ struct NightDosesEditorSheet: View {
 
     private var dose1Section: some View {
         Section("Dose 1") {
-            Picker("Dose 1 status", selection: $dose1Mode) {
-                ForEach(Dose1Mode.allCases) { mode in
+            Picker("Dose 1 status", selection: $draft.dose1Mode) {
+                ForEach(NightDoseEditorDraft.Dose1Mode.allCases) { mode in
                     Text(mode.rawValue).tag(mode)
                 }
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("night-doses-d1-mode")
 
-            switch dose1Mode {
+            switch draft.dose1Mode {
             case .taken:
-                if dose2Mode == .taken {
+                if draft.dose2Mode == .taken {
                     relativeChips(
                         title: "Quick set before Dose 2",
-                        anchor: dose2Time,
+                        anchor: draft.dose2Time,
                         offsetsMinutes: [-165, -180, -210, -240],
-                        selection: $dose1Time
+                        selection: $draft.dose1Time
                     )
                 }
                 midnightSafeTimeControls(
                     label: "Dose 1 time",
-                    time: $dose1Time,
+                    time: $draft.dose1Time,
                     accessibilityID: "night-doses-d1-time"
                 )
-                Toggle("Approximate time", isOn: $dose1Approximate)
+                Toggle("Approximate time", isOn: $draft.dose1Approximate)
                     .font(.subheadline)
                 amountRow(
                     label: "Dose 1 amount",
-                    entry: $dose1AmountEntry
+                    entry: $draft.dose1AmountEntry
                 )
             case .unknownTime:
                 Text("Counted for dose count and bottle supply; excluded from measured interval charts.")
@@ -286,7 +343,7 @@ struct NightDosesEditorSheet: View {
                     .foregroundStyle(.secondary)
                 amountRow(
                     label: "Dose 1 amount",
-                    entry: $dose1AmountEntry
+                    entry: $draft.dose1AmountEntry
                 )
             case .skipped:
                 Text("Records an explicit “No medication tonight” outcome and deducts 0 g from bottle supply.")
@@ -302,34 +359,44 @@ struct NightDosesEditorSheet: View {
 
     private var dose2Section: some View {
         Section("Dose 2") {
-            Picker("Dose 2 status", selection: $dose2Mode) {
-                ForEach(Dose2Mode.allCases) { mode in
+            Picker("Dose 2 status", selection: Binding(
+                get: { draft.dose2Mode },
+                set: { choice in
+                    if choice == .taken && draft.dose2Mode != .taken && draft.dose1Mode == .taken &&
+                        draft.dose2Time <= draft.dose1Time {
+                        let target = Double(container.sessionRepository.activeDoseTargetMinutes) * 60
+                        draft.dose2Time = clampToBounds(draft.dose1Time.addingTimeInterval(target))
+                    }
+                    draft.dose2Mode = choice
+                }
+            )) {
+                ForEach(NightDoseEditorDraft.Dose2Mode.allCases) { mode in
                     Text(mode.rawValue).tag(mode)
                 }
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("night-doses-d2-mode")
 
-            switch dose2Mode {
+            switch draft.dose2Mode {
             case .taken:
-                if dose1Mode == .taken {
+                if draft.dose1Mode == .taken {
                     relativeChips(
                         title: "Quick set after Dose 1",
-                        anchor: dose1Time,
+                        anchor: draft.dose1Time,
                         offsetsMinutes: [165, 180, 210, 240],
-                        selection: $dose2Time
+                        selection: $draft.dose2Time
                     )
                 }
                 midnightSafeTimeControls(
                     label: "Dose 2 time",
-                    time: $dose2Time,
+                    time: $draft.dose2Time,
                     accessibilityID: "night-doses-d2-time"
                 )
-                Toggle("Approximate time", isOn: $dose2Approximate)
+                Toggle("Approximate time", isOn: $draft.dose2Approximate)
                     .font(.subheadline)
                 amountRow(
                     label: "Dose 2 amount",
-                    entry: $dose2AmountEntry
+                    entry: $draft.dose2AmountEntry
                 )
             case .unknownTime:
                 Text("Counted for dose count and bottle supply; excluded from measured interval charts.")
@@ -337,7 +404,7 @@ struct NightDosesEditorSheet: View {
                     .foregroundStyle(.secondary)
                 amountRow(
                     label: "Dose 2 amount",
-                    entry: $dose2AmountEntry
+                    entry: $draft.dose2AmountEntry
                 )
             case .skipped:
                 Text("Records that Dose 2 was explicitly skipped (0 g deducted for Dose 2).")
@@ -437,7 +504,13 @@ struct NightDosesEditorSheet: View {
 
         DatePicker(
             label,
-            selection: time,
+            selection: Binding(
+                get: { min(bounds.upperBound, max(bounds.lowerBound, time.wrappedValue)) },
+                set: { selected in
+                    guard !Calendar.current.isDate(time.wrappedValue, equalTo: selected, toGranularity: .minute) else { return }
+                    time.wrappedValue = clampToBounds(selected)
+                }
+            ),
             in: bounds,
             displayedComponents: [.hourAndMinute]
         )
@@ -458,9 +531,9 @@ struct NightDosesEditorSheet: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(offsetsMinutes, id: \.self) { offset in
-                        let candidate = roundedToMinute(anchor.addingTimeInterval(Double(offset) * 60))
+                        let candidate = anchor.addingTimeInterval(Double(offset) * 60)
                         let valid = bounds.contains(candidate) && candidate <= now
-                        let selected = abs(selection.wrappedValue.timeIntervalSince(candidate)) < 60
+                        let selected = abs(selection.wrappedValue.timeIntervalSince(candidate)) < 1
                         let minutes = abs(offset)
                         let text = "\(minutes / 60)h" + (minutes % 60 > 0 ? " \(minutes % 60)m" : "")
                         Button {
@@ -499,14 +572,18 @@ struct NightDosesEditorSheet: View {
     // MARK: - Summary Helpers
 
     private var summarySubtitle: String {
-        if dose1Mode == .skipped {
+        if draft.dose1Mode == .skipped {
             return "No medication tonight (0 g)"
         }
-        if dose1Mode == .unrecorded {
+        if draft.dose1Mode == .unrecorded {
             return "No doses recorded"
         }
-        let d1Text = dose1Mode == .unknownTime ? "Time unknown" : dose1Time.formatted(date: .omitted, time: .shortened)
-        switch dose2Mode {
+        func clock(_ date: Date) -> String {
+            let hasSeconds = Calendar.current.component(.second, from: date) != 0
+            return date.formatted(date: .omitted, time: hasSeconds ? .standard : .shortened)
+        }
+        let d1Text = draft.dose1Mode == .unknownTime ? "Time unknown" : clock(draft.dose1Time)
+        switch draft.dose2Mode {
         case .unrecorded:
             return "Dose 1: \(d1Text) · Dose 2: Not logged"
         case .skipped:
@@ -514,15 +591,18 @@ struct NightDosesEditorSheet: View {
         case .unknownTime:
             return "Dose 1: \(d1Text) · Dose 2: Time unknown"
         case .taken:
-            let d2Text = dose2Time.formatted(date: .omitted, time: .shortened)
-            if dose1Mode == .taken {
-                let mins = Int(dose2Time.timeIntervalSince(dose1Time) / 60)
-                if mins <= 0 {
+            let d2Text = clock(draft.dose2Time)
+            if draft.dose1Mode == .taken {
+                let elapsed = draft.dose2Time.timeIntervalSince(draft.dose1Time)
+                if elapsed <= 0 {
                     return "Dose 1 (\(d1Text)) must be before Dose 2 (\(d2Text))"
                 }
-                let timing = MedicationTiming.classify(dose1: dose1Time, dose2: dose2Time)
+                let minutes = TimeIntervalMath.formatMinutes(Int(elapsed) / 60)
+                let seconds = Int(elapsed) % 60
+                let interval = seconds == 0 ? minutes : "\(minutes) \(seconds)s"
+                let timing = nightPlan.timing
                 let tag = timing == .inWindow ? "In window" : (timing == .early ? "Early" : "Late")
-                return "\(d1Text) → \(d2Text) · \(TimeIntervalMath.formatMinutes(mins)) (\(tag))"
+                return "\(d1Text) → \(d2Text) · \(interval) (\(tag))"
             }
             return "Dose 1: \(d1Text) · Dose 2: \(d2Text)"
         }
@@ -536,7 +616,7 @@ struct NightDosesEditorSheet: View {
             case .invalid: return .red
             }
         }
-        if dose1Mode == .taken && dose2Mode == .unrecorded { return .orange }
+        if draft.dose1Mode == .taken && draft.dose2Mode == .unrecorded { return .orange }
         return .secondary
     }
 
@@ -548,25 +628,25 @@ struct NightDosesEditorSheet: View {
             case .invalid: return "xmark.octagon.fill"
             }
         }
-        return dose1Mode == .skipped ? "moon.zzz.fill" : "clock.badge.checkmark"
+        return draft.dose1Mode == .skipped ? "moon.zzz.fill" : "clock.badge.checkmark"
     }
 
     // MARK: - Actions
 
     private func moveDose1ToDose2() {
-        let movedTime = dose1Time
-        let movedApprox = dose1Approximate
-        let movedAmount = dose1AmountEntry
+        let movedTime = draft.dose1Time
+        let movedApprox = draft.dose1Approximate
+        let movedAmount = draft.dose1AmountEntry
 
-        dose2Mode = .taken
-        dose2Time = movedTime
-        dose2Approximate = movedApprox
-        dose2AmountEntry = movedAmount
+        draft.dose2Mode = .taken
+        draft.dose2Time = movedTime
+        draft.dose2Approximate = movedApprox
+        draft.dose2AmountEntry = movedAmount
 
         let target = Double(container.sessionRepository.activeDoseTargetMinutes) * 60
-        dose1Time = clampToBounds(movedTime.addingTimeInterval(-target))
-        dose1Approximate = true
-        dose1AmountEntry = DoseAmountEntry()
+        draft.dose1Time = clampToBounds(movedTime.addingTimeInterval(-target))
+        draft.dose1Approximate = true
+        draft.dose1AmountEntry = DoseAmountEntry()
         if reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             reason = "Logged Dose 2 as Dose 1"
         }
@@ -574,14 +654,14 @@ struct NightDosesEditorSheet: View {
     }
 
     private func swapDoses() {
-        let (t1, a1, entry1) = (dose1Time, dose1Approximate, dose1AmountEntry)
-        dose1Time = dose2Time
-        dose1Approximate = dose2Approximate
-        dose1AmountEntry = dose2AmountEntry
+        let (t1, a1, entry1) = (draft.dose1Time, draft.dose1Approximate, draft.dose1AmountEntry)
+        draft.dose1Time = draft.dose2Time
+        draft.dose1Approximate = draft.dose2Approximate
+        draft.dose1AmountEntry = draft.dose2AmountEntry
 
-        dose2Time = t1
-        dose2Approximate = a1
-        dose2AmountEntry = entry1
+        draft.dose2Time = t1
+        draft.dose2Approximate = a1
+        draft.dose2AmountEntry = entry1
 
         if reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             reason = "Swapped Dose 1 & Dose 2"
@@ -595,51 +675,10 @@ struct NightDosesEditorSheet: View {
             review = snapshot
             loadError = nil
 
-            dose1AmountEntry = DoseAmountEntry()
-            dose2AmountEntry = DoseAmountEntry()
-            let defaultD1 = clampToBounds(bounds.lowerBound.addingTimeInterval(6 * 3600)) // 22:00
-            let defaultTarget = Double(container.sessionRepository.activeDoseTargetMinutes) * 60
-            let defaultD2 = clampToBounds(defaultD1.addingTimeInterval(defaultTarget))
-
-            if let d1 = snapshot.events.first(where: { $0.eventType == "dose1" }) {
-                if d1.hasUnknownOccurrenceTime {
-                    dose1Mode = .unknownTime
-                    dose1Time = defaultD1
-                } else {
-                    dose1Mode = .taken
-                    dose1Time = clampToBounds(d1.timestamp)
-                    dose1Approximate = d1.hasApproximateOccurrence
-                }
-                if let amt = MorningCheckInViewModel.parseDoseAmount(from: snapshot.events, eventType: "dose1") {
-                    dose1AmountEntry = DoseAmountEntry(amountMg: amt)
-                }
-            } else if snapshot.events.contains(where: { $0.eventType == "dose1_skipped" }) {
-                dose1Mode = .skipped
-                dose1Time = defaultD1
-            } else {
-                dose1Mode = .unrecorded
-                dose1Time = defaultD1
-            }
-
-            if let d2 = snapshot.events.first(where: { $0.eventType == "dose2" }) {
-                if d2.hasUnknownOccurrenceTime {
-                    dose2Mode = .unknownTime
-                    dose2Time = defaultD2
-                } else {
-                    dose2Mode = .taken
-                    dose2Time = clampToBounds(d2.timestamp)
-                    dose2Approximate = d2.hasApproximateOccurrence
-                }
-                if let amt = MorningCheckInViewModel.parseDoseAmount(from: snapshot.events, eventType: "dose2") {
-                    dose2AmountEntry = DoseAmountEntry(amountMg: amt)
-                }
-            } else if snapshot.events.contains(where: { $0.eventType == "dose2_skipped" }) {
-                dose2Mode = .skipped
-                dose2Time = defaultD2
-            } else {
-                dose2Mode = .unrecorded
-                dose2Time = clampToBounds(dose1Time.addingTimeInterval(defaultTarget))
-            }
+            draft = NightDoseEditorDraft(
+                snapshot: snapshot, bounds: bounds,
+                targetSeconds: Double(container.sessionRepository.activeDoseTargetMinutes) * 60
+            )
         } catch let failure as MedicationStorageInjectedFailure {
             review = nil
             loadError = failure.detail

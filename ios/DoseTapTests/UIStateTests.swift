@@ -1445,3 +1445,68 @@ final class RecordedVsPlannedAmountTests: XCTestCase {
         XCTAssertEqual(postEditOutcome["takenAmountMg"] as? Int, 3750)
     }
 }
+
+@MainActor
+final class NightDoseEditorPrecisionTests: XCTestCase {
+    func testAmountOnlyChangesKeepTheOriginalSecondsAndMorningExceptionThroughRestartAndExport() throws {
+        let iso = ISO8601DateFormatter()
+        for (start, end, timing) in [
+            ("2026-09-10T22:00:50Z", "2026-09-11T00:30:10Z", MedicationTiming.early),
+            ("2026-09-10T22:00:10Z", "2026-09-11T02:00:50Z", MedicationTiming.late)
+        ] {
+            let first = try XCTUnwrap(iso.date(from: start))
+            let second = try XCTUnwrap(iso.date(from: end))
+            let morning = first.addingTimeInterval(7 * 3600)
+            var now = first
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let path = root.appendingPathComponent("night.sqlite").path
+            func open() -> SessionRepository {
+                SessionRepository(storage: EventStorage(dbPath: path), notificationScheduler: FakeNotificationScheduler(),
+                                  clock: { now }, timeZoneProvider: { .gmt })
+            }
+            let repo = open()
+            XCTAssertTrue(repo.setDose1Time(first).isCommitted)
+            now = second
+            XCTAssertTrue(repo.setDose2Time(second, isEarly: timing == .early).isCommitted)
+            now = morning
+            let key = try XCTUnwrap(repo.activeSessionDate)
+            let review = try repo.historySnapshot(sessionDate: key)
+            let bounds = repo.treatmentNightEstimateBounds(for: key, now: morning)
+            var draft = NightDoseEditorDraft(snapshot: review, bounds: bounds, targetSeconds: 165 * 60)
+            draft.dose2AmountEntry = DoseAmountEntry(amountMg: 3750)
+            let plan = draft.makePlan(reason: "Correct amount", outsideWindowConfirmed: true)
+            XCTAssertEqual(plan.dose1.concreteTime, first)
+            XCTAssertEqual(plan.dose2.concreteTime, second)
+            XCTAssertEqual(plan.timing, timing)
+            XCTAssertTrue(plan.needsOutsideWindowConfirmation)
+            XCTAssertNil(plan.validationError(existing: review.events, bounds: bounds, now: morning))
+            XCTAssertTrue(repo.saveNightDoseEditPlan(plan, review: review, surface: "tonight_editor",
+                                                      source: "tonight_user_review").isCommitted)
+            let reopened = open()
+            let snapshot = try reopened.historySnapshot(sessionDate: key)
+            let d1 = try XCTUnwrap(snapshot.events.first { $0.eventType == "dose1" })
+            let d2 = try XCTUnwrap(snapshot.events.first { $0.eventType == "dose2" })
+            XCTAssertEqual(d1.timestamp, first)
+            XCTAssertEqual(d2.timestamp, second)
+            let meta = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data((d2.metadata ?? "").utf8)) as? [String: Any])
+            XCTAssertEqual(meta["amount_mg"] as? Int, 3750)
+            XCTAssertEqual(meta["is_early"] as? Bool, timing == .early)
+            XCTAssertEqual(meta["is_late"] as? Bool, timing == .late)
+            let model = MorningCheckInViewModel(sessionId: snapshot.sessionId, sessionDate: key, loadRememberedSettings: false)
+            model.configureDoseReconciliationState(using: reopened)
+            XCTAssertTrue(model.showsDose2TakenReason)
+            try StudioBundleExporter().writeStudioExportBundleForTesting(using: reopened, to: root, sessionDates: [key])
+            let export = try String(contentsOf: root.appendingPathComponent("insights_bundle.json"), encoding: .utf8)
+            XCTAssertTrue(export.contains(String(start.dropLast())))
+            XCTAssertTrue(export.contains(String(end.dropLast())))
+
+            var edited = NightDoseEditorDraft(snapshot: snapshot, bounds: bounds, targetSeconds: 165 * 60)
+            edited.dose2Time = second.addingTimeInterval(60)
+            let newPlan = edited.makePlan(reason: "Correct second clock", outsideWindowConfirmed: true)
+            XCTAssertEqual(newPlan.dose1.concreteTime, first)
+            XCTAssertEqual(newPlan.dose2.concreteTime, second.addingTimeInterval(60))
+        }
+    }
+}
