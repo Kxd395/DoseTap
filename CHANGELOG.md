@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 0.5.2 (120) Wave 2D candidate
+
+- Keep the optional wake question on the Dose 2 screen. Move timing reasons and notes to Morning Check-In. Early and late records require a three-second hold or a separate accessibility confirmation for an already taken dose.
+- Choose Now or Earlier tonight and review work-night limits on the same screen. A missed dose stays separate from a dose taken at an uncertain time.
+- Keep unknown times out of timing guidance, sleep comparisons and report intervals. Check the current night and prior entries again before committing a change or undo.
+- Validate encrypted restores and retain recovery evidence through interrupted replacements. Preserve reminder settings and the paired Watch companion on the iPhone upgrade.
+
 ### 0.4.19 (21) — manual history records
 
 - Add and correct full pre-sleep and morning questionnaires for the selected past night. Preserve prior answers and separate occurrence time from submission time; questionnaire saves never log a dose or close the active night.
