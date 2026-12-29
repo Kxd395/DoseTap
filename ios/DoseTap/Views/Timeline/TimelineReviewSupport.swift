@@ -33,6 +33,19 @@ func captureHasPaintedPixels(_ image: CGImage) -> Bool {
     }
 }
 
+extension SessionSummary {
+    var dose1TimeNote: String? {
+        dose1UnknownTime ? "Time unknown" : (dose1ApproximateTime ? "Approximate time" : nil)
+    }
+    var dose2TimeNote: String? {
+        dose2UnknownTime ? "Time unknown" : (dose2ApproximateTime ? "Approximate time" : nil)
+    }
+    var intervalTimeNote: String? {
+        if dose1UnknownTime || dose2UnknownTime { return "Time unknown" }
+        return dose1TimeNote ?? dose2TimeNote
+    }
+}
+
 /// Read-only labels for Review and capture. Reuses the canonical timing rules;
 /// quick-log counts never stand in for measured awake intervals.
 struct TimelineReviewMetrics {
@@ -42,10 +55,8 @@ struct TimelineReviewMetrics {
 
     var timing: MedicationTiming? {
         guard !session.dose2Skipped,
-              !session.dose1UnknownTime,
-              !session.dose2UnknownTime,
-              let first = session.dose1Time,
-              let second = session.dose2Time else { return nil }
+              let first = session.exactDose1Time,
+              let second = session.exactDose2Time else { return nil }
         return MedicationTiming.classify(dose1: first, dose2: second)
     }
 
@@ -58,13 +69,10 @@ struct TimelineReviewMetrics {
         guard hasDose1 else {
             return !hasDose2 ? "No doses" : "Dose 1 missing"
         }
-        if hasDose2 && (session.dose1UnknownTime || session.dose2UnknownTime) {
-            return "Time unknown"
-        }
-        if session.dose1UnknownTime {
-            return "Dose 1 time unknown"
-        }
-        guard let first = session.dose1Time else {
+        if hasDose2, let note = session.intervalTimeNote { return note }
+        if session.dose1UnknownTime { return "Dose 1 time unknown" }
+        if session.dose1ApproximateTime { return "Dose 1 time approximate" }
+        guard let first = session.exactDose1Time else {
             return "Dose 1 time unknown"
         }
         if let timing {
@@ -82,7 +90,7 @@ struct TimelineReviewMetrics {
 
     var intervalText: String {
         guard let timing else { return statusText }
-        guard timing != .invalid, let first = session.dose1Time, let second = session.dose2Time else { return "Unavailable" }
+        guard timing != .invalid, let first = session.exactDose1Time, let second = session.exactDose2Time else { return "Unavailable" }
         return Self.duration(second.timeIntervalSince(first))
     }
 

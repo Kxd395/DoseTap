@@ -122,8 +122,8 @@ struct ProviderSessionAssociationView: View {
         return "Episode start: \(formatted(row.whoopSummary?.date)). End time is not supplied by this summary."
     }
     private func sessionLabel(_ row: DashboardNightAggregate) -> String {
-        let d1 = row.dose1HasUnknownTime ? "time unknown" : formatted(row.measurableDose1Time)
-        let d2 = row.dose2HasUnknownTime ? "time unknown" : formatted(row.measurableDose2Time)
+        let d1 = row.dose1HasUnknownTime ? "time unknown" : (row.dose1HasApproximateTime ? "approximate time" : formatted(row.measurableDose1Time))
+        let d2 = row.dose2HasUnknownTime ? "time unknown" : (row.dose2HasApproximateTime ? "approximate time" : formatted(row.measurableDose2Time))
         return "\(row.sessionDate) · Session \(row.sessionID?.suffix(8) ?? "unknown") · D1 \(d1) · D2 \(d2)"
     }
     private func showFailure() {

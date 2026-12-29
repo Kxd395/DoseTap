@@ -139,12 +139,12 @@ struct NightComparisonView: View {
     }
 
     private func dose1Text(_ s: SessionSummary) -> String {
-        if s.dose1UnknownTime { return "Time unknown" }
+        if let note = s.dose1TimeNote { return note }
         return s.dose1Time?.formatted(date: .omitted, time: .shortened) ?? "—"
     }
 
     private func dose2Text(_ s: SessionSummary) -> String {
-        if s.dose2UnknownTime { return "Time unknown" }
+        if let note = s.dose2TimeNote { return note }
         if let t = s.dose2Time { return t.formatted(date: .omitted, time: .shortened) }
         if s.dose2Skipped { return "Skipped" }
         return "—"
@@ -153,7 +153,7 @@ struct NightComparisonView: View {
     private func zoneName(_ s: SessionSummary) -> String {
         guard let iv = s.intervalMinutes else {
             if s.dose2Skipped { return "Skipped" }
-            if s.dose1UnknownTime || s.dose2UnknownTime { return "Time unknown" }
+            if let note = s.intervalTimeNote { return note }
             return "—"
         }
         if (150...165).contains(iv) { return "Optimal" }
@@ -168,7 +168,7 @@ struct NightComparisonView: View {
             if iv > 165 && MedicationTiming.classify(elapsedSeconds: Double(iv) * 60) == .inWindow { return "In Window" }
             return "Out of Window"
         }
-        if s.dose1UnknownTime || s.dose2UnknownTime { return "Time unknown" }
+        if let note = s.intervalTimeNote { return note }
         return "Incomplete"
     }
 

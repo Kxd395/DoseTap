@@ -429,7 +429,7 @@ struct SessionDeleteRow: View {
                         HStack(spacing: 2) {
                             Image(systemName: "1.circle.fill")
                                 .font(.caption2)
-                            Text(session.dose1UnknownTime ? "Time unknown" : session.dose1Time!.formatted(date: .omitted, time: .shortened))
+                            Text(session.dose1TimeNote ?? session.exactDose1Time?.formatted(date: .omitted, time: .shortened) ?? "—")
                                 .font(.caption)
                         }
                         .foregroundColor(.green)
@@ -439,7 +439,7 @@ struct SessionDeleteRow: View {
                         HStack(spacing: 2) {
                             Image(systemName: "2.circle.fill")
                                 .font(.caption2)
-                            Text(session.dose2UnknownTime ? "Time unknown" : session.dose2Time!.formatted(date: .omitted, time: .shortened))
+                            Text(session.dose2TimeNote ?? session.exactDose2Time?.formatted(date: .omitted, time: .shortened) ?? "—")
                                 .font(.caption)
                         }
                         .foregroundColor(.green)

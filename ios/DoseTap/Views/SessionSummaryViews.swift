@@ -221,6 +221,7 @@ struct DoseIntervalsCard: View {
         let index: Int
         let timestamp: Date
         let hasUnknownTime: Bool
+        let isApproximate: Bool
         let isExtra: Bool
         let isLate: Bool
         let isEarly: Bool
@@ -257,6 +258,7 @@ struct DoseIntervalsCard: View {
                 index: index + 1,
                 timestamp: event.timestamp,
                 hasUnknownTime: event.hasUnknownOccurrenceTime,
+                isApproximate: event.hasApproximateOccurrence,
                 isExtra: isExtra,
                 isLate: flags.isLate,
                 isEarly: flags.isEarly
@@ -267,7 +269,8 @@ struct DoseIntervalsCard: View {
         for idx in 1..<displays.count {
             let from = displays[idx - 1]
             let to = displays[idx]
-            let intervalUnknown = from.hasUnknownTime || to.hasUnknownTime
+            let unknown = from.hasUnknownTime || to.hasUnknownTime
+            let intervalUnknown = unknown || from.isApproximate || to.isApproximate
             let fromLabel = doseLabel(for: from, allowTimingQualifier: !intervalUnknown)
             let toLabel = doseLabel(for: to, allowTimingQualifier: !intervalUnknown)
             if intervalUnknown {
@@ -276,7 +279,7 @@ struct DoseIntervalsCard: View {
                     fromLabel: fromLabel,
                     toLabel: toLabel,
                     minutes: nil,
-                    displayValue: "Time unknown"
+                    displayValue: unknown ? "Time unknown" : "Approximate time"
                 ))
             } else {
                 let minutes = TimeIntervalMath.minutesBetween(start: from.timestamp, end: to.timestamp)

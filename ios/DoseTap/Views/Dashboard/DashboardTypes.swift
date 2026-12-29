@@ -62,12 +62,24 @@ struct DashboardNightAggregate: Identifiable {
         }
     }
 
+    var dose1HasApproximateTime: Bool {
+        doseEvents.contains {
+            CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 && $0.hasApproximateOccurrence
+        }
+    }
+
+    var dose2HasApproximateTime: Bool {
+        doseEvents.contains {
+            CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2 && $0.hasApproximateOccurrence
+        }
+    }
+
     var measurableDose1Time: Date? {
-        dose1HasUnknownTime ? nil : dose1Time
+        dose1HasUnknownTime || dose1HasApproximateTime ? nil : dose1Time
     }
 
     var measurableDose2Time: Date? {
-        dose2HasUnknownTime ? nil : dose2Time
+        dose2HasUnknownTime || dose2HasApproximateTime ? nil : dose2Time
     }
 
     var postDoseSleep: PostDoseSleepEstimate? {

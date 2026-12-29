@@ -19,7 +19,7 @@ struct NapDoseComparisonView: View {
             guard let session = night.sessionID, !night.identityNeedsReview else { return [] }
             return night.doseEvents.filter {
                 $0.sessionId == session && ["dose1", "dose2", "extra_dose"].contains($0.eventType)
-                && $0.timestamp.timeIntervalSince1970.isFinite && $0.timestamp <= min(asOf, doseDataAsOf)
+                && $0.exactOccurrenceTime != nil && $0.timestamp <= min(asOf, doseDataAsOf)
             }.map { Option(sessionID: session, dose: $0) }
         }
         return Dictionary(grouping: values, by: \.id).values.compactMap { $0.count == 1 ? $0.first : nil }.sorted { $0.dose.timestamp == $1.dose.timestamp ? $0.id < $1.id : $0.dose.timestamp < $1.dose.timestamp }

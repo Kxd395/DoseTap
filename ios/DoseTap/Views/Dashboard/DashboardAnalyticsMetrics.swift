@@ -97,7 +97,7 @@ extension DashboardAnalyticsModel {
         dosingNights.filter { night in
             guard night.dose1Time != nil else { return false }
             if night.isPendingDose2(at: now()) { return false }
-            if night.sessionActive && !night.sessionClosed && night.dose1HasUnknownTime
+            if night.sessionActive && !night.sessionClosed && night.measurableDose1Time == nil
                 && night.dose2Time == nil && !night.dose2Skipped {
                 return false
             }

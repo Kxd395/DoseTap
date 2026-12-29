@@ -666,6 +666,8 @@ extension EventStorage {
                 dose2Skipped: dose2Skipped,
                 dose1UnknownTime: dose1?.hasUnknownOccurrenceTime ?? false,
                 dose2UnknownTime: dose2?.hasUnknownOccurrenceTime ?? false,
+                dose1ApproximateTime: dose1?.hasApproximateOccurrence ?? false,
+                dose2ApproximateTime: dose2?.hasApproximateOccurrence ?? false,
                 snoozeCount: snoozeCount,
                 sleepEvents: sleepEvents,
                 eventCount: eventCount
