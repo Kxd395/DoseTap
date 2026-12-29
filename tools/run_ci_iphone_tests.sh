@@ -25,6 +25,12 @@ case "$mode" in
       DoseTapUITests/DoseTapUITests/testWorkWarningNonworkingExceptionDoesNotRecordDose
       DoseTapUITests/DoseTapUITests/testWorkWarningWakeEditorKeepsSaveVisibleAndDosePending
       DoseTapUITests/DoseTapUITests/testExpiredSessionLaunchDoesNotReenterRepository
+      DoseTapUITests/DoseTapUITests/testMissedMorningRestoresTonightWithoutNewDose
+      DoseTapUITests/DoseTapUITests/testMissedMorningWorkPlan
+      DoseTapUITests/DoseTapUITests/testMissedMorningWorkPlanLargeText
+      DoseTapUITests/DoseTapUITests/testMissedMorningWorkShiftHours
+      DoseTapUITests/DoseTapUITests/testMissedMorningWorkShiftHoursLargeText
+      DoseTapUITests/DoseTapUITests/testWeeklyScheduleSaveReopen
       DoseTapUITests/DoseTapUITests/testQuickLogAvailabilityBeforeDose1
       DoseTapUITests/DoseTapUITests/testQuickLogAvailabilityBeforeDose2
       DoseTapUITests/DoseTapUITests/testResetCleanupWarningSurvivesSetupAndRelaunch

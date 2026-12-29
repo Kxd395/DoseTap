@@ -149,27 +149,8 @@ struct SleepPlanDetailView: View {
                         if draft.workingWeekdays != nil { workDay(day) }
                     }
                 }
-                Section("Work warning preferences") {
-                    Toggle("Show work timing warnings", isOn: Binding(get: {
-                        draft.workWarningsEnabled != false
-                    }, set: { draft.workWarningsEnabled = $0 }))
-                    .accessibilityIdentifier("weekly-work-warnings")
-                    if draft.workWarningsEnabled != false {
-                        Picker("Warning target", selection: $draft.target) {
-                            ForEach(WorkWarningTarget.allCases, id: \.self) { Text($0.title).tag($0) }
-                        }.accessibilityIdentifier("work-warning-target")
-                        if draft.target == .fixedCutoff {
-                            DatePicker("Work-night cutoff", selection: Binding(get: { time(draft.cutoffMinutes) }, set: {
-                                draft.cutoffMinutes = calendar.component(.hour, from: $0) * 60 + calendar.component(.minute, from: $0)
-                            }), displayedComponents: .hourAndMinute)
-                        } else if draft.target == .wakeBuffer {
-                            Stepper("My buffer: \(draft.bufferMinutes) minutes", value: $draft.bufferMinutes, in: 0...1440, step: 15)
-                        }
-                        Text("Uses the working days and required wake times above. These planning warnings do not change medication windows or set alarms.").font(.caption)
-                    }
-                    if !draft.exceptions.isEmpty {
-                        Text("\(draft.exceptions.count) dated exceptions take priority over the weekly plan.").font(.caption)
-                    }
+                if draft.workingWeekdays != nil || !draft.exceptions.isEmpty {
+                    workWarningPreferences
                 }
             }
             if let error {
@@ -177,6 +158,31 @@ struct SleepPlanDetailView: View {
                     Text(error).foregroundStyle(.red).accessibilityIdentifier("weekly-error")
                     Button("Reload saved schedule (discard draft)") { load() }
                 }
+            }
+        }
+    }
+
+    private var workWarningPreferences: some View {
+        Section("Work warning preferences") {
+            Toggle("Show work timing warnings", isOn: Binding(get: {
+                draft.workWarningsEnabled != false
+            }, set: { draft.workWarningsEnabled = $0 }))
+            .accessibilityIdentifier("weekly-work-warnings")
+            if draft.workWarningsEnabled != false {
+                Picker("Warning target", selection: $draft.target) {
+                    ForEach(WorkWarningTarget.allCases, id: \.self) { Text($0.title).tag($0) }
+                }.accessibilityIdentifier("work-warning-target")
+                if draft.target == .fixedCutoff {
+                    DatePicker("Work-night cutoff", selection: Binding(get: { time(draft.cutoffMinutes) }, set: {
+                        draft.cutoffMinutes = calendar.component(.hour, from: $0) * 60 + calendar.component(.minute, from: $0)
+                    }), displayedComponents: .hourAndMinute)
+                } else if draft.target == .wakeBuffer {
+                    Stepper("My buffer: \(draft.bufferMinutes) minutes", value: $draft.bufferMinutes, in: 0...1440, step: 15)
+                }
+                Text("Uses the working days and required wake times above. These planning warnings do not change medication windows or set alarms.").font(.caption)
+            }
+            if !draft.exceptions.isEmpty {
+                Text("\(draft.exceptions.count) dated exceptions take priority over the weekly plan.").font(.caption)
             }
         }
     }

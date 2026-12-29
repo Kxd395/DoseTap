@@ -3,11 +3,14 @@ import DoseCore
 
 @MainActor
 extension MorningCheckInViewModel {
+    var shiftForCheckIn: MorningWorkPlan? {
+        guard nightType == .workNight || nightType == .transitionIntoWorkBlock,
+              let shift = morningWorkPlan?.selectingShift(entering: nightType == .transitionIntoWorkBlock) else { return nil }
+        return oneTimeShiftHours.flatMap { shift.withShiftHours($0) } ?? shift
+    }
+
     var displayedWorkPlan: MorningWorkPlan? {
-        if let oneTimeShiftHours, usingWorkPlan {
-            return morningWorkPlan?.withShiftHours(oneTimeShiftHours)
-        }
-        return morningWorkPlan
+        shiftForCheckIn ?? morningWorkPlan
     }
 
     var usingWorkPlan: Bool {
@@ -31,20 +34,29 @@ extension MorningCheckInViewModel {
     }
 
     func selectDayType(_ type: NightType) {
-        let wasPlanned = usingWorkPlan
-        if wasPlanned && !didOverrideDemand { nextDayDemand = .unsure }
+        let hadShift = shiftForCheckIn != nil
         didOverrideWorkPlan = true
-        oneTimeShiftHours = nil
         nightType = type
         firstNightOffAfterWorkBlock = type == .transitionOutOfWorkBlock
-        if wasPlanned && !trackShiftWindow {
+        guard let plan = morningWorkPlan else { return }
+        if let shift = shiftForCheckIn {
+            if !didOverrideDemand { nextDayDemand = NextDayDemand(plan: shift) }
+            if !trackShiftWindow, let interval = shift.shiftInterval {
+                shiftStartAt = interval.start
+                shiftEndAt = interval.end
+            }
+            return
+        }
+        oneTimeShiftHours = nil
+        if !didOverrideDemand { nextDayDemand = type == NightType(phase: plan.phase) ? NextDayDemand(plan: plan) : .unsure }
+        if hadShift && !trackShiftWindow {
             shiftStartAt = Date()
             shiftEndAt = shiftStartAt
         }
     }
 
     func changePlannedHours(_ hours: PlannedShiftHours) {
-        guard usingWorkPlan, let changed = morningWorkPlan?.withShiftHours(hours),
+        guard let changed = shiftForCheckIn?.withShiftHours(hours),
               let interval = changed.shiftInterval else { return }
         oneTimeShiftHours = hours
         if !didOverrideDemand { nextDayDemand = NextDayDemand(plan: changed) }
@@ -81,6 +93,9 @@ extension MorningCheckInViewModel {
               plan.belongs(to: sessionDate) else { return }
         morningWorkPlan = plan
         applyWorkPlan()
+        if let raw = timing["nightType"] as? String, let selection = NightType(rawValue: raw) {
+            selectDayType(selection)
+        }
         if let raw = timing["oneTimeShiftHours"] as? [String: Int],
            let start = raw["startMinutes"], let end = raw["endMinutes"] {
             changePlannedHours(.init(startMinutes: start, endMinutes: end))
@@ -91,15 +106,17 @@ extension MorningCheckInViewModel {
     /// Keep schedule-derived fields out of explicitly reported answers and shift evidence.
     /// The archived plan stays visible when the user reopens this particular morning.
     func storeWorkPlan(in timing: inout [String: Any]) {
-        if usingWorkPlan, let plan = morningWorkPlan,
+        if let plan = morningWorkPlan, nightType == NightType(phase: plan.phase) || shiftForCheckIn != nil,
            let data = try? JSONEncoder().encode(plan),
            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             timing["checkInWorkPlan"] = object
             timing["oneTimeShiftHours"] = oneTimeShiftHours.map {
                 ["startMinutes": $0.startMinutes, "endMinutes": $0.endMinutes]
             }
-            timing["nightType"] = nil
-            timing["firstNightOffAfterWorkBlock"] = nil
+            // A deliberate choice can confirm the suggested type. Keep the plan for
+            // its hours, but only the explicit choice can enter the reported filter.
+            timing["nightType"] = usingWorkPlan ? nil : nightType.rawValue
+            timing["firstNightOffAfterWorkBlock"] = usingWorkPlan ? nil : firstNightOffAfterWorkBlock
             if !didOverrideDemand && nextDayDemand == NextDayDemand(plan: displayedWorkPlan ?? plan) {
                 timing["nextDayDemand"] = nil
             } else {
@@ -108,7 +125,7 @@ extension MorningCheckInViewModel {
         } else if morningWorkPlan != nil || didOverrideWorkPlan {
             timing["checkInWorkPlan"] = nil
             timing["oneTimeShiftHours"] = nil
-            timing["nightType"] = nightType == .unsure ? nil : nightType.rawValue
+            timing["nightType"] = nightType == .unsure && !firstNightOffAfterWorkBlock ? nil : nightType.rawValue
             timing["firstNightOffAfterWorkBlock"] = nightType == .unsure && !firstNightOffAfterWorkBlock
                 ? nil : firstNightOffAfterWorkBlock
             timing["nextDayDemand"] = nextDayDemand == .unsure ? nil : nextDayDemand.rawValue

@@ -17,7 +17,8 @@ final class DoseTapUITests: XCTestCase {
                                     "-healthkit_enabled", "NO", "-whoop_enabled", "NO"]
             app.launchEnvironment["DOSETAP_DAYTIME_TEST_ID"] = UUID().uuidString
             if name.contains("LargeText") {
-                app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+                let size = name.contains("ShiftHours") ? "UICTContentSizeCategoryAccessibilityL" : "UICTContentSizeCategoryAccessibilityXXXL"
+                app.launchArguments += ["-UIPreferredContentSizeCategoryName", size]
             }
         }
         if name.contains("testMissingDiaryRecovery") {
@@ -177,7 +178,9 @@ final class DoseTapUITests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        if (name.contains("testSupplyTracked") && (name.contains("LargeText") || name.contains("XXXL"))) || name.contains("testDose1ReviewLargeText") || name.contains("testMorningRecordedDoseInWindowLargeText") {
+        let usedLargeSchedule = name.contains("LargeText") &&
+            (name.contains("testWeeklySchedule") || name.contains("testMissedMorning"))
+        if usedLargeSchedule || (name.contains("testSupplyTracked") && (name.contains("LargeText") || name.contains("XXXL"))) || name.contains("testDose1ReviewLargeText") || name.contains("testMorningRecordedDoseInWindowLargeText") {
             app.terminate()
             app.launchArguments = ["--uitesting", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
             launchApp()
@@ -2761,6 +2764,21 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(action.label.contains("Dose 2"), "Saving a wake exception must not record the dose")
     }
 
+    private func goToWeeklyDay(_ title: String) {
+        app.buttons["weekly-day-menu"].tap()
+        let days = app.collectionViews["weekly-day-list"]
+        if name.contains("LargeText") {
+            XCTAssertTrue(days.waitForExistence(timeout: 5))
+            let button = days.buttons[title]
+            for _ in 0..<5 where !button.isHittable { days.swipeUp(velocity: .slow) }
+            XCTAssertTrue(button.isHittable)
+            button.tap()
+            XCTAssertTrue(days.waitForNonExistence(timeout: 5))
+        } else {
+            app.buttons[title].tap()
+        }
+    }
+
     func testWeeklyScheduleSaveReopen() { weeklyScheduleJourney() }
     func testWeeklyScheduleLargeText() { weeklyScheduleJourney() }
     private func weeklyScheduleJourney() {
@@ -2796,20 +2814,6 @@ final class DoseTapUITests: XCTestCase {
             }
             XCTAssertTrue(link.isHittable); link.tap()
         }
-        func goToDay(_ title: String) {
-            app.buttons["weekly-day-menu"].tap()
-            let days = app.collectionViews["weekly-day-list"]
-            if name.contains("LargeText") {
-                XCTAssertTrue(days.waitForExistence(timeout: 5))
-                let button = days.buttons[title]
-                for _ in 0..<5 where !button.isHittable { days.swipeUp(velocity: .slow) }
-                XCTAssertTrue(button.isHittable)
-                button.tap()
-                XCTAssertTrue(days.waitForNonExistence(timeout: 5))
-            } else {
-                app.tapVisibleMenuRow(title)
-            }
-        }
         func set(_ id: String, _ on: Bool, down: Bool = false) {
             let control = app.switches[id]; reveal(control, down: down)
             if (control.value as? String == "1") != on { control.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
@@ -2819,34 +2823,34 @@ final class DoseTapUITests: XCTestCase {
         set("weekly-work-known", false); set("weekly-work-known", true)
         if !app.buttons["weekly-save"].isEnabled { set("weekly-review-legacy", true) }
         captureDashboard("Weekly schedule header and legacy review")
-        goToDay("Monday")
+        goToWeeklyDay("Monday")
         set("weekly-required-2", false)
-        goToDay("Tuesday")
+        goToWeeklyDay("Tuesday")
         set("weekly-work-3", true)
-        goToDay("Thursday")
+        goToWeeklyDay("Thursday")
         set("weekly-work-5", true)
         captureDashboard("Weekly schedule independent work and wake controls")
         let save = app.buttons["weekly-save"]
         XCTAssertTrue(save.isEnabled); XCTAssertTrue(save.isHittable); save.tap()
         XCTAssertTrue(app.alerts["Schedule saved"].waitForExistence(timeout: 5)); app.alerts.buttons["OK"].tap()
         app.terminate(); launchApp(); open()
-        goToDay("Monday")
+        goToWeeklyDay("Monday")
         let monday = app.switches["weekly-required-2"]; reveal(monday)
         XCTAssertEqual(monday.value as? String, "0")
         XCTAssertTrue(app.staticTexts["No required wake time"].exists)
-        goToDay("Tuesday")
+        goToWeeklyDay("Tuesday")
         let tuesday = app.switches["weekly-work-3"]; reveal(tuesday)
         XCTAssertEqual(tuesday.value as? String, "1")
-        goToDay("Wednesday")
+        goToWeeklyDay("Wednesday")
         let wednesday = app.switches["weekly-work-4"]; reveal(wednesday)
         XCTAssertEqual(wednesday.value as? String, "0")
-        goToDay("Thursday")
+        goToWeeklyDay("Thursday")
         let thursday = app.switches["weekly-work-5"]; reveal(thursday)
         XCTAssertEqual(thursday.value as? String, "1")
         captureDashboard("Weekly schedule after restart")
         // An unsaved edit must not leak into next opening.
         thursday.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap(); app.terminate(); launchApp(); open()
-        goToDay("Thursday")
+        goToWeeklyDay("Thursday")
         reveal(thursday); XCTAssertEqual(thursday.value as? String, "1")
         XCTAssertFalse(app.staticTexts["Quick Weekly Setup"].exists)
     }
@@ -4246,14 +4250,23 @@ extension DoseTapUITests {
     func testMissedMorningWorkPlan() { morningWorkJourney() }
     func testMissedMorningWorkPlanLargeText() { morningWorkJourney() }
     func testMissedMorningWorkShiftHours() { morningWorkJourney(working: true) }
+    func testMissedMorningWorkShiftHoursLargeText() { morningWorkJourney(working: true) }
 
     private func morningWorkJourney(working: Bool = false) {
         func reveal(_ element: XCUIElement) {
             for _ in 0..<28 {
                 let screen = app.frame
-                let contains = screen.insetBy(dx: 0, dy: screen.height * 0.19)
-                if element.exists && element.isHittable && contains.contains(CGPoint(x: element.frame.midX, y: element.frame.midY)) { return }
-                let back = element.exists && !element.frame.isEmpty && element.frame.midY < screen.midY
+                // AX5 can make the pinned Save bar taller than a fifth of the screen.
+                // A row behind the bar still has an XCUI hit point along its top edge.
+                let top = screen.minY + screen.height * 0.19
+                var bottom = screen.maxY - screen.height * 0.19
+                for id in ["weekly-save", "morning-check-in-submit"] {
+                    let footer = app.buttons[id]
+                    if footer.exists && !footer.frame.isEmpty { bottom = min(bottom, footer.frame.minY - 14) }
+                }
+                let frame = element.exists ? element.frame : .zero
+                if !frame.isEmpty && frame.midY > top && frame.midY < bottom && element.isHittable { return }
+                let back = !frame.isEmpty && frame.midY <= top
                 let from = app.coordinate(withNormalizedOffset: .init(dx: 0.3, dy: back ? 0.35 : 0.66))
                 let to = app.coordinate(withNormalizedOffset: .init(dx: 0.3, dy: back ? 0.66 : 0.35))
                 from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.15)
@@ -4285,8 +4298,7 @@ extension DoseTapUITests {
             let weekday = calendar.component(.weekday, from: Date())
             enable("weekly-phase-\(weekday)")
             XCTAssertTrue(app.switches["weekly-phase-\(weekday)"].label.contains("Into Work Block"))
-            app.buttons["weekly-day-menu"].tap()
-            app.buttons[calendar.weekdaySymbols[weekday - 1]].tap()
+            goToWeeklyDay(calendar.weekdaySymbols[weekday - 1])
             enable("weekly-hours-\(weekday)")
         }
         captureDashboard("Morning work schedule opt-in")

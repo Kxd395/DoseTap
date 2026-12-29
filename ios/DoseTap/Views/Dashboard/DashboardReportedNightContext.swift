@@ -63,6 +63,8 @@ struct DashboardTimingContextControls: View {
                 }
                 .accessibilityIdentifier("dashboard-reported-night-filter")
                 .accessibilityHint("Choose one or more morning night types to show")
+                Text("Only day/night types you chose in a check-in count here. A weekly plan alone is grouped under Unsure / unknown.")
+                    .font(.caption).foregroundStyle(.secondary)
                 if model.replayPresentation.reportedNightFilter.isEmpty {
                     Text("Choose at least one night type to show nights on the chart.")
                         .font(.caption).accessibilityIdentifier("dashboard-night-types-empty")
@@ -101,7 +103,7 @@ struct DashboardTimingContextControls: View {
                             .accessibilityIdentifier("dashboard-night-type-" + type.rawValue)
                         }
                     } footer: {
-                        Text("Show nights matching any selected type. Unsure / unknown includes nights without a usable morning check-in.")
+                        Text("Unsure / unknown includes a saved schedule without a confirmed type and nights without a usable check-in.")
                     }
                 }
                 .navigationTitle("Night types")

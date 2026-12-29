@@ -54,8 +54,10 @@ public struct MorningCheckInView: View {
         self.onComplete = {}
     }
 
-    public init(sessionId: String, sessionDate: String, onComplete: @escaping () -> Void = {}) {
+    public init(sessionId: String, sessionDate: String, loadRememberedSettings: Bool = true,
+                onComplete: @escaping () -> Void = {}) {
         _viewModel = StateObject(wrappedValue: MorningCheckInViewModel(sessionId: sessionId, sessionDate: sessionDate,
+            loadRememberedSettings: loadRememberedSettings,
             plannedSetup: SessionRepository.shared.plannedSleepingSetup(sessionID: sessionId, sessionDate: sessionDate)))
         self.onComplete = onComplete
     }

@@ -146,6 +146,74 @@ final class MorningWorkPlanTests: XCTestCase {
         XCTAssertEqual(reopened.nextDayDemand, .travel)
     }
 
+    func testOffDayChangedToOvernightShiftKeepsOnlyThisCheckInsHours() throws {
+        let storage = EventStorage.inMemory()
+        storage.startSession(sessionId: id, sessionDate: date, start: Date(timeIntervalSince1970: 1798502400))
+        let repo = SessionRepository(storage: storage)
+        var plan = makePlan()
+        plan.workingWeekdays = []
+        plan.shiftHours = nil
+        XCTAssertTrue(repo.saveWorkWakeSchedule(plan).isCommitted)
+        let savedWeek = try repo.workWakeSchedule()
+        let model = MorningCheckInViewModel(sessionId: id, sessionDate: date, repository: repo)
+        XCTAssertNil(model.shiftForCheckIn)
+        model.selectDayType(.offNight)
+        let confirmed = try XCTUnwrap(model.toStoredCheckIn().timingContextJson)
+        XCTAssertTrue(confirmed.contains("off_night"))
+        XCTAssertFalse(confirmed.contains("nextDayDemand"))
+        model.selectDayType(.workNight)
+        XCTAssertNil(model.shiftForCheckIn?.hours)
+        XCTAssertEqual(model.nextDayDemand, .unsure)
+        let shift = PlannedShiftHours(startMinutes: 1140, endMinutes: 420)
+        model.changePlannedHours(shift)
+        XCTAssertTrue(repo.saveMorningCheckIn(model.toStoredCheckIn(), sessionDateOverride: date))
+        let record = try XCTUnwrap(storage.fetchStoredMorningCheckIn(sessionKey: id))
+        XCTAssertEqual(record.resolvedTimingContext?.nightType, "work_night")
+        XCTAssertFalse(try XCTUnwrap(record.timingContextJson).contains("shiftStartAtUTC"))
+        let edit = MorningCheckInViewModel(sessionId: id, sessionDate: date, existing: record, repository: repo)
+        XCTAssertEqual(edit.shiftForCheckIn?.hours, shift)
+        XCTAssertEqual(edit.nextDayDemand, .shift12h)
+        XCTAssertFalse(edit.usingWorkPlan)
+        XCTAssertFalse(edit.trackShiftWindow)
+        edit.applyWorkPlan()
+        XCTAssertEqual(edit.nightType, .offNight)
+        XCTAssertNil(edit.shiftForCheckIn)
+        XCTAssertEqual(try repo.workWakeSchedule(), savedWeek)
+    }
+
+    func testExplicitlyConfirmingTheSuggestedTypePreservesPlannedHours() throws {
+        let storage = EventStorage.inMemory()
+        storage.startSession(sessionId: id, sessionDate: date, start: Date(timeIntervalSince1970: 1798502400))
+        let repo = SessionRepository(storage: storage)
+        XCTAssertTrue(repo.saveWorkWakeSchedule(makePlan()).isCommitted)
+        let model = MorningCheckInViewModel(sessionId: id, sessionDate: date, repository: repo)
+        XCTAssertFalse(try XCTUnwrap(model.toStoredCheckIn().timingContextJson).contains("\"nightType\""))
+        model.selectDayType(.transitionIntoWorkBlock)
+        XCTAssertTrue(repo.saveMorningCheckIn(model.toStoredCheckIn(), sessionDateOverride: date))
+        let saved = try XCTUnwrap(storage.fetchStoredMorningCheckIn(sessionKey: id))
+        XCTAssertEqual(saved.resolvedTimingContext?.nightType, NightType.transitionIntoWorkBlock.rawValue)
+        let reopened = MorningCheckInViewModel(sessionId: id, sessionDate: date, existing: saved, repository: repo)
+        XCTAssertFalse(reopened.usingWorkPlan)
+        XCTAssertEqual(reopened.shiftForCheckIn?.hours, makePlan().shiftHours?[3])
+        XCTAssertEqual(reopened.nextDayDemand, .shift12h)
+        XCTAssertFalse(reopened.hasWorkSafetyContext)
+        reopened.applyWorkPlan()
+        XCTAssertFalse(try XCTUnwrap(reopened.toStoredCheckIn().timingContextJson).contains("\"nightType\""))
+    }
+
+    func testExplicitUnsureDoesNotDiscardFirstOffFlag() throws {
+        let storage = EventStorage.inMemory()
+        storage.startSession(sessionId: id, sessionDate: date, start: Date(timeIntervalSince1970: 1798502400))
+        let repo = SessionRepository(storage: storage)
+        let model = MorningCheckInViewModel(sessionId: id, sessionDate: date, repository: repo)
+        model.selectDayType(.unsure)
+        model.setFirstOff(true)
+        XCTAssertTrue(repo.saveMorningCheckIn(model.toStoredCheckIn(), sessionDateOverride: date))
+        let context = try XCTUnwrap(storage.fetchStoredMorningCheckIn(sessionKey: id)?.resolvedTimingContext)
+        XCTAssertEqual(context.nightType, NightType.unsure.rawValue)
+        XCTAssertTrue(context.firstNightOffAfterWorkBlock)
+    }
+
     func testCheckInOnlyDemandOverridePersistsWithoutModifyingScheduleOrDoseEvidence() throws {
         let repo = SessionRepository(storage: .inMemory())
         XCTAssertTrue(repo.saveWorkWakeSchedule(makePlan()).isCommitted)

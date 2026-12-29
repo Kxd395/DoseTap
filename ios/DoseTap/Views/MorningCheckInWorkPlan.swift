@@ -20,14 +20,15 @@ struct MorningCheckInNightContextSection: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(minHeight: 44)
                     .accessibilityIdentifier("morning-edit-work-plan")
-                    if editingPlan && viewModel.usingWorkPlan && (plan.phase == .between || plan.phase == .entering) {
-                        Button(plan.hours == nil ? "Add hours for this shift" : "Change hours for this shift") {
+                    if editingPlan, let shift = viewModel.shiftForCheckIn {
+                        Button(shift.hours == nil ? "Add hours for this shift" : "Change hours for this shift") {
                             editingHours = true
                         }
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(minHeight: 44)
                         .accessibilityIdentifier("morning-edit-work-hours")
                         .sheet(isPresented: $editingHours) {
-                            MorningShiftHoursEditor(plan: plan, apply: viewModel.changePlannedHours)
+                            MorningShiftHoursEditor(plan: shift, apply: viewModel.changePlannedHours)
                                 .nightModePresentation()
                         }
                     }
@@ -77,7 +78,7 @@ struct MorningCheckInNightContextSection: View {
             Text(viewModel.nightType == .unsure ? "No work details" : viewModel.nightType.displayText)
                 .font(.headline)
                 .accessibilityIdentifier("morning-work-type")
-            if viewModel.usingWorkPlan, let hours = plan.hoursLabel {
+            if let hours = viewModel.shiftForCheckIn?.hoursLabel {
                 Text(hours).font(.subheadline).accessibilityIdentifier("morning-work-hours")
             }
             if viewModel.nextDayDemand != .unsure && viewModel.nextDayDemand.displayText != viewModel.nightType.displayText {
@@ -176,7 +177,7 @@ private struct MorningShiftHoursEditor: View {
 
 private extension MorningWorkPlan {
     var dateLabel: String {
-        guard let day = WorkContextDocument.day(wakeDate, zone: timeZoneIdentifier),
+        guard let day = wakeDay,
               let zone = TimeZone(identifier: timeZoneIdentifier) else { return wakeDate }
         let formatter = DateFormatter()
         formatter.timeZone = zone

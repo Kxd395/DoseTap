@@ -4,6 +4,23 @@ import XCTest
 final class WorkWakeScheduleTests: XCTestCase {
     private let parse = ISO8601DateFormatter()
 
+    func testCivilWakeDateSurvivesASkippedMidnightButMissingClockTimesDoNot() throws {
+        for (zone, night, wake) in [("America/Havana", "2026-03-07", "2026-03-08"),
+                                    ("America/Santiago", "2026-09-05", "2026-09-06")] {
+            var schedule = WorkWakeSchedule(timeZoneIdentifier: zone, workingWeekdays: [1])
+            schedule.useForMorningCheckIn = true
+            schedule.shiftHours = [1: .init(startMinutes: 540, endMinutes: 1020)]
+            let original = try XCTUnwrap(schedule.morningPlan(for: night))
+            let plan = try JSONDecoder().decode(MorningWorkPlan.self, from: JSONEncoder().encode(original))
+            XCTAssertEqual(plan.wakeDate, wake)
+            XCTAssertTrue(plan.belongs(to: night))
+            XCTAssertEqual(plan.shiftInterval?.duration, 8 * 3600)
+            XCTAssertNil(plan.withShiftHours(.init(startMinutes: 30, endMinutes: 1020))?.shiftInterval)
+            XCTAssertEqual(schedule.morningPlan(for: wake)?.phase, .after)
+            XCTAssertFalse(plan.belongs(to: wake))
+        }
+    }
+
     func testCheckInRequiresOptInAndKnownWeekEvenIfEveryDayIsOff() throws {
         var plan = WorkWakeSchedule(timeZoneIdentifier: "America/New_York")
         XCTAssertNil(plan.morningPlan(for: "2026-12-27"))

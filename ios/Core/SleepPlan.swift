@@ -257,6 +257,34 @@ public struct MorningWorkPlan: Codable, Equatable, Sendable {
     public let hours: PlannedShiftHours?
     public let demand: NextDayDemand?
 
+    /// A manually selected shift shares the date, never an off-day demand.
+    public func selectingShift(entering: Bool) -> Self {
+        let wasWorking = phase == .between || phase == .entering
+        return Self(wakeDate: wakeDate, timeZoneIdentifier: timeZoneIdentifier,
+                    phase: entering ? .entering : .between, usesException: usesException,
+                    hours: wasWorking ? hours : nil, demand: wasWorking ? demand : nil)
+    }
+
+    // A civil date can start after midnight. Use noon only to identify the date.
+    // Strictly resolve the actual start and end clock readings separately.
+    fileprivate static func civilDay(_ key: String, in zone: TimeZone) -> Date? {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let parts = key.split(separator: "-", omittingEmptySubsequences: false)
+        guard key.count == 10, parts.count == 3,
+              let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2]),
+              year > 0, (1...12).contains(month), (1...31).contains(day),
+              String(format: "%04d-%02d-%02d", year, month, day) == key,
+              let noon = calendar.date(from: DateComponents(year: year, month: month, day: day, hour: 12)),
+              calendar.component(.day, from: noon) == day else { return nil }
+        return noon
+    }
+
+    public var wakeDay: Date? {
+        guard let zone = TimeZone(identifier: timeZoneIdentifier) else { return nil }
+        return Self.civilDay(wakeDate, in: zone)
+    }
+
     public func withShiftHours(_ newHours: PlannedShiftHours) -> Self? {
         guard newHours.isValid, phase == .entering || phase == .between else { return nil }
         return Self(wakeDate: wakeDate, timeZoneIdentifier: timeZoneIdentifier, phase: phase,
@@ -265,8 +293,8 @@ public struct MorningWorkPlan: Codable, Equatable, Sendable {
 
     public func belongs(to sessionDate: String) -> Bool {
         guard let zone = TimeZone(identifier: timeZoneIdentifier),
-              let night = WorkContextDocument.day(sessionDate, zone: timeZoneIdentifier),
-              let wake = WorkContextDocument.day(wakeDate, zone: timeZoneIdentifier),
+              let night = Self.civilDay(sessionDate, in: zone),
+              let wake = wakeDay,
               phase != .unknown, hours?.isValid != false,
               hours == nil || phase == .between || phase == .entering else { return false }
         var calendar = Calendar(identifier: .gregorian)
@@ -276,14 +304,14 @@ public struct MorningWorkPlan: Codable, Equatable, Sendable {
 
     public var shiftInterval: DateInterval? {
         guard let hours, hours.isValid, let zone = TimeZone(identifier: timeZoneIdentifier),
-              let day = WorkContextDocument.day(wakeDate, zone: timeZoneIdentifier) else { return nil }
+              let day = wakeDay else { return nil }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
         func clock(_ minutes: Int, offset: Int) -> Date? {
             guard let date = calendar.date(byAdding: .day, value: offset, to: day) else { return nil }
             // Never roll a nonexistent clock reading into another hour or day.
             let components = DateComponents(hour: minutes / 60, minute: minutes % 60, second: 0)
-            let before = date.addingTimeInterval(-1)
+            let before = calendar.startOfDay(for: date).addingTimeInterval(-1)
             guard let value = calendar.nextDate(after: before, matching: components, matchingPolicy: .strict,
                                                 repeatedTimePolicy: .first),
                   calendar.isDate(value, inSameDayAs: date),
@@ -316,7 +344,7 @@ extension WorkWakeSchedule {
     public func morningPlan(for sessionDate: String) -> MorningWorkPlan? {
         guard useForMorningCheckIn == true, isValid, let workingWeekdays,
               let zone = TimeZone(identifier: timeZoneIdentifier),
-              let previous = WorkContextDocument.day(sessionDate, zone: timeZoneIdentifier) else { return nil }
+              let previous = MorningWorkPlan.civilDay(sessionDate, in: zone) else { return nil }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
         guard let wake = calendar.date(byAdding: .day, value: 1, to: previous) else { return nil }
