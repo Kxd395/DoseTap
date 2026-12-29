@@ -2,13 +2,19 @@
 
 Status: Current behavior authority
 Last verified: 2026-12-29
-SSOT revision: 0.5.2
-App version defined in this revision's Xcode project: 0.5.2 (120)
+SSOT revision: 0.5.3
+App version defined in this revision's Xcode project: 0.5.3 (121)
 
-This is the Wave 2D integration candidate for the iPhone and its embedded Watch companion. The physical-device predecessor is 0.4.24 (119) from the Watch line at `dd1cac08`. The separate hardening line used 0.5.1 (119). A build number alone cannot identify the upgrade baseline. The original build 117 source is pinned at `dd1c5afe` with subsequent integration on [PR #91](https://github.com/Kxd395/DoseTap/pull/91).
+The iPhone review candidate follows Wave 2D 0.5.2 (120). The iPhone-only archive excludes the embedded Watch app and connectivity bridge. Development installs retain the companion for upgrade continuity. The physical-device predecessor is 0.4.24 (119) from the Watch line at `dd1cac08`. The separate hardening line used 0.5.1 (119). A build number alone cannot identify the upgrade baseline. The original build 117 source is pinned at `dd1c5afe` with subsequent integration on [PR #91](https://github.com/Kxd395/DoseTap/pull/91).
 Integration and acceptance evidence: [Quick-log availability](../review/2026-09-24-quick-log-availability.md), [Excel contrast delivery](../review/2026-09-22-excel-contrast-delivery.md), [export delivery record](../review/2026-09-17-export-failure-diagnosis.md) and the DOSETAP-72 and DOSETAP-13 Plane workpads. The project version alone does not establish acceptance.
 
 This document is the authoritative specification for current DoseTap behavior. It describes the intended shipping contract and is checked against the implementation. A code/spec mismatch is a defect to reconcile explicitly; changing this file must not be used to hide an unsafe implementation change.
+
+## iPhone review scope and recovery
+
+Use the [iPhone archive procedure](../../tools/iphone_release.md) for phone-only distribution. It omits the Watch transport, Health-derived Weekly Planner and scheduled ZIP processing. Manual exports and encrypted backup remain available. Development builds retain their existing companion, planner and scheduled export behavior.
+
+Settings > Manage History separates creating or restoring an encrypted diary file from Apple’s device backup settings. Either recovery route can be considered independently. The app cannot confirm iOS backup coverage. Dismissing a share sheet does not establish that a durable backup exists. The SQLite diary and restore paths retain their existing backup eligibility. Usage diagnostics, session diagnostics and newly scheduled export directories request backup exclusion.
 
 ## No alarm reminder choice
 
@@ -285,6 +291,7 @@ Safety constraints (authoritative):
 - An ordinary Dose 2 command must never be promoted to `extra_dose` because another surface committed first. Repository and storage preconditions require an explicit extra-dose confirmation.
 - Extra dose does not update `current_session.dose2_time`.
 - Active-session dose writes must keep `dose_events` and `current_session` consistent in one SQLite transaction. Only a typed committed result may update in-memory state or trigger success feedback; open/full-disk/corruption/statement/commit failures fail closed with retry guidance. The write boundary, failure taxonomy, and restart invariants are specified in `docs/SSOT/dose-state-persistence.md`.
+- Pre-Sleep accepts two independent, optional prescribed amounts in whole milligrams. Opening or saving a form must never supply a default, infer a missing amount, round an amount, or derive doses from a total or ratio. Preserve existing plan fields on unrelated edits. Editing an amount clears superseded legacy total and ratio metadata. Planned amounts never confirm actual intake.
 - A displayed recorded dose time must never imply or substitute a pre-sleep planned amount or default amount when the event's own recorded `amount_mg` metadata is absent or invalid. Tonight session summaries display only explicitly recorded positive finite `amount_mg` metadata; morning reconciliation and night dose editors start optional amount fields blank and unconfirmed without prefilling a plan or default, and time-only records emit no actual `amount_mg` in summaries, reports, or exports without explicit confirmation.
 - The optional Morning and Edit Night Doses amount fields accept whole milligrams as ASCII digits without grouping, signs, decimal separators or units. Permit surrounding whitespace. Never strip punctuation, clamp or round an entry to create an administration amount. Empty amounts remain unknown. Reject malformed nonempty active fields before any medication write, including when only the second field is invalid. Preserve drafts through dose swaps and moves. A displayed value may use locale grouping.
 - Timeline, Tonight, VoiceOver, and blocked commands describe recording an existing dose or a planned window. No status card directs the user to administer a medication. A plan is separate from an actual amount. The Release sleep timeline only invites connections that are available in this build (DOSETAP-121, DOSETAP-133).
