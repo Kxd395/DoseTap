@@ -15,6 +15,7 @@ struct SelectedDayView: View {
     @State private var healthSleepStatusText: String?
     @State private var healthSleepSourceText: String?
     @State private var editingNightDoses = false
+    @State private var reminderWarning: String?
     @State private var editingEvent: StoredSleepEvent?
     @State private var eventToDelete: StoredSleepEvent?
 
@@ -299,10 +300,12 @@ struct SelectedDayView: View {
                         } label: {
                             Label("Edit Time", systemImage: "pencil")
                         }
-                        Button(role: .destructive) {
-                            eventToDelete = event
-                        } label: {
-                            Label("Delete Event", systemImage: "trash")
+                        if EventType(event.eventType) != .wakeFinal {
+                            Button(role: .destructive) {
+                                eventToDelete = event
+                            } label: {
+                                Label("Delete Event", systemImage: "trash")
+                            }
                         }
                     }
                 }
@@ -347,14 +350,23 @@ struct SelectedDayView: View {
                 sessionDate: sessionDateString,
                 surface: "history_editor",
                 source: "history_user_review"
-            ) { _ in
+            ) { result in
                 loadData()
+                if case .attentionRequired(let message) = result { reminderWarning = message }
             }
             .nightModePresentation()
         }
         .sheet(item: $editingEvent) { event in
             HistoryRecordsEditor(sessionDate: sessionDateString, initialSleepID: event.id, onCommitted: { loadData() })
                 .nightModePresentation()
+        }
+        .alert("Check your reminders", isPresented: Binding(
+            get: { reminderWarning != nil },
+            set: { if !$0 { reminderWarning = nil } }
+        )) {
+            Button("OK") { reminderWarning = nil }
+        } message: {
+            Text(reminderWarning ?? "")
         }
         .alert("Delete Event?", isPresented: Binding<Bool>(
             get: { eventToDelete != nil },

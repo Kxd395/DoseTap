@@ -62,8 +62,14 @@ extension EventStorage {
     }
 
     func medicationCaptureDuplicates(medicationId: String, takenAt: Date) throws -> [StoredMedicationEntry] {
-        try medicationCaptureRows(column: "medication_id", value: medicationId).filter {
-            abs($0.takenAtUTC.timeIntervalSince(takenAt)) < Double(MedicationConfig.duplicateGuardMinutes * 60)
+        let limit = Double(MedicationConfig.duplicateGuardMinutes * 60)
+        let rows = try MedicationConfig.duplicateReviewIDs(for: medicationId).flatMap { id in
+            try medicationCaptureRows(column: "medication_id", value: id).filter {
+                abs($0.takenAtUTC.timeIntervalSince(takenAt)) < limit
+            }
+        }
+        return rows.sorted {
+            $0.takenAtUTC == $1.takenAtUTC ? $0.id < $1.id : $0.takenAtUTC > $1.takenAtUTC
         }
     }
 

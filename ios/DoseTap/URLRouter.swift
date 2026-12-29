@@ -344,15 +344,20 @@ public class URLRouter: ObservableObject {
             return false
         }
 
+        // External links cannot confirm the end of a sleep session. Reuse
+        // Tonight's visible Wake Up confirmation and verified alarm cleanup.
+        let mapped = mapEventName(normalizedName)
+        if mapped.canonicalType == "wake_final" {
+            showFeedback("Tap Wake Up in Tonight to confirm your final wake.")
+            return handleNavigate(tab: .tonight)
+        }
+
         lastAction = .logEvent(name: normalizedName, notes: sanitizedNotes)
         
         guard let eventLogger = eventLogger else {
             showFeedback("App not ready")
             return false
         }
-        
-        // Canonicalize event type for storage + diagnostics while preserving display label.
-        let mapped = mapEventName(normalizedName)
         
         // Check cooldown
         let cooldown = UserSettingsManager.shared.cooldown(for: mapped.canonicalType)
@@ -362,21 +367,6 @@ public class URLRouter: ObservableObject {
             return false
         }
 
-        // Wake events must flow through SessionRepository to transition to finalizing state.
-        if mapped.canonicalType == "wake_final" {
-            let timestamp = Date()
-            guard SessionRepository.shared.setWakeFinalTime(timestamp) else { showFeedback("Wake not saved. Try again."); return false }
-            eventLogger.logEvent(
-                name: mapped.displayName,
-                color: mapped.color,
-                cooldownSeconds: cooldown,
-                persist: false,
-                eventTypeOverride: mapped.canonicalType
-            )
-            showFeedback("✓ \(mapped.displayName) logged")
-            return true
-        }
-        
         let saved = eventLogger.logEvent(
             name: mapped.displayName,
             color: mapped.color,

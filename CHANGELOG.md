@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 0.5.4 (122) iPhone TestFlight candidate
+
+- Keep Tonight useful between the morning cutoff and 6 PM. Finish a missed check-in against its original night, review recorded times, prepare for the upcoming night, and use bottle tracking, daytime records and weekly insights without starting another dose record.
+- Save a late morning check-in and both session statuses together. Keep the original end time and block duplicate, stale or ambiguous submissions.
+- Keep the bottle form steady when the ten-second quick Undo expires. Later taps ask for confirmation.
+- Enter medication choices, preparation amounts, stock and prescription details explicitly. A forecast requires confirmed supply and an effective plan. Calendar reminders are available without an estimate.
+- Keep saved diary records available on the phone. The iPhone Store edition requests exclusion from iOS device backup and explains recovery with a separate passphrase-protected file. Developer builds keep the original diary backup policy.
+- Restrict the Store package to the iPhone. Defer the Watch companion, Nearby iPad transfer, remote API clients, cloud sync and scheduled exports. Keep manual clinician reports and local Apple Health reads.
+- Protect temporary exports and restore files. Check the iPhone archive for unexpected network clients, entitlements and permissions before distribution.
+- Confirm Wake Up before ending a night. Verify that its reminders have stopped and report any remaining uncertainty. Turning off Dose Notifications keeps the separate AlarmKit wake available.
+- Keep a wake logged before Dose 1 in History without ending the later night. Deleting a wake updates Tonight and preserves any earlier eligible wake. Failed deletions leave the night intact.
+- Apply corrections to the active night's final wake from History. Verify cancellation after a saved wake and prompt people to check reminders if they remove it. Keep a wake that follows a backdated Dose 1.
+- Recheck final wake when Dose 1 is corrected or changed to skipped. Tonight and History route final wake edits and removals through the same review. If alarm cancellation cannot be verified, the warning stays visible even after editing a dose.
+- Keep alarm warnings visible in Morning Check-In. Verify alarm and notification removal after a History correction. A first dose with an unknown time can no longer hide an evening wake. Duplicate cleanup leaves final wakes for the History editor.
+- Restore Undo for Dose 2 on the offline iPhone edition. When a cloud deletion queue is enabled, a failed queue write still prevents local deletion.
+- Show the bottle opening choices in full-height rows from Extra Large text upward. The initial bottle condition remains unselected until the user chooses it.
+- Show unconfirmed alarm cancellation in Tonight, including after a Siri wake or a restart. Retry checks for the same night and can only cancel alerts.
+- Keep the working Theme selector and direct users to iPhone contrast settings. Sound and haptics stay available when Dose Notifications are off. Turning notifications back on checks the current night and respects No alarm.
+- Keep existing automatic refill reminders if dose history cannot be read. Explain missing estimates and offer a retry even before the first reminder is set.
+
 ### 0.5.3 (121) iPhone review candidate
 
 - Enter each prescribed amount independently in Pre-Sleep. Both fields start empty. DoseTap retains saved plans and keeps them separate from actual amounts.

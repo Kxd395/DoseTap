@@ -29,11 +29,19 @@ struct DataManagementView: View {
     
     @State private var checkingRestore = false
     @State private var showAlarmResult = false
+    @AppStorage(DiaryRecoveryNotice.key) private var missingPreviousDiary = false
 
     private var sessionRepo: SessionRepository { container?.sessionRepository ?? .shared }
     
     var body: some View {
         List {
+            if missingPreviousDiary {
+                Section("Your settings were found without the previous diary") {
+                    Text("If you saved an encrypted DoseTap backup, restore it before adding records. Restore replaces this diary. Check your reminder settings on this phone.")
+                    Button("Keep this diary and dismiss notice") { missingPreviousDiary = false }
+                        .accessibilityIdentifier("keep-new-diary")
+                }
+            }
             // Encrypted Local Backup & Restore Section (DOSETAP-107)
             Section {
                 Button {
@@ -56,6 +64,15 @@ struct DataManagementView: View {
                 }
                 .disabled(checkingRestore)
 
+                #if DOSETAP_IPHONE_ONLY
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Recovering your diary").font(.headline)
+                    Text(AppPrivacySummaryCopy.recoveryNotice)
+                        .accessibilityIdentifier("history.deviceBackupExplanation")
+                    Text("A report or spreadsheet cannot restore your diary. Apple Health access and alarm permissions must be set up again.")
+                }
+                .accessibilityIdentifier("history.backupChoices")
+                #else
                 DisclosureGroup("iPhone backup options") {
                     Text("You can use iPhone backup and a separate encrypted file. iOS controls device backups. DoseTap cannot tell whether your diary is included or when a backup ran.")
                         .accessibilityIdentifier("history.deviceBackupExplanation")
@@ -65,6 +82,7 @@ struct DataManagementView: View {
                     }
                 }
                 .accessibilityIdentifier("history.backupChoices")
+                #endif
 
                 if let msg = backupStatusMessage {
                     Text(msg)
@@ -396,6 +414,7 @@ struct DataManagementView: View {
             let meta = try alarms.protectingRestore {
                 try sessionRepo.restoreKeepingTonight(from: url, passphrase: restorePassphrase)
             }
+            missingPreviousDiary = false
             container.doseCoordinator.invalidateAfterRestore()
             URLRouter.shared.dose1Review = nil
             URLRouter.shared.dose2ReviewPendingAfterAlarm = false

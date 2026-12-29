@@ -2,9 +2,6 @@ import SwiftUI
 import Combine
 import DoseCore
 import UserNotifications
-import os.log
-
-private let setupLogger = Logger(subsystem: "com.dosetap.app", category: "SetupWizard")
 
 // MARK: - Setup Wizard Models
 
@@ -28,11 +25,12 @@ struct SleepScheduleConfig: Codable {
 }
 
 struct WizardMedicationConfig: Codable {
-    var medicationName: String = "XYWAV"
-    var doseMgDose1: Int = 4500
-    var doseMgDose2: Int = 4500
-    var dosesPerBottle: Int = 20
-    var bottleMgTotal: Int = 90000
+    var medicationName: String = ""
+    // Retain legacy values on decode. New setup stores supply separately, only after confirmation.
+    var doseMgDose1: Int?
+    var doseMgDose2: Int?
+    var dosesPerBottle: Int?
+    var bottleMgTotal: Int?
 }
 
 struct DoseWindowConfig: Codable {
@@ -64,7 +62,7 @@ struct PrivacyConfig: Codable {
 
 @MainActor
 class SetupWizardService: ObservableObject {
-    static let setupCompletedKey = "setup_completed_v2"
+    nonisolated static let setupCompletedKey = "setup_completed_v2"
     @Published var userConfig = UserConfig() {
         didSet {
             // Keep validation state in sync with user edits so button disabled/enabled
@@ -97,7 +95,7 @@ class SetupWizardService: ObservableObject {
         
         switch currentStep {
         case 1: validateSleepSchedule()
-        case 2: validateMedicationProfile()
+        case 2: break // The optional supply sheet validates its own entries.
         case 3: validateDoseWindow()
         case 4: validateNotifications()
         case 5: validatePrivacy()
@@ -109,30 +107,17 @@ class SetupWizardService: ObservableObject {
         let bedtime = userConfig.sleepSchedule.usualBedtime
         let wakeTime = userConfig.sleepSchedule.usualWakeTime
         
-        // Calculate time difference accounting for overnight sleep
         let calendar = Calendar.current
-        let bedHour = calendar.component(.hour, from: bedtime)
-        let wakeHour = calendar.component(.hour, from: wakeTime)
-        
-        let sleepDuration: Int
-        if wakeHour >= bedHour {
-            sleepDuration = wakeHour - bedHour
-        } else {
-            sleepDuration = (24 - bedHour) + wakeHour
-        }
-        
-        if sleepDuration < 4 {
+        let bed = minutesSinceMidnight(bedtime, calendar: calendar)
+        let wake = minutesSinceMidnight(wakeTime, calendar: calendar)
+        let duration = (wake - bed + 24 * 60) % (24 * 60)
+
+        if duration < 4 * 60 {
             validationErrors.append("Sleep duration must be at least 4 hours")
         }
         
-        if sleepDuration > 12 {
+        if duration > 12 * 60 {
             validationWarnings.append("Sleep duration seems unusually long (>12 hours)")
-        }
-    }
-    
-    private func validateMedicationProfile() {
-        if userConfig.medicationProfile.medicationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            validationErrors.append("Medication name is required")
         }
     }
     
@@ -179,41 +164,33 @@ class SetupWizardService: ObservableObject {
     }
     
     func completeSetup() {
-        isLoading = true
-        
-        Task {
-            do {
-                // Save configuration
-                userConfig.setupCompleted = true
-                userConfig.setupCompletedAt = Date()
-                
-                // Persist to UserDefaults (later syncs with SQLite EventStorage)
-                let data = try JSONEncoder().encode(userConfig)
-                UserDefaults.standard.set(data, forKey: "DoseTapUserConfig")
-                UserDefaults.standard.set(true, forKey: Self.setupCompletedKey)
-                UserDefaults.standard.set(userConfig.setupCompletedAt, forKey: "setup_completed_at")
+        finishSetup(defaults: .standard, applySettings: applyConfigToAppSettings)
+    }
 
-                // Apply setup values to active app settings so install flow has immediate effect.
-                await MainActor.run {
-                    applyConfigToAppSettings()
-                }
-                
-                // Schedule initial notifications if authorized
-                if userConfig.notifications.notificationsAuthorized {
-                    await scheduleInitialNotifications()
-                }
-                
-                await MainActor.run {
-                    isLoading = false
-                    // Setup complete - will trigger navigation to main app
-                }
-            } catch {
-                await MainActor.run {
-                    isLoading = false
-                    validationErrors.append("Failed to save configuration: \(error.localizedDescription)")
-                }
-            }
+    /// Both the wizard and the app observe completion. Apply permission choices
+    /// synchronously on the main actor before either observer can start bootstrap.
+    func finishSetup(defaults: UserDefaults, applySettings: () -> Void) {
+        guard !isLoading, !userConfig.setupCompleted else { return }
+        var completed = userConfig
+        completed.setupCompleted = true
+        completed.setupCompletedAt = Date()
+        #if !DOSETAP_IPHONE_ONLY
+        let data: Data
+        do {
+            data = try JSONEncoder().encode(completed)
+        } catch {
+            validationErrors.append("Failed to save configuration: \(error.localizedDescription)")
+            return
         }
+        #endif
+
+        applySettings()
+        #if !DOSETAP_IPHONE_ONLY
+        defaults.set(data, forKey: "DoseTapUserConfig")
+        #endif
+        defaults.set(completed.setupCompletedAt, forKey: "setup_completed_at")
+        defaults.set(true, forKey: Self.setupCompletedKey)
+        userConfig = completed
     }
 
     private func applyConfigToAppSettings() {
@@ -250,11 +227,6 @@ class SetupWizardService: ObservableObject {
         let hour = components.hour ?? 0
         let minute = components.minute ?? 0
         return max(0, min(23 * 60 + 59, hour * 60 + minute))
-    }
-    
-    private func scheduleInitialNotifications() async {
-        // Dose 2 reminders are scheduled per treatment night after Dose 1 is recorded.
-        setupLogger.info("Notification permissions saved; reminders schedule after Dose 1")
     }
     
     func requestNotificationPermissions() async {

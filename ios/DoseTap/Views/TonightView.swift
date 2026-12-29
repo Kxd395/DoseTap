@@ -154,17 +154,20 @@ enum HomeStateResolver {
 enum TonightNightlyBarrier: Equatable {
     case none
     case verifiedClosedNight
+    case morningCheckInDue
     case historyReviewRequired
     case readFailure
 
     static func resolve(
         lastStorageReadFailed: Bool,
         hasUnprojectedMedicationEvidence: Bool,
-        isCurrentNightVerifiedClosed: Bool
+        isCurrentNightVerifiedClosed: Bool,
+        hasLinkedMissedCheckIn: Bool = false
     ) -> Self {
         if lastStorageReadFailed { return .readFailure }
         if hasUnprojectedMedicationEvidence {
-            return isCurrentNightVerifiedClosed ? .verifiedClosedNight : .historyReviewRequired
+            if isCurrentNightVerifiedClosed { return .verifiedClosedNight }
+            return hasLinkedMissedCheckIn ? .morningCheckInDue : .historyReviewRequired
         }
         return .none
     }
@@ -197,6 +200,10 @@ struct LegacyTonightView: View {
     @State private var preSleepLog: StoredPreSleepLog? = nil
     @State private var preSleepEditingLog: StoredPreSleepLog? = nil
     @State private var morningCheckIn: StoredMorningCheckIn? = nil
+    @State private var closedNight: ClosedNightReview?
+    @State private var closedNightEditor: ClosedNightReview?
+    @State private var upcomingLogDate: String?
+    @State private var showingNightReview = false
 
     init(
         core: DoseTapCore,
@@ -213,10 +220,12 @@ struct LegacyTonightView: View {
     }
 
     private var nightlyBarrier: TonightNightlyBarrier {
-        TonightNightlyBarrier.resolve(
+        let review = closedNight?.sessionDate == sessionRepo.currentSessionKey ? closedNight : nil
+        return TonightNightlyBarrier.resolve(
             lastStorageReadFailed: sessionRepo.lastStorageReadFailed,
             hasUnprojectedMedicationEvidence: sessionRepo.hasUnprojectedMedicationEvidence,
-            isCurrentNightVerifiedClosed: sessionRepo.isCurrentNightVerifiedClosed
+            isCurrentNightVerifiedClosed: review?.checkIn != nil,
+            hasLinkedMissedCheckIn: review != nil && review?.checkIn == nil
         )
     }
 
@@ -250,8 +259,12 @@ struct LegacyTonightView: View {
                 readFailureContent
             case .historyReviewRequired:
                 historyBarrierContent
-            case .verifiedClosedNight:
-                verifiedClosedNightContent
+            case .verifiedClosedNight, .morningCheckInDue:
+                if let closedNight {
+                    closedNightContent(closedNight)
+                } else {
+                    historyBarrierContent
+                }
             case .none:
                 verifiedTonightContent
             }
@@ -291,14 +304,30 @@ struct LegacyTonightView: View {
             }
             .nightModePresentation()
         }
-        .sheet(isPresented: $showMedications) { MedicationPickerView().nightModePresentation() }
-        .onAppear { refreshTonightContext() }
-        .onChange(of: sessionRepo.currentSessionKey) { _ in
-            guard !sessionRepo.lastStorageReadFailed else { return }
-            sleepPlanStore.clearObsoleteOverrides(currentSessionKey: sessionRepo.preSleepDisplaySessionKey(for: Date()))
-            reloadPreSleepLog()
-            reloadMorningCheckIn()
+        .sheet(item: $closedNightEditor, onDismiss: refreshTonightContext) { review in
+            MorningCheckInView(closedNight: review, repository: sessionRepo, onComplete: refreshTonightContext)
+                .nightModePresentation()
         }
+        .sheet(isPresented: $showingNightReview) {
+            if let closedNight {
+                NightReviewView(sessionKey: closedNight.sessionDate).nightModePresentation()
+            }
+        }
+        .sheet(isPresented: $showMedications) { MedicationPickerView().nightModePresentation() }
+        .sheet(isPresented: $showPreSleepLog, onDismiss: {
+            upcomingLogDate = nil
+            preSleepEditingLog = nil
+            reloadPreSleepLog()
+        }) {
+            PreSleepLogView(
+                existingLog: preSleepEditingLog,
+                onComplete: { try savePreSleep($0, skipped: false) },
+                onSkip: { try savePreSleep(PreSleepLogAnswers(), skipped: true) }
+            )
+            .nightModePresentation()
+        }
+        .onAppear { refreshTonightContext() }
+        .onChange(of: sessionRepo.currentSessionKey) { _ in refreshTonightContext() }
         .onReceive(sessionRepo.sessionDidChange) { _ in refreshTonightContext() }
         .onChange(of: showMorningCheckIn) { newValue in
             if !newValue { reloadMorningCheckIn() }
@@ -343,42 +372,59 @@ struct LegacyTonightView: View {
         }
     }
 
-    private var verifiedClosedNightContent: some View {
-        ScrollView {
-            VStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 8) {
-                    TonightDateLabel()
+    private func closedNightContent(_ review: ClosedNightReview) -> some View {
+        let night = AppFormatters.sessionDate.date(from: review.sessionDate)
+            .map(AppFormatters.weekdayMedium.string(from:)) ?? review.sessionDate
+        let next = sessionRepo.preSleepDisplaySessionKey(for: Date())
+        return ScrollView {
+            VStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Night of \(night)")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                         .accessibilityIdentifier("tonight-session-date")
                     completionCleanupBanner
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label("Morning check-in complete", systemImage: "checkmark.seal.fill")
-                            .font(.headline)
-                            .foregroundStyle(.green)
-                            .accessibilityAddTraits(.isHeader)
-                        Text("Last night’s medication record is closed until the evening rollover. Review or edit doses in History.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                    if let checkIn = review.checkIn {
+                        MorningCheckInCompactCard(checkIn: checkIn) { openClosedMorning(review) }
+                            .accessibilityIdentifier("tonight-verified-closed-night")
+                    } else {
+                        Button { openClosedMorning(review) } label: {
+                            Label("Finish morning check-in", systemImage: "sunrise.fill")
+                                .font(.headline)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.roundedRectangle(radius: 14))
+                        .accessibilityIdentifier("tonight-finish-morning")
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
-                    .background(
-                        RoundedRectangle(cornerRadius: 12)
-                            .fill(Color(.secondarySystemBackground))
-                    )
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("tonight-verified-closed-night")
+                    Text("This night is saved. The next night starts at 6 PM.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    DoseTimingCard(sessionKey: review.sessionDate, reviewedEvents: review.events)
+                        .accessibilityIdentifier("tonight-saved-dose-times")
+                    Button { showingNightReview = true } label: {
+                        Label("Review this night", systemImage: "calendar")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.roundedRectangle(radius: 14))
+                    .accessibilityIdentifier("tonight-review-closed")
                 }
                 .padding(.horizontal)
                 .padding(.top, 8)
 
-                if let checkIn = morningCheckIn {
-                    MorningCheckInCompactCard(checkIn: checkIn) {
-                        showMorningCheckIn = true
+                if next > review.sessionDate {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Upcoming night")
+                            .font(.headline)
+                            .padding(.horizontal)
+                            .accessibilityAddTraits(.isHeader)
+                        planningCards(upcoming: next)
                     }
-                    .padding(.horizontal)
                 }
-
+                BottleSupplyCard()
                 if horizontalSizeClass == .regular {
                     HStack(alignment: .top, spacing: 16) {
                         otherRecordButtons
@@ -461,37 +507,7 @@ struct LegacyTonightView: View {
             Spacer().frame(height: 12)
 
             if homeState.showsPreSleepCard && !sessionRepo.checkInCompleted {
-                TonightWakeLabel(
-                    wake: sleepPlanStore.wakeByDate(for: sessionRepo.preSleepDisplaySessionKey(for: Date())),
-                    scheduleLoadFailed: sleepPlanStore.scheduleLoadFailed
-                )
-                .padding(.horizontal)
-                .padding(.bottom, 8)
-            }
-
-            // Pre-Sleep Log Card — always visible during a session so users can
-            // log, view, or edit pre-sleep info at any time (before or after Dose 1).
-            // Only hidden once the session has fully ended (wake/morning check-in).
-            if homeState.showsPreSleepCard && !sessionRepo.checkInCompleted {
-                PreSleepCard(
-                    state: PreSleepCardState(log: preSleepLog),
-                    onAction: { action in
-                        switch action {
-                        case .start:
-                            preSleepEditingLog = nil
-                            showPreSleepLog = true
-                        case .edit(let id):
-                            if preSleepLog?.id == id {
-                                preSleepEditingLog = preSleepLog
-                            } else {
-                                preSleepEditingLog = nil
-                            }
-                            showPreSleepLog = true
-                        }
-                    }
-                )
-                .padding(.horizontal)
-
+                planningCards(upcoming: nil)
                 Spacer().frame(height: 12)
             }
 
@@ -647,48 +663,6 @@ struct LegacyTonightView: View {
             Spacer().frame(height: 12)
             }
         }
-        .sheet(isPresented: $showPreSleepLog) {
-                PreSleepLogView(
-                    existingLog: preSleepEditingLog,
-                    onComplete: { answers in
-                        let log = try sessionRepo.savePreSleepLog(
-                            answers: answers,
-                            completionState: "complete",
-                            existingLog: preSleepEditingLog
-                        )
-                        if preSleepLog == nil {
-                            sessionRepo.insertSleepEvent(
-                                id: UUID().uuidString,
-                                eventType: "lightsOut",
-                                timestamp: Date(),
-                                colorHex: "#6366F1", // Indigo for sleep cycle events
-                                notes: "Pre-sleep check completed"
-                            )
-                        }
-                        preSleepLog = log
-                        preSleepEditingLog = log
-                    },
-                    onSkip: {
-                        let log = try sessionRepo.savePreSleepLog(
-                            answers: PreSleepLogAnswers(),
-                            completionState: "skipped",
-                            existingLog: preSleepEditingLog
-                        )
-                        if preSleepLog == nil {
-                            sessionRepo.insertSleepEvent(
-                                id: UUID().uuidString,
-                                eventType: "lightsOut",
-                                timestamp: Date(),
-                                colorHex: "#6366F1",
-                                notes: "Pre-sleep check skipped"
-                            )
-                        }
-                        preSleepLog = log
-                        preSleepEditingLog = log
-                    }
-                )
-                .nightModePresentation()
-            }
         // Session-bound extra dose sheet (N5)
         .onChange(of: showExtraDoseWarning) { requested in
             if requested {
@@ -709,12 +683,7 @@ struct LegacyTonightView: View {
                 sessionDate: sessionRepo.activeSessionDate ?? sessionRepo.currentSessionKey,
                 surface: "tonight_editor",
                 source: "tonight_user_review",
-                onSaved: { message in
-                    let isAttention = message.localizedCaseInsensitiveContains("cannot be scheduled")
-                        || message.localizedCaseInsensitiveContains("could not")
-                        || message.localizedCaseInsensitiveContains("check")
-                    handleOverrideActionResult(isAttention ? .attentionRequired(message: message) : .success(message: message))
-                }
+                onSaved: handleOverrideActionResult
             )
             .nightModePresentation()
         }
@@ -735,12 +704,52 @@ struct LegacyTonightView: View {
             }
             .nightModePresentation()
         }
-        .onChange(of: showPreSleepLog) { newValue in
-            if !newValue {
-                preSleepEditingLog = nil
-                reloadPreSleepLog()
-            }
+    }
+
+    private func openClosedMorning(_ review: ClosedNightReview) {
+        guard let current = sessionRepo.closedNightReview(), review.matches(current) else {
+            sessionRepo.reload()
+            return
         }
+        closedNightEditor = current
+    }
+
+    @ViewBuilder
+    private func planningCards(upcoming: String?) -> some View {
+        TonightWakeLabel(
+            wake: sleepPlanStore.wakeByDate(for: upcoming ?? sessionRepo.preSleepDisplaySessionKey(for: Date())),
+            scheduleLoadFailed: sleepPlanStore.scheduleLoadFailed
+        )
+        .padding(.horizontal)
+        .padding(.bottom, 8)
+        PreSleepCard(state: PreSleepCardState(log: preSleepLog)) { action in
+            if case .edit(let id) = action, preSleepLog?.id == id {
+                preSleepEditingLog = preSleepLog
+            } else {
+                preSleepEditingLog = nil
+            }
+            upcomingLogDate = upcoming
+            showPreSleepLog = true
+        }
+        .padding(.horizontal)
+    }
+
+    private func savePreSleep(_ answers: PreSleepLogAnswers, skipped: Bool) throws {
+        let log = try sessionRepo.savePreSleepLog(
+            answers: answers,
+            completionState: skipped ? "skipped" : "complete",
+            existingLog: preSleepEditingLog,
+            upcomingNight: upcomingLogDate
+        )
+        // Planning ahead must never add a lights-out event to the previous night.
+        if upcomingLogDate == nil && preSleepLog == nil {
+            sessionRepo.insertSleepEvent(
+                id: UUID().uuidString, eventType: "lightsOut", timestamp: Date(), colorHex: "#6366F1",
+                notes: skipped ? "Pre-sleep check skipped" : "Pre-sleep check completed"
+            )
+        }
+        preSleepLog = log
+        preSleepEditingLog = log
     }
 
     private func handleOverrideActionResult(_ result: DoseActionCoordinator.ActionResult) {
@@ -850,6 +859,7 @@ struct LegacyTonightView: View {
     }
 
     private func refreshTonightContext() {
+        closedNight = sessionRepo.closedNightReview()
         guard !sessionRepo.lastStorageReadFailed else { return }
         if let candidate = sessionRepo.mostRecentIncompleteSession(),
            !Self.isDismissed(candidate) {
@@ -869,23 +879,21 @@ struct LegacyTonightView: View {
 
     // MARK: - Persistent Banner Dismissal
 
-    private static let dismissedSessionsKey = "dismissedIncompleteSessions"
-
     /// Persist that a user dismissed the incomplete-session banner for this date.
     static func dismissIncompleteSession(_ sessionDate: String) {
-        var dismissed = UserDefaults.standard.stringArray(forKey: dismissedSessionsKey) ?? []
+        let preferences = DiaryPreferences.store()
+        var dismissed = preferences.dismissedSessions
         if !dismissed.contains(sessionDate) {
             dismissed.append(sessionDate)
             // Keep only the 30 most recent dismissals to avoid unbounded growth
             if dismissed.count > 30 { dismissed = Array(dismissed.suffix(30)) }
-            UserDefaults.standard.set(dismissed, forKey: dismissedSessionsKey)
+            preferences.saveDismissedSessions(dismissed)
         }
     }
 
     /// Check if a session date has been permanently dismissed.
     static func isDismissed(_ sessionDate: String) -> Bool {
-        let dismissed = UserDefaults.standard.stringArray(forKey: dismissedSessionsKey) ?? []
-        return dismissed.contains(sessionDate)
+        DiaryPreferences.store().dismissedSessions.contains(sessionDate)
     }
 }
 
@@ -1045,11 +1053,10 @@ struct TonightEventsSheet: View {
                 } else {
                     List {
                         ForEach(events.sorted(by: { $0.time > $1.time })) { event in
+                            let stored = storedEventLookup?(event.id)
+                            let isFinalWake = EventType(stored?.eventType ?? event.name) == .wakeFinal
                             Button {
-                                if let lookup = storedEventLookup,
-                                   let stored = lookup(event.id) {
-                                    editingEvent = stored
-                                }
+                                if let latest = storedEventLookup?(event.id) { editingEvent = latest }
                             } label: {
                                 HStack(spacing: 12) {
                                     Circle()
@@ -1062,8 +1069,7 @@ struct TonightEventsSheet: View {
                                         Text(event.time.formatted(date: .abbreviated, time: .shortened))
                                             .font(.caption)
                                             .foregroundColor(.secondary)
-                                        if let stored = storedEventLookup?(event.id),
-                                           let notes = stored.notes,
+                                        if let notes = stored?.notes,
                                            !notes.isEmpty, notes != "manual" {
                                             Text(notes)
                                                 .font(.caption2)
@@ -1084,6 +1090,8 @@ struct TonightEventsSheet: View {
                                 .padding(.vertical, 4)
                             }
                             .tint(.primary)
+                            .deleteDisabled(isFinalWake)
+                            .accessibilityHint(isFinalWake ? "Open to review, edit or remove the final wake." : "")
                         }
                         .onDelete { indexSet in
                             let sorted = events.sorted(by: { $0.time > $1.time })
@@ -1112,18 +1120,26 @@ struct TonightEventsSheet: View {
                 }
             }
             .sheet(item: $editingEvent) { event in
-                EditEventTimeView(
-                    event: event,
-                    sessionDate: SessionRepository.shared.currentSessionKey,
-                    onSave: { newTime in
-                        onEditTime?(UUID(uuidString: event.id) ?? UUID(), newTime)
-                    },
-                    onSaveNotes: onEditNotes.map { handler in
-                        { notes in
-                            handler(UUID(uuidString: event.id) ?? UUID(), notes)
-                        }
+                Group {
+                    if EventType.editsFinalWake(event.eventType, replacing: nil) {
+                        HistoryRecordsEditor(sessionDate: event.sessionDate, initialSleepID: event.id)
+                    } else {
+                        EditEventTimeView(
+                            event: event,
+                            sessionDate: event.sessionDate,
+                            onSave: { newTime in
+                                guard let id = UUID(uuidString: event.id) else { return }
+                                onEditTime?(id, newTime)
+                            },
+                            onSaveNotes: onEditNotes.map { handler in
+                                { notes in
+                                    guard let id = UUID(uuidString: event.id) else { return }
+                                    handler(id, notes)
+                                }
+                            }
+                        )
                     }
-                )
+                }
                 .nightModePresentation()
             }
             .sheet(isPresented: $showAddEvent) {

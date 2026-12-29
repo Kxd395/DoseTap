@@ -9,12 +9,28 @@ public extension SessionRepository {
         storage.linkPreSleepLogToSession(sessionId: sessionId, sessionDate: sessionDate)
     }
 
+    /// Clear all sleep observations without deleting medication history.
+    @discardableResult
+    func clearAllSleepEvents() -> Bool {
+        guard storage.clearAllSleepEvents() else { return false }
+        refreshAfterSleepEventDeletion()
+        return true
+    }
+
+    internal static let eventDeletionFailure = "Event could not be deleted. Try again."
+
+    internal func refreshAfterSleepEventDeletion() {
+        if sleepEventSaveError == Self.eventDeletionFailure { sleepEventSaveError = nil }
+        if wakeFinalTime != nil { reload() }
+        else { sessionDidChange.send() }
+    }
+
     /// Clear sleep observations while preserving the active session and its reminders.
     @discardableResult
     func clearTonightsEvents() -> Bool {
         guard storage.clearTonightsEvents(sessionDateOverride: activeSessionDate ?? currentSessionKey,
                                          sessionId: activeSessionId) else { return false }
-        sessionDidChange.send()
+        refreshAfterSleepEventDeletion()
         return true
     }
 
@@ -102,7 +118,7 @@ public extension SessionRepository {
 
     /// Delete a sleep event imported as removed by sync.
     func deleteSleepEventFromSync(id: String) {
-        storage.deleteSleepEvent(id: id, recordCloudKitDeletion: false)
+        if storage.deleteSleepEvent(id: id, recordCloudKitDeletion: false) { refreshAfterSleepEventDeletion() }
     }
 
     /// Delete a dose event imported as removed by sync.

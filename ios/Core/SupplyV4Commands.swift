@@ -21,12 +21,7 @@ extension SupplyBackup {
         let active = (dosePlans ?? []).filter { $0.voidedAt == nil }
         guard !active.isEmpty else { return nil }
         let eligible = active.filter { $0.effectiveDay <= day }
-        if let match = eligible.max(by: { lhs, rhs in
-            lhs.effectiveDay == rhs.effectiveDay ? lhs.recordedAt < rhs.recordedAt : lhs.effectiveDay < rhs.effectiveDay
-        }) {
-            return match
-        }
-        return active.min(by: { lhs, rhs in
+        return eligible.max(by: { lhs, rhs in
             lhs.effectiveDay == rhs.effectiveDay ? lhs.recordedAt < rhs.recordedAt : lhs.effectiveDay < rhs.effectiveDay
         })
     }

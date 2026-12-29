@@ -7,23 +7,32 @@ import CryptoKit
 extension EventStorage {
     // MARK: - Database Setup
     
-    /// Apply explicit iOS Data Protection compatible with overnight locked-phone alarms (DOSETAP-126, DATA-006).
-    func applyDatabaseFileProtection() {
+    /// Class C keeps the live diary available after first unlock. Staging stays Class A.
+    func applyDatabaseFileProtection(requirePrimary: Bool = true, replacing: Bool = false) throws {
         guard !dbPath.isEmpty, dbPath != ":memory:" else { return }
-        let fm = FileManager.default
-        let targetProtection = FileProtectionType.completeUntilFirstUserAuthentication
-        let paths = [dbPath, dbPath + "-wal", dbPath + "-shm"]
-        var primarySucceeded = false
-        for path in paths where fm.fileExists(atPath: path) {
-            do {
-                try fm.setAttributes([.protectionKey: targetProtection], ofItemAtPath: path)
-                if path == dbPath { primarySucceeded = true }
-            } catch {
-                storageLog.error("Failed to set SQLite file protection on \(URL(fileURLWithPath: path).lastPathComponent, privacy: .public)")
-            }
+        appliedDatabaseFileProtection = nil
+        let files = RestoreFiles(dbPath)
+        let protection: FileProtectionType = isRestoreStage ? .complete : .completeUntilFirstUserAuthentication
+        // A promoted staging file carries its exclusion across rename. Clear that flag
+        // on developer restores, leaving ordinary developer installs untouched.
+        let excluded: Bool? = isRestoreStage || excludeLiveDiaryFromBackup ? true : (replacing ? false : nil)
+        do {
+            try files.protect(files.live, protection: protection, excluding: excluded,
+                              requirePrimary: requirePrimary, fault: databaseFilePolicyFault)
+            if requirePrimary { appliedDatabaseFileProtection = protection }
+        } catch {
+            throw EncryptedBackupError.databaseUnavailable
         }
-        if primarySucceeded {
-            appliedDatabaseFileProtection = targetProtection
+    }
+
+    private func secureOpenedDatabase() -> Bool {
+        do { try applyDatabaseFileProtection(); return true }
+        catch {
+            databaseInitializationFailure = medicationStorageFailure(sqliteCode: SQLITE_IOERR,
+                detail: "Unable to verify diary file protection")
+            sqlite3_close_v2(db)
+            db = nil
+            return false
         }
     }
 
@@ -52,6 +61,7 @@ extension EventStorage {
             return false
         }
         
+        guard secureOpenedDatabase() else { return false }
         // Enable foreign key enforcement (required for CASCADE to work)
         var stmt: OpaquePointer?
         if sqlite3_prepare_v2(db, "PRAGMA foreign_keys = ON", -1, &stmt, nil) == SQLITE_OK {
@@ -65,8 +75,7 @@ extension EventStorage {
         }
         sqlite3_finalize(stmt)
 
-        applyDatabaseFileProtection()
-        return true
+        return secureOpenedDatabase()
     }
     
     /// Check if foreign keys are enabled (for test assertions)
@@ -446,6 +455,7 @@ extension EventStorage {
             }
             try executeSchemaMigration("BEGIN IMMEDIATE TRANSACTION")
             began = true
+            try applyDatabaseFileProtection()
             try executeSchemaMigration(createSQL)
             try migrateDatabase()
             try executeSchemaMigration(indexSQL)
@@ -455,11 +465,13 @@ extension EventStorage {
             try deduplicateLegacyEntriesIfNeeded()
             try executeSchemaMigration("PRAGMA user_version = \(EventStorage.schemaUserVersion)")
             guard try checkedSchemaUserVersion() == EventStorage.schemaUserVersion else { throw schemaFailure() }
+            try applyDatabaseFileProtection()
             try executeSchemaMigration("COMMIT")
+            try applyDatabaseFileProtection()
             databaseInitializationFailure = nil
             return true
         } catch {
-            let code = (error as? SchemaMigrationFailure)?.sqliteCode ?? SQLITE_ERROR
+            let code = (error as? SchemaMigrationFailure)?.sqliteCode ?? (error is EncryptedBackupError ? SQLITE_IOERR : SQLITE_ERROR)
             let rollbackFailed = began && sqlite3_get_autocommit(db) == 0
                 && sqlite3_exec(db, "ROLLBACK", nil, nil, nil) != SQLITE_OK
             databaseInitializationFailure = medicationStorageFailure(sqliteCode: code,

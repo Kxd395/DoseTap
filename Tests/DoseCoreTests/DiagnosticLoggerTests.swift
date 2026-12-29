@@ -451,4 +451,139 @@ final class DiagnosticLoggerTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: expiredDir.path), "Expired UUID directory should be removed.")
         XCTAssertTrue(FileManager.default.fileExists(atPath: freshDir.path), "Fresh 0-prefixed UUID directory must NOT be deleted by lexicographical date comparison.")
     }
+
+    // MARK: - Staged Diagnostic Export Protection & Scoped Cleanup (DOSETAP-134)
+
+    func test_exportSession_usesScopedTempContainer_andCleanupRemovesOnlyScopedArchives() async throws {
+        let fm = FileManager.default
+        let sandbox = fm.temporaryDirectory.appendingPathComponent("diag-staged-\(UUID().uuidString)", isDirectory: true)
+        let docsDir = sandbox.appendingPathComponent("Documents", isDirectory: true)
+        let tempDir = sandbox.appendingPathComponent("Temp", isDirectory: true)
+        let userSavedDir = sandbox.appendingPathComponent("UserSaved", isDirectory: true)
+        try fm.createDirectory(at: docsDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: userSavedDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: sandbox) }
+
+        let logger = DiagnosticLogger(documentsDirectory: docsDir, temporaryDirectory: tempDir)
+        await logger.updateSettings(isEnabled: true, tier2Enabled: true, tier3Enabled: false)
+
+        let sessionId = "2026-12-29"
+        await logger.logSessionStarted(sessionId: sessionId)
+
+        let zipURLResult = await logger.exportSession(sessionId)
+        let zipURL = try XCTUnwrap(zipURLResult)
+        XCTAssertTrue(fm.fileExists(atPath: zipURL.path))
+        XCTAssertEqual(zipURL.lastPathComponent, "diagnostics-\(sessionId).zip")
+
+        let scopedContainer = zipURL.deletingLastPathComponent()
+        XCTAssertTrue(DiagnosticLogger.isScopedExportContainerName(scopedContainer.lastPathComponent))
+        XCTAssertEqual(scopedContainer.deletingLastPathComponent().lastPathComponent, DiagnosticLogger.exportStagingDirectoryName)
+
+        // Verify valid ZIP signature across macOS and iOS
+        let zipData = try Data(contentsOf: zipURL)
+        XCTAssertEqual(Array(zipData.prefix(4)), [0x50, 0x4b, 0x03, 0x04])
+
+        #if os(iOS)
+        // Verify iOS complete protection configuration for staged exports and after-first-unlock for live logs
+        XCTAssertTrue(DiagnosticLogger.completeFileProtectionWriteOptions.contains(.completeFileProtection))
+        XCTAssertEqual(
+            DiagnosticLogger.completeFileProtectionDirectoryAttributes?[.protectionKey] as? FileProtectionType,
+            .complete
+        )
+        XCTAssertTrue(
+            DiagnosticLogger.afterFirstUnlockWriteOptions.contains(.completeFileProtectionUntilFirstUserAuthentication)
+        )
+        // Verify on-device diagnostics directories are excluded from iOS backup
+        let diagnosticsBase = docsDir.appendingPathComponent("diagnostics", isDirectory: true)
+        let sessionsRoot = diagnosticsBase.appendingPathComponent("sessions", isDirectory: true)
+        let sessionDir = sessionsRoot.appendingPathComponent(sessionId, isDirectory: true)
+        XCTAssertEqual(try diagnosticsBase.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        XCTAssertEqual(try sessionsRoot.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        XCTAssertEqual(try sessionDir.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        #if !targetEnvironment(simulator)
+        let zipAttrs = try fm.attributesOfItem(atPath: zipURL.path)
+        let zipProtection = (zipAttrs[.protectionKey] as? FileProtectionType)?.rawValue
+            ?? (zipAttrs[.protectionKey] as? String)
+        XCTAssertEqual(zipProtection, FileProtectionType.complete.rawValue)
+        #endif
+        #endif
+
+        // Cleanup removes both the staged zip and its scoped container
+        let removed = await logger.cleanupExportedArchive(at: zipURL)
+        XCTAssertTrue(removed)
+        XCTAssertFalse(fm.fileExists(atPath: zipURL.path))
+        XCTAssertFalse(fm.fileExists(atPath: scopedContainer.path))
+
+        // Cleanup must NEVER remove user-saved copies outside temp dir
+        let userCopy = userSavedDir.appendingPathComponent("diagnostics-\(sessionId).zip")
+        try zipData.write(to: userCopy)
+        let removedUserCopy = await logger.cleanupExportedArchive(at: userCopy)
+        XCTAssertFalse(removedUserCopy)
+        XCTAssertTrue(fm.fileExists(atPath: userCopy.path))
+
+        // Cleanup must NEVER follow symlinks inside temp staging pointing to user data
+        let exportsRoot = tempDir.appendingPathComponent(DiagnosticLogger.exportStagingDirectoryName, isDirectory: true)
+        let symlinkZip = exportsRoot.appendingPathComponent("diagnostics-symlink.zip")
+        try fm.createSymbolicLink(at: symlinkZip, withDestinationURL: userCopy)
+        let removedSymlink = await logger.cleanupExportedArchive(at: symlinkZip)
+        XCTAssertFalse(removedSymlink)
+        XCTAssertTrue(fm.fileExists(atPath: userCopy.path))
+
+        // Cleanup must NEVER remove unrelated files in DoseTapExports
+        let unrelatedFile = exportsRoot.appendingPathComponent("custom-notes.zip")
+        try Data("keep".utf8).write(to: unrelatedFile)
+        let removedUnrelated = await logger.cleanupExportedArchive(at: unrelatedFile)
+        XCTAssertFalse(removedUnrelated)
+        XCTAssertTrue(fm.fileExists(atPath: unrelatedFile.path))
+    }
+
+    func test_cleanupStaleExportedArchives_sweepsStaleAndLegacy_preservesActiveAndUnrelated() async throws {
+        let fm = FileManager.default
+        let sandbox = fm.temporaryDirectory.appendingPathComponent("diag-sweep-\(UUID().uuidString)", isDirectory: true)
+        let docsDir = sandbox.appendingPathComponent("Documents", isDirectory: true)
+        let tempDir = sandbox.appendingPathComponent("Temp", isDirectory: true)
+        try fm.createDirectory(at: docsDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: sandbox) }
+
+        let logger = DiagnosticLogger(documentsDirectory: docsDir, temporaryDirectory: tempDir)
+        await logger.updateSettings(isEnabled: true, tier2Enabled: true, tier3Enabled: false)
+        await logger.logSessionStarted(sessionId: "2026-12-28")
+        await logger.logSessionStarted(sessionId: "2026-12-29")
+
+        let staleZipResult = await logger.exportSession("2026-12-28")
+        let staleZip = try XCTUnwrap(staleZipResult)
+        let activeZipResult = await logger.exportSession("2026-12-29")
+        let activeZip = try XCTUnwrap(activeZipResult)
+        let exportsRoot = tempDir.appendingPathComponent(DiagnosticLogger.exportStagingDirectoryName, isDirectory: true)
+
+        let legacyZip = exportsRoot.appendingPathComponent("diagnostics-2026-12-27.zip")
+        try Data("legacy".utf8).write(to: legacyZip)
+        let unrelated = exportsRoot.appendingPathComponent("keep-me.txt")
+        try Data("keep".utf8).write(to: unrelated)
+
+        let swept = await logger.cleanupStaleExportedArchives(excluding: [activeZip])
+        XCTAssertEqual(swept, 2)
+        XCTAssertFalse(fm.fileExists(atPath: staleZip.deletingLastPathComponent().path))
+        XCTAssertFalse(fm.fileExists(atPath: legacyZip.path))
+        XCTAssertTrue(fm.fileExists(atPath: activeZip.path))
+        XCTAssertTrue(fm.fileExists(atPath: unrelated.path))
+    }
+
+    func test_exportSession_rejectsUnsafePathTraversalSessionId() async {
+        let fm = FileManager.default
+        let sandbox = fm.temporaryDirectory.appendingPathComponent("diag-unsafe-\(UUID().uuidString)", isDirectory: true)
+        let docsDir = sandbox.appendingPathComponent("Documents", isDirectory: true)
+        let tempDir = sandbox.appendingPathComponent("Temp", isDirectory: true)
+        try? fm.createDirectory(at: docsDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: sandbox) }
+
+        let logger = DiagnosticLogger(documentsDirectory: docsDir, temporaryDirectory: tempDir)
+        XCTAssertFalse(DiagnosticLogger.isSafeSessionIdentifier("../escape"))
+        XCTAssertFalse(DiagnosticLogger.isSafeSessionIdentifier("a/b"))
+        let result = await logger.exportSession("../escape")
+        XCTAssertNil(result)
+    }
 }

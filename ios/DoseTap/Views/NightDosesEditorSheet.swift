@@ -141,7 +141,7 @@ struct NightDosesEditorSheet: View {
     let sessionDate: String
     var surface: String = "history_editor"
     var source: String = "history_user_review"
-    var onSaved: (String) -> Void = { _ in }
+    var onSaved: (DoseActionCoordinator.ActionResult) -> Void = { _ in }
 
     private static let quickReasons = [
         "Logged Dose 2 as Dose 1",
@@ -702,8 +702,8 @@ struct NightDosesEditorSheet: View {
             )
             saving = false
             switch result {
-            case .success(let message), .attentionRequired(let message):
-                onSaved(message)
+            case .success, .attentionRequired:
+                onSaved(result)
                 dismiss()
             case .blocked(let message), .retryRequired(let message):
                 saveError = message

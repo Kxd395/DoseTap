@@ -10,6 +10,7 @@ class MorningCheckInViewModel: ObservableObject {
     let existingCheckInId: String?
     private let newCheckInId = UUID().uuidString
     var historyReview: ((SQLiteStoredMorningCheckIn) -> Void)?
+    private var closedNight: ClosedNightReview?
     var isHistory: Bool { historyReview != nil }
     private let originalPhysicalSymptoms: [String: Any]
     private let originalRespiratorySymptoms: [String: Any]
@@ -164,7 +165,7 @@ class MorningCheckInViewModel: ObservableObject {
     @Published var showSleepEnvironmentSection: Bool = false
     @Published var doseReviewUnavailable = false
     @Published var doseOrderReview: HistoryRecordSnapshot?
-    @Published var doseOrderFeedback: String?
+    @Published var doseOrderFeedback: DoseActionFeedback?
     @Published var hasUnconfirmedDose1Draft = false
     @Published var hasUnconfirmedDose2Draft = false
     var suppressEditTracking = false
@@ -230,6 +231,17 @@ class MorningCheckInViewModel: ObservableObject {
 
     private static func normalizedSleepQuality(_ rawValue: Double) -> Double {
         min(5, max(1, (rawValue * 4).rounded() / 4))
+    }
+
+    convenience init(closedNight: ClosedNightReview, repository: SessionRepository) {
+        let id = closedNight.id, date = closedNight.sessionDate
+        let setup = repository.plannedSleepingSetup(sessionID: id, sessionDate: date)
+        if let existing = closedNight.checkIn {
+            self.init(sessionId: id, sessionDate: date, existing: existing, plannedSetup: setup, repository: repository)
+        } else {
+            self.init(sessionId: id, sessionDate: date, plannedSetup: setup, repository: repository)
+        }
+        self.closedNight = closedNight
     }
 
     init(sessionId: String, sessionDate: String, loadRememberedSettings: Bool = true, plannedSetup: SleepingSetup? = nil, repository: SessionRepository? = nil) {
@@ -309,7 +321,7 @@ class MorningCheckInViewModel: ObservableObject {
 
     private func loadSavedSettings(using repository: SessionRepository? = nil) {
         rememberSettings = Self.rememberSettingsDefault()
-        if rememberSettings, let data = UserDefaults.standard.data(forKey: Self.savedSettingsKey),
+        if rememberSettings, let data = DiaryPreferences.store().data(forKey: Self.savedSettingsKey),
            let saved = try? JSONDecoder().decode(SavedCheckInSettings.self, from: data) {
             applySavedSettings(saved)
         } else if rememberSettings,
@@ -344,10 +356,10 @@ class MorningCheckInViewModel: ObservableObject {
                 sleepEnvironmentSleepAid: sleepEnvironmentSleepAid.rawValue
             )
             if let data = try? JSONEncoder().encode(settings) {
-                UserDefaults.standard.set(data, forKey: Self.savedSettingsKey)
+                DiaryPreferences.store().set(data, forKey: Self.savedSettingsKey)
             }
         } else {
-            UserDefaults.standard.removeObject(forKey: Self.savedSettingsKey)
+            DiaryPreferences.store().removeObject(forKey: Self.savedSettingsKey)
         }
     }
 
@@ -355,7 +367,7 @@ class MorningCheckInViewModel: ObservableObject {
         rememberSettings = enabled
         UserDefaults.standard.set(enabled, forKey: Self.rememberSettingsKey)
         if !enabled {
-            UserDefaults.standard.removeObject(forKey: Self.savedSettingsKey)
+            DiaryPreferences.store().removeObject(forKey: Self.savedSettingsKey)
         }
     }
 
@@ -759,6 +771,12 @@ class MorningCheckInViewModel: ObservableObject {
         submissionErrorMessage = nil
         defer { isSubmitting = false }
 
+        if let closedNight {
+            guard let current = repository.closedNightReview(), closedNight.matches(current) else {
+                submissionErrorMessage = "This night changed. Review the original night in History before saving your answers."
+                return false
+            }
+        }
         let checkIn = toStoredCheckIn()
         if !hasCommittedDoseReconciliation {
             let reconciliationResult = applyDoseReconciliation(using: repository)
@@ -779,7 +797,7 @@ class MorningCheckInViewModel: ObservableObject {
             }
         }
 
-        guard repository.saveMorningCheckIn(checkIn, sessionDateOverride: sessionDate) else {
+        guard repository.saveMorningCheckIn(checkIn, sessionDateOverride: sessionDate, closedNight: closedNight) else {
             submissionErrorMessage = "Your morning answers were not saved. They are still here; try Complete Check-In again. Any dose corrections already saved remain recorded."
             return false
         }

@@ -38,6 +38,11 @@ public struct MorningCheckInView: View {
 
     let onComplete: () -> Void
 
+    init(closedNight: ClosedNightReview, repository: SessionRepository, onComplete: @escaping () -> Void) {
+        _viewModel = StateObject(wrappedValue: MorningCheckInViewModel(closedNight: closedNight, repository: repository))
+        self.onComplete = onComplete
+    }
+
     init(history: HistoryQuestionnaireSnapshot, existing: StoredMorningCheckIn?, referenceTime: Date,
          onReview: @escaping (SQLiteStoredMorningCheckIn) -> Void) {
         let plan = SessionRepository.shared.plannedSleepingSetup(sessionID: history.history.sessionId, sessionDate: history.history.sessionDate)

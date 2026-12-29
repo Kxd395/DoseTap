@@ -5,6 +5,7 @@ import os.log
 
 private let appLifecycleLog = Logger(subsystem: "com.dosetap.app", category: "DoseTapApp")
 
+#if targetEnvironment(simulator)
 private enum ReleaseArtifactSmokeMarker {
     static let launchArgument = "--release-artifact-smoke"
     static let fileName = "release-artifact-first-ui-v1.txt"
@@ -30,6 +31,7 @@ private enum ReleaseArtifactSmokeMarker {
         }
     }
 }
+#endif
 
 @main
 struct DoseTapApp: App {
@@ -40,6 +42,8 @@ struct DoseTapApp: App {
     @StateObject private var themeManager = ThemeManager.shared
     @AppStorage(SetupWizardService.setupCompletedKey) private var isSetupComplete: Bool = false
     @AppStorage(DataResetPresentation.warningKey) private var resetCleanupWarning = ""
+    @AppStorage(DiaryRecoveryNotice.key) private var missingPreviousDiary = false
+    @State private var reviewingRecovery = false
 
     private var container: AppContainer { appDelegate.container }
     
@@ -57,7 +61,10 @@ struct DoseTapApp: App {
         #if DEBUG
         appLifecycleLog.debug("App initialized (simplified)")
         #endif
-        Self.migrateSetupStateIfNeeded()
+        DiaryRecoveryNotice.migrateSetupIfNeeded(defaults: .standard)
+        DiaryPreferences.store().protectLegacyData()
+        _ = SettingsStagedExportStorage.cleanupStaleStagedExports(includeInterruptedShares: true)
+        Task { _ = await DiagnosticLogger.shared.cleanupStaleExportedArchives() }
         #if DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--uitesting-reset-cleanup-warning") {
             UserDefaults.standard.set(true, forKey: SetupWizardService.setupCompletedKey)
@@ -167,6 +174,27 @@ struct DoseTapApp: App {
                     }
                 }
                 if isSetupComplete {
+                    if missingPreviousDiary {
+                        Button { reviewingRecovery = true } label: {
+                            Label("Previous diary missing. Review recovery options", systemImage: "externaldrive.badge.questionmark")
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .padding(.horizontal)
+                        }
+                        .accessibilityIdentifier("review-missing-diary")
+                        .sheet(isPresented: $reviewingRecovery) {
+                            NavigationStack {
+                                DataManagementView()
+                                    .environment(\.appContainer, container)
+                                    .toolbar {
+                                        ToolbarItem(placement: .cancellationAction) {
+                                            Button("Close") { reviewingRecovery = false }
+                                        }
+                                    }
+                            }
+                            .nightModePresentation()
+                        }
+                    }
                     ContentView()
                         .environmentObject(urlRouter)
                         .environmentObject(container)
@@ -251,7 +279,9 @@ struct DoseTapApp: App {
                 Task { await DaytimePromptService.shared.reconcile() }
             }
             .onAppear {
+                #if targetEnvironment(simulator)
                 ReleaseArtifactSmokeMarker.recordIfRequested()
+                #endif
                 Task { await SupplyReminderService.shared.reconcile(); await DaytimePromptService.shared.reconcile() }
             }
             .onChange(of: scenePhase) { phase in
@@ -389,22 +419,6 @@ struct DoseTapApp: App {
     }
 
     // MARK: - Setup / Install Quality
-
-    private static func migrateSetupStateIfNeeded() {
-        let defaults = UserDefaults.standard
-        let setupKey = SetupWizardService.setupCompletedKey
-        guard defaults.object(forKey: setupKey) == nil else { return }
-
-        let hasLegacySetupData =
-            defaults.data(forKey: "DoseTapUserConfig") != nil ||
-            defaults.object(forKey: "target_interval_minutes") != nil ||
-            defaults.object(forKey: "notifications_enabled") != nil ||
-            defaults.object(forKey: "user_medications_json") != nil
-
-        if hasLegacySetupData {
-            defaults.set(true, forKey: setupKey)
-        }
-    }
 
     private func runPostSetupBootstrapTasksIfNeeded() async {
         guard isSetupComplete, !didRunPostSetupBootstrap else { return }

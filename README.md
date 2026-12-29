@@ -23,7 +23,7 @@ For local work, use `/Volumes/Developer/projects/DoseTap-main`. The [working-fol
 
 ## HealthKit
 
-- Integration reads sleep analysis plus heart rate, respiratory rate, HRV SDNN, and resting heart rate.
+- With permission, DoseTap reads sleep analysis, heart rate, respiratory rate, heart rate variability (SDNN), resting heart rate, blood oxygen, sleeping wrist temperature and breathing disturbances when available. It requests no write access.
 - Preference is stored in `UserSettingsManager.healthKitEnabled`.
 - Authorization is checked via `HealthKitService.isAuthorized` and may need re-grant after reinstall.
 - Sleep onset, estimated sleep ending and total sleep come from the available Apple Health sleep intervals in the selected main episode. Tapping Wake Up and completing the morning check-in record separate app actions; they do not extend the measured sleep total. See [which time means what](docs/PRODUCT_OVERVIEW.md#which-time-means-what).

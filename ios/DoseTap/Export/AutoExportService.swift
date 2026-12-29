@@ -2,7 +2,9 @@
 // Uses BGTaskScheduler for weekly/monthly local Studio bundle export.
 import Foundation
 import DoseCore
+#if !DOSETAP_IPHONE_ONLY
 import BackgroundTasks
+#endif
 import os.log
 #if canImport(UIKit)
 import UIKit

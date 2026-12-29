@@ -6,6 +6,9 @@ final class MedicationPresetSettingsUITests: XCTestCase {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
         app.launchArguments = ["--uitesting", "-setup_completed_v2", "YES", "-healthkit_enabled", "NO", "-whoop_enabled", "NO"]
+        if name.contains("testSettingsWithDoseNotificationsOff") {
+            app.launchArguments += ["-notifications_enabled", "NO", "-appearance_mode", "System"]
+        }
         if name.contains("LargeText") {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         }
@@ -44,6 +47,23 @@ final class MedicationPresetSettingsUITests: XCTestCase {
         let settings = app.buttons["Settings"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 10)); settings.tap()
         let presets = app.buttons["settings-medication-presets"]; reveal(presets); presets.tap()
+    }
+    func testSettingsWithDoseNotificationsOff() {
+        let settings = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        settings.tap()
+        let notifications = app.switches["Enable Dose Notifications"].firstMatch
+        reveal(notifications)
+        XCTAssertEqual(notifications.value as? String, "0")
+        reveal(app.switches["In-App & Notification Sound"].firstMatch)
+        reveal(app.switches["Haptics"].firstMatch)
+        reveal(app.switches["Reduce Motion"].firstMatch)
+        let theme = app.buttons["settings-theme"]
+        reveal(theme)
+        XCTAssertFalse(app.buttons["System"].exists, "The obsolete Theme menu must stay hidden.")
+        XCTAssertFalse(app.switches["High Contrast"].exists)
+        theme.tap()
+        XCTAssertTrue(app.navigationBars["Theme"].waitForExistence(timeout: 5))
     }
     func testPresetSetupCreateReviseRestart() { journey() }
     func testPresetSetupLargeText() { journey(captureOnly: true) }

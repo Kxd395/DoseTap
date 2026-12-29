@@ -1,7 +1,7 @@
 import SwiftUI
 import DoseCore
 import os.log
-#if canImport(CloudKit)
+#if canImport(CloudKit) && !DOSETAP_IPHONE_ONLY
 import CloudKit
 #endif
 
@@ -25,7 +25,7 @@ final class DeferredCloudKitSyncService: ObservableObject {
     private let sessionRepo = SessionRepository.shared
     private let sessionDateFormatter: DateFormatter = AppFormatters.sessionDate
 
-    #if canImport(CloudKit)
+    #if canImport(CloudKit) && !DOSETAP_IPHONE_ONLY
     private let zoneID = CKRecordZone.ID(zoneName: "DoseTapZone", ownerName: CKCurrentUserDefaultName)
     private let zoneChangeTokenDefaultsKey = "cloudkit.zone.token.dosetap.v1"
     private let sessionRecordType = "DoseTapSession"
@@ -109,7 +109,7 @@ final class DeferredCloudKitSyncService: ObservableObject {
     }
 
     var cloudSyncAvailableInBuild: Bool {
-        #if canImport(CloudKit)
+        #if canImport(CloudKit) && !DOSETAP_IPHONE_ONLY
         return hasCloudKitEntitlement
         #else
         return false
@@ -121,7 +121,7 @@ final class DeferredCloudKitSyncService: ObservableObject {
         isSyncing = true
         defer { isSyncing = false }
 
-        #if canImport(CloudKit)
+        #if canImport(CloudKit) && !DOSETAP_IPHONE_ONLY
         guard hasCloudKitEntitlement else {
             statusMessage = "Cloud sync unavailable in this build (missing iCloud entitlement)."
             throw SyncError.syncDisabledByBuild
@@ -166,7 +166,7 @@ final class DeferredCloudKitSyncService: ObservableObject {
         #endif
     }
 
-    #if canImport(CloudKit)
+    #if canImport(CloudKit) && !DOSETAP_IPHONE_ONLY
     private func buildUploadRecords(cutoffKey: String) -> [CKRecord] {
         let keys = sessionRepo
             .allSessionDatesForSync()

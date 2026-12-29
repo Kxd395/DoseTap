@@ -143,6 +143,9 @@ extension EventStorage {
                     sqlite3_bind_text(s, 7, color, -1, SQLITE_TRANSIENT)
                 }
             }
+            if EventType.editsFinalWake(eventType, replacing: original?.eventType) {
+                try reconcileOpenWake(editedSessionID: review.sessionId)
+            }
         }
     }
 
@@ -266,6 +269,9 @@ extension EventStorage {
                 sqlite3_bind_int(s, 3, rows.contains { $0.eventType == "dose2_skipped" } ? 1 : 0)
                 sqlite3_bind_text(s, 4, review.sessionId, -1, SQLITE_TRANSIENT)
             }
+            if change.eventType == "dose1" || original?.eventType == "dose1" {
+                try reconcileOpenWake(editedSessionID: review.sessionId)
+            }
         }
     }
 
@@ -360,6 +366,7 @@ extension EventStorage {
                 sqlite3_bind_text(s, 2, isoFormatter.string(from: second), -1, SQLITE_TRANSIENT)
                 sqlite3_bind_text(s, 3, review.sessionId, -1, SQLITE_TRANSIENT)
             }
+            try reconcileOpenWake(editedSessionID: review.sessionId)
         }
     }
 
@@ -547,6 +554,7 @@ extension EventStorage {
                 sqlite3_bind_int(s, 3, resolvedDose2Skipped ? 1 : 0)
                 sqlite3_bind_text(s, 4, review.sessionId, -1, SQLITE_TRANSIENT)
             }
+            try reconcileOpenWake(editedSessionID: review.sessionId)
         }
     }
 
@@ -645,7 +653,6 @@ extension EventStorage {
                     }
                 }
                 try enqueueCloudKitTombstoneOrThrow(recordType: "DoseTapDoseEvent", recordName: prior.id)
-                guard sqlite3_changes(db) == 1 else { throw Self.staleUndo }
             }
             try body()
             if let dose2Change {
@@ -1136,7 +1143,7 @@ extension EventStorage {
             sessionDate: sessionDate,
             timestamp: timestamp, undoEventID: eventId
         ) {
-            _ = try liveMedicationPreflight(sessionId: resolvedSessionId, night: sessionDate,
+            let prior = try liveMedicationPreflight(sessionId: resolvedSessionId, night: sessionDate,
                 expected: expectedActiveEvents, firstDose: true, reviewed: reviewedAlarmChoice)
 
             try executeMedicationStatement(
@@ -1217,6 +1224,9 @@ extension EventStorage {
                 sqlite3_bind_text(statement, 1, resolvedSessionId, -1, SQLITE_TRANSIENT)
                 sqlite3_bind_text(statement, 2, sessionDate, -1, SQLITE_TRANSIENT)
                 sqlite3_bind_text(statement, 3, startString, -1, SQLITE_TRANSIENT)
+            }
+            if prior.activeID == resolvedSessionId && prior.snapshot.terminalState == "finalizing_wake" {
+                try reconcileOpenWake(editedSessionID: resolvedSessionId)
             }
         }
     }

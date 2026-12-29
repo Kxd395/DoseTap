@@ -202,6 +202,9 @@ final class AlarmSchedulingTests: XCTestCase {
     private final class TestEnvironment {
         var now: Date
         var timeZone: TimeZone
+        var notificationsEnabled = true
+        var activeSessionID: String?
+        weak var repository: SessionRepository?
 
         init(now: Date, timeZone: TimeZone) {
             self.now = now
@@ -1076,6 +1079,7 @@ final class AlarmSchedulingTests: XCTestCase {
         let repo = SessionRepository(storage: storage ?? .inMemory(),
             notificationScheduler: SystemNotificationScheduler(alarmService: alarm),
             clock: { env.now }, timeZoneProvider: { .current })
+        env.repository = repo
         let core = DoseTapCore(), undo = UndoStateManager()
         core.setSessionRepository(repo)
         let coordinator = DoseActionCoordinator(core: core, alarmService: alarm, dateProvider: UndoClock(environment: env),
@@ -1255,8 +1259,112 @@ final class AlarmSchedulingTests: XCTestCase {
         XCTAssertNil(service.targetWakeTime)
     }
 
+    func testNoAlarmAppliesOnlyToTheActiveSessionAndClearsOnItsReset() async {
+        let client = FakeNotificationCenter(), environment = makeEnvironment()
+        let service = makeService(client: client, environment: environment)
+        let first = environment.now, target = first.addingTimeInterval(195 * 60)
+        environment.activeSessionID = "old"
+        _ = await service.disableDose2Reminders(sessionId: "old", activeSessionId: { environment.activeSessionID })
+        _ = await service.scheduleDose2Alarm(at: target, dose1Time: first)
+        _ = await service.scheduleDose2Reminders(dose1Time: first)
+        XCTAssertTrue(client.requestsByIdentifier.isEmpty)
+        environment.activeSessionID = "new"
+        _ = await service.scheduleDose2Alarm(at: target, dose1Time: first)
+        _ = await service.scheduleDose2Reminders(dose1Time: first)
+        XCTAssertTrue(service.alarmScheduled)
+        XCTAssertTrue(service.reminderScheduled)
+        _ = await service.reconcilePendingRequests(reason: .manualRetry, forceReschedule: true)
+        XCTAssertTrue(service.alarmScheduled)
+        XCTAssertTrue(service.reminderScheduled)
+        _ = await service.disableDose2Reminders(sessionId: "new", activeSessionId: { environment.activeSessionID })
+        service.resetForNewSession(closingSessionId: "old")
+        XCTAssertTrue(service.dose2RemindersDisabled(sessionId: "new"))
+        service.resetForNewSession(closingSessionId: "new")
+        XCTAssertFalse(service.dose2RemindersDisabled(sessionId: "new"))
+    }
+
+    func testNotificationSwitchOffRemovesOnlyDoseRequestsImmediatelyAndVerifiesRetry() async {
+        let client = FakeNotificationCenter(), env = makeEnvironment()
+        let alarms = makeService(client: client, environment: env)
+        let first = env.now, target = first.addingTimeInterval(180 * 60)
+        _ = await alarms.scheduleDose2Alarm(at: target, dose1Time: first)
+        _ = await alarms.scheduleDose2Reminders(dose1Time: first)
+        XCTAssertTrue(alarms.alarmScheduled && alarms.reminderScheduled)
+        let unrelated = SupplyReminderService.requestID
+        client.requestsByIdentifier[unrelated] = UNNotificationRequest(identifier: unrelated,
+            content: UNMutableNotificationContent(), trigger: nil)
+
+        env.notificationsEnabled = false
+        client.onAuthorization = { XCTFail("Switching off must not request permission") }
+        client.ignoresRemoval = true
+        let failed = await alarms.disableDoseNotifications()
+        XCTAssertEqual(failed, .unverified)
+        XCTAssertNotNil(alarms.lastSchedulingError)
+        XCTAssertFalse(alarms.alarmScheduled)
+        XCTAssertFalse(alarms.reminderScheduled)
+        client.ignoresRemoval = false
+        let retry = await alarms.disableDoseNotifications()
+        XCTAssertEqual(retry, .cancelled)
+        XCTAssertNil(alarms.lastSchedulingError)
+        XCTAssertEqual(Array(client.requestsByIdentifier.keys), [unrelated])
+        XCTAssertEqual(alarms.targetWakeTime, target, "Disabling notifications must preserve the chosen deadline")
+    }
+
+    func testNotificationSwitchOffInvalidatesSuspendedNotificationWrites() async {
+        for wake in [true, false] {
+            let client = FakeNotificationCenter(), env = makeEnvironment()
+            let alarms = makeService(client: client, environment: env)
+            client.onAuthorization = {
+                env.notificationsEnabled = false
+                _ = await alarms.disableDoseNotifications()
+            }
+            let result = wake
+                ? await alarms.scheduleDose2Alarm(at: env.now.addingTimeInterval(180 * 60), dose1Time: env.now)
+                : await alarms.scheduleDose2Reminders(dose1Time: env.now)
+            XCTAssertEqual(result.failure?.code, .cancelled)
+            XCTAssertTrue(client.requestsByIdentifier.isEmpty)
+        }
+    }
+
+    func testNotificationOnlyWakeAndWindowRemindersStopWhenDisabledEvenWithMatchingRequests() async {
+        let client = FakeNotificationCenter(), environment = makeEnvironment()
+        let service = makeService(client: client, environment: environment)
+        let first = environment.now.addingTimeInterval(-160 * 60)
+        _ = await service.scheduleDose2Alarm(at: first.addingTimeInterval(180 * 60), dose1Time: first)
+        _ = await service.scheduleDose2Reminders(dose1Time: first)
+        XCTAssertTrue(service.alarmScheduled)
+        XCTAssertTrue(service.reminderScheduled)
+        environment.notificationsEnabled = false
+        client.onAuthorization = { XCTFail("Disabled notifications should not prompt or query authorization") }
+        let result = await service.reconcilePendingRequests(reason: .appActive)
+        XCTAssertEqual(result.wakeResult, .notNeeded(reason: "Notifications disabled"))
+        XCTAssertEqual(result.reminderResult, .notNeeded(reason: "Notifications disabled"))
+        XCTAssertFalse(service.alarmScheduled)
+        XCTAssertFalse(service.reminderScheduled)
+        XCTAssertTrue(client.requestsByIdentifier.isEmpty)
+        let snooze = await service.snoozeAlarm(dose1Time: first)
+        XCTAssertNil(snooze)
+        XCTAssertEqual(service.snoozeCount, 0)
+    }
+
+    func testMatchingNotificationRequestsCannotVerifyRevokedPermission() async {
+        let client = FakeNotificationCenter(), environment = makeEnvironment()
+        let service = makeService(client: client, environment: environment)
+        let first = environment.now
+        _ = await service.scheduleDose2Alarm(at: first.addingTimeInterval(180 * 60), dose1Time: first)
+        _ = await service.scheduleDose2Reminders(dose1Time: first)
+        client.authorization = .denied
+        let result = await service.reconcilePendingRequests(reason: .appActive)
+        XCTAssertEqual(result.wakeResult.failure?.code, .authorizationDenied)
+        XCTAssertEqual(result.reminderResult.failure?.code, .authorizationDenied)
+        XCTAssertFalse(service.alarmScheduled)
+        XCTAssertFalse(service.reminderScheduled)
+        XCTAssertTrue(client.requestsByIdentifier.isEmpty)
+    }
+
     func test_noAlarmFailedCancellationRemainsVisibleAndReconciliationRetriesIt() async {
         let client = FakeNotificationCenter(), environment = makeEnvironment()
+        environment.activeSessionID = "night"
         let service = makeService(client: client, environment: environment)
         _ = await service.scheduleDose2Alarm(at: environment.now.addingTimeInterval(195 * 60), dose1Time: environment.now)
         client.ignoresRemoval = true
@@ -1568,6 +1676,78 @@ final class AlarmSchedulingTests: XCTestCase {
         XCTAssertNotNil(repo.dose2Time)
     }
 
+    func testFinalWakeRelaunchSurfacesResidualNotificationAndRetryCannotRearm() async throws {
+        let storage = EventStorage.inMemory(), defaults = makeDefaults()
+        let (app, client, now) = try makeUndoFixture(storage: storage, defaults: defaults)
+        let repo = app.sessionRepository
+        let first = try XCTUnwrap(repo.dose1Time)
+        _ = await app.alarmService.scheduleDose2Alarm(at: first.addingTimeInterval(195 * 60), dose1Time: first)
+        XCTAssertFalse(client.requestsByIdentifier.isEmpty)
+        XCTAssertTrue(repo.setWakeFinalTime(now))
+        let events = repo.fetchDoseEventsForActiveSession()
+        client.ignoresRemoval = true
+        client.onAdd = { _ in XCTFail("A saved wake can only cancel reminders") }
+        let restarted = SessionRepository(storage: storage, notificationScheduler: FakeNotificationScheduler(),
+            clock: { now }, timeZoneProvider: { .current })
+        let env = app.clock
+        env.repository = restarted
+        let alarms = makeService(client: client, environment: env, defaults: defaults)
+        XCTAssertFalse(alarms.finalWakeCancellationVerified(in: restarted))
+        XCTAssertNotNil(alarms.finalWakeCancellationForRetry(in: restarted))
+        let report = await alarms.reconcileSession(restarted, reason: .appActive)
+        XCTAssertEqual(report.wakeResult.failure?.code, .verificationFailed)
+        let notice = try XCTUnwrap(alarms.finalWakeCancellationNotice)
+        XCTAssertFalse(client.requestsByIdentifier.isEmpty)
+        client.ignoresRemoval = false
+        restarted.sleepEventSaveError = "Unrelated event failed"
+        let retry = await alarms.retryFinalWakeCancellation(notice, in: restarted)
+        XCTAssertEqual(retry, .cancelled)
+        XCTAssertTrue(client.requestsByIdentifier.isEmpty)
+        XCTAssertNil(alarms.finalWakeCancellationNotice)
+        XCTAssertNil(alarms.finalWakeCancellationForRetry(in: restarted))
+        XCTAssertTrue(alarms.finalWakeCancellationVerified(in: restarted))
+        XCTAssertNil(alarms.targetWakeTime)
+        XCTAssertEqual(restarted.sleepEventSaveError, "Unrelated event failed")
+        XCTAssertEqual(restarted.fetchDoseEventsForActiveSession(), events)
+        XCTAssertEqual(restarted.finalWakeForDose1, now)
+        let removals = client.removedIdentifiers
+        let duplicate = await alarms.retryFinalWakeCancellation(notice, in: restarted)
+        XCTAssertEqual(duplicate, .notApplicable)
+        XCTAssertEqual(client.removedIdentifiers, removals)
+    }
+
+    func testFinalWakeStopsNotificationAlarmBeforeCheckInAndBlocksSnoozeAndRetry() async throws {
+        let (app, client, now) = try makeUndoFixture()
+        let repo = app.sessionRepository, alarms = app.alarmService
+        let session = try XCTUnwrap(repo.activeSessionId), first = try XCTUnwrap(repo.dose1Time)
+        let target = first.addingTimeInterval(195 * 60)
+        _ = await alarms.scheduleDose2Alarm(at: target, dose1Time: first)
+        _ = await alarms.scheduleDose2Reminders(dose1Time: first)
+        XCTAssertTrue(alarms.canStartSnooze(in: repo))
+        XCTAssertTrue(repo.logSleepEvent(eventType: "wake_temp", timestamp: now))
+        let ignored = await alarms.completeFinalWake(in: repo, sessionId: session, wakeTime: now)
+        XCTAssertEqual(ignored, .notApplicable)
+        XCTAssertTrue(alarms.alarmScheduled && alarms.reminderScheduled)
+        let events = repo.fetchDoseEventsForActiveSession()
+        XCTAssertTrue(repo.setWakeFinalTime(now))
+        XCTAssertFalse(alarms.canStartSnooze(in: repo))
+        let snoozed = await alarms.snoozeAlarm(dose1Time: first)
+        XCTAssertNil(snoozed)
+        alarms.checkForDueAlarm(now: target, repository: repo)
+        XCTAssertFalse(alarms.isAlarmRinging)
+        let result = await alarms.completeFinalWake(in: repo, sessionId: session, wakeTime: now)
+        XCTAssertEqual(result, .cancelled)
+        XCTAssertTrue(client.requestsByIdentifier.isEmpty)
+        XCTAssertNil(alarms.targetWakeTime)
+        guard case .blocked = await app.doseCoordinator.retryDose1Alarm(sessionId: session, dose1: first,
+            targetMinutes: 195) else { return XCTFail("A stale alarm action must not restart this night") }
+        XCTAssertTrue(client.requestsByIdentifier.isEmpty)
+        XCTAssertFalse(repo.checkInCompleted)
+        XCTAssertEqual(repo.fetchDoseEventsForActiveSession(), events)
+        XCTAssertNil(repo.dose2Time)
+        XCTAssertFalse(repo.dose2Skipped)
+    }
+
     func testCompletionDuringPendingReadSupersedesReconciliation() async {
         let client = FakeNotificationCenter()
         let env = makeEnvironment()
@@ -1663,6 +1843,127 @@ final class AlarmSchedulingTests: XCTestCase {
             Set(client.requestsByIdentifier.keys).intersection(AlarmService.wakeNotificationIdentifiers),
             Set(AlarmService.wakeNotificationIdentifiers)
         )
+    }
+
+    func testProtectedAlarmChoiceMigratesAndRetainsReviewedOptOutAfterRestart() async throws {
+        let env = makeEnvironment(), client = FakeNotificationCenter(), defaults = makeDefaults()
+        let storage = EventStorage.inMemory()
+        let repo = SessionRepository(storage: storage, clock: { env.now }, timeZoneProvider: { env.timeZone })
+        let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let key = "alarmService_no_alarm_session_v1", handoff = "alarmService_adoptedDose1Event"
+        defaults.set("old-session", forKey: key)
+        defaults.set("old-event", forKey: handoff)
+        let preferences = DiaryPreferences(defaults: defaults, directory: folder)
+        preferences.protectLegacyData()
+        let service = makeService(client: client, environment: env, defaults: defaults, alarmPreferences: preferences)
+        XCTAssertTrue(service.dose2RemindersDisabled(sessionId: "old-session"))
+        XCTAssertEqual(preferences.string(forKey: handoff), "old-event")
+        XCTAssertTrue(repo.setDose1Time(env.now, metadata: #"{"dose2_reminder_enabled":false}"#, reviewedAlarmChoice: true).isCommitted)
+        let id = try XCTUnwrap(repo.activeSessionId)
+        let expected = try XCTUnwrap(storage.pendingAlarmHandoff(sessionID: id)).eventID
+        env.activeSessionID = id
+        let result = await service.reconcileSession(repo, reason: .appActive)
+        XCTAssertNil(result.wakeResult.failure)
+        XCTAssertNil(try storage.pendingAlarmHandoff(sessionID: id))
+        for k in [key, handoff] {
+            XCTAssertNil(defaults.object(forKey: k))
+            let file = folder.appendingPathComponent(k)
+            XCTAssertEqual(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        }
+        let next = makeService(client: client, environment: env, defaults: defaults, alarmPreferences: preferences)
+        XCTAssertEqual(preferences.string(forKey: handoff), expected)
+        XCTAssertTrue(next.dose2RemindersDisabled(sessionId: id))
+        _ = await next.scheduleDose2Alarm(at: env.now.addingTimeInterval(3600), dose1Time: env.now)
+        _ = await next.scheduleDose2Reminders(dose1Time: env.now)
+        XCTAssertTrue(client.requestsByIdentifier.isEmpty)
+        XCTAssertTrue(next.allowDose2Reminders())
+        XCTAssertNil(try preferences.readData(forKey: key))
+    }
+
+    func testUnreadableOptOutBlocksNewSchedulingAndFailedStorageRequiresRetry() async throws {
+        let env = makeEnvironment(), client = FakeNotificationCenter(), defaults = makeDefaults()
+        let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let key = "alarmService_no_alarm_session_v1"
+        let blocked = folder.appendingPathComponent(key)
+        try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: true)
+        let preferences = DiaryPreferences(defaults: defaults, directory: folder)
+        let service = makeService(client: client, environment: env, defaults: defaults, alarmPreferences: preferences)
+        env.activeSessionID = "current"
+        let wake = await service.scheduleDose2Alarm(at: env.now.addingTimeInterval(3600), dose1Time: env.now)
+        let window = await service.scheduleDose2Reminders(dose1Time: env.now)
+        XCTAssertNotNil(wake.failure)
+        XCTAssertNotNil(window.failure)
+        XCTAssertTrue(client.requestsByIdentifier.isEmpty)
+        let result = await service.disableDose2Reminders(sessionId: "current", activeSessionId: { env.activeSessionID })
+        XCTAssertEqual(result, .unverified)
+        XCTAssertTrue(service.dose2RemindersDisabled(sessionId: "current"))
+        XCTAssertNil(defaults.object(forKey: key))
+        try FileManager.default.removeItem(at: blocked)
+        let retry = await service.reconcilePendingRequests(reason: .manualRetry)
+        XCTAssertNil(retry.wakeResult.failure)
+        XCTAssertEqual(preferences.string(forKey: key), "current")
+        XCTAssertTrue(client.requestsByIdentifier.isEmpty)
+    }
+
+    func testProtectedAlarmScheduleMigratesReconcilesAcrossTravelAndClears() async throws {
+        let client = FakeNotificationCenter()
+        let clock = makeEnvironment(timeZoneID: "America/New_York")
+        let defaults = makeDefaults()
+        let legacy = makeService(client: client, environment: clock, defaults: defaults)
+        let target = clock.now.addingTimeInterval(165 * 60)
+        guard case .scheduled = await legacy.scheduleDose2Alarm(at: target, dose1Time: clock.now) else {
+            return XCTFail("Expected the existing device schedule to verify")
+        }
+        let key = "alarmService_schedule_v1"
+        let stored = try XCTUnwrap(defaults.data(forKey: key))
+        let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let preferences = DiaryPreferences(defaults: defaults, directory: folder)
+        let next = makeService(client: client, environment: clock, defaults: defaults, alarmPreferences: preferences)
+        XCTAssertNil(defaults.object(forKey: key))
+        XCTAssertEqual(stored, preferences.data(forKey: key))
+        XCTAssertEqual(try XCTUnwrap(next.targetWakeTime).timeIntervalSince(target), 0, accuracy: 0.001)
+        XCTAssertFalse(next.alarmScheduled)
+        let file = folder.appendingPathComponent(key)
+        XCTAssertEqual(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        clock.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let report = await next.reconcilePendingRequests(reason: .timeZoneChange)
+        guard case .scheduled = report.wakeResult else { return XCTFail("Wake must reverify after travel") }
+        XCTAssertEqual(try XCTUnwrap(next.targetWakeTime).timeIntervalSince(target), 0, accuracy: 0.001)
+        XCTAssertNil(defaults.object(forKey: key))
+        XCTAssertEqual(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        let reopened = makeService(client: client, environment: clock, defaults: defaults, alarmPreferences: preferences)
+        XCTAssertEqual(try XCTUnwrap(reopened.targetWakeTime).timeIntervalSince(target), 0, accuracy: 0.001)
+        // Cancelling pending notifications alone retains the plan for retries.
+        reopened.prepareAlarmsForDataReset()
+        XCTAssertNil(reopened.targetWakeTime)
+        XCTAssertNil(preferences.data(forKey: key))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    func testProtectedLegacyWakeAndSleepPlansSurviveOnlyInExcludedFiles() throws {
+        let defaults = makeDefaults()
+        let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let preferences = DiaryPreferences(defaults: defaults, directory: folder)
+        let instant = Date().timeIntervalSince1970 + 500
+        let legacy = "alarmService_targetWakeTime"
+        defaults.set(instant, forKey: legacy)
+        XCTAssertEqual(preferences.legacyWakeTime(forKey: legacy), instant)
+        XCTAssertNil(defaults.object(forKey: legacy))
+        for key in ["sleepPlan.schedule.v1", "sleepPlan.settings.v1", "sleepPlan.tonightOverrides.v1"] {
+            let initial = Data("fictional".utf8)
+            defaults.set(initial, forKey: key)
+            XCTAssertEqual(preferences.data(forKey: key), initial)
+            XCTAssertNil(defaults.object(forKey: key))
+            XCTAssertTrue(preferences.set(Data("revised".utf8), forKey: key))
+            let file = folder.appendingPathComponent(key)
+            XCTAssertEqual(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        }
+        try preferences.clearPrivateFiles()
+        XCTAssertNil(preferences.legacyWakeTime(forKey: legacy))
     }
 
     func test_timezoneChangePreservesAbsoluteDeadlinesAndRebuildsCalendarZone() async throws {
@@ -1959,7 +2260,8 @@ final class AlarmSchedulingTests: XCTestCase {
         client: FakeNotificationCenter,
         environment: TestEnvironment,
         defaults: UserDefaults? = nil,
-        snoozeMinutes: Int = 10
+        snoozeMinutes: Int = 10,
+        alarmPreferences: DiaryPreferences? = nil
     ) -> AlarmService {
         let configuration = AlarmConfiguration(
             notificationsEnabled: true,
@@ -1976,7 +2278,14 @@ final class AlarmSchedulingTests: XCTestCase {
             defaults: defaults ?? makeDefaults(),
             nowProvider: { environment.now },
             timeZoneProvider: { environment.timeZone },
-            configurationProvider: { configuration }
+            configurationProvider: {
+                var current = configuration
+                current.notificationsEnabled = environment.notificationsEnabled
+                return current
+            },
+            alarmPreferences: alarmPreferences,
+            activeSessionIDProvider: { environment.activeSessionID },
+            repositoryProvider: { environment.repository }
         )
     }
 

@@ -24,7 +24,7 @@ final class SavedPainPatternStore: ObservableObject {
     func reloadFromPreferences() {
         loadError = nil
         entries = []
-        if let data = defaults.data(forKey: Self.key) {
+        if let data = DiaryPreferences.store(defaults).data(forKey: Self.key) {
             do { entries = try JSONDecoder().decode([PreSleepLogAnswers.PainEntry].self, from: data) }
             catch { loadError = "Saved pain patterns could not be read. Your nightly records are unchanged." }
         }
@@ -43,8 +43,7 @@ final class SavedPainPatternStore: ObservableObject {
     private func persist(_ updated: [PreSleepLogAnswers.PainEntry]) throws {
         guard loadError == nil else { throw Failure.unreadablePreferences }
         let data = try JSONEncoder().encode(updated)
-        defaults.set(data, forKey: Self.key)
-        guard defaults.data(forKey: Self.key) == data else { throw Failure.writeFailed }
+        guard DiaryPreferences.store(defaults).set(data, forKey: Self.key) else { throw Failure.writeFailed }
         entries = updated
     }
 }
@@ -102,8 +101,6 @@ class UserSettingsManager: ObservableObject {
     private var settingsCancellables = Set<AnyCancellable>()
     
     // MARK: - Appearance
-    @AppStorage("appearance_mode") var appearanceMode: AppearanceMode = .system
-    @AppStorage("high_contrast_mode") var highContrastMode: Bool = false
     @AppStorage("reduced_motion") var reducedMotion: Bool = false
     
     /// Returns true if motion should be reduced (either system or user preference)
@@ -138,11 +135,9 @@ class UserSettingsManager: ObservableObject {
     let validUndoWindowOptions: [Double] = [3.0, 5.0, 7.0, 10.0]
     
     // MARK: - Medication Settings
-    // Which medications the user takes (stored as JSON array of medication IDs)
-    @AppStorage("user_medications_json") private var userMedicationsJSON: String = ""
-    @AppStorage("default_adderall_dose") var defaultAdderallDose: Int = 10
-    @AppStorage("default_adderall_formulation") var defaultAdderallFormulation: String = "ir"
-    
+    private let medicationSelectionKey = "user_medications_json"
+    @Published private(set) var medicationSelectionFailed = false
+
     // MARK: - Event Log Cooldowns (in seconds)
     // Shorter = can log same event more frequently
     @AppStorage("cooldown_bathroom") var cooldownBathroom: Int = 30
@@ -177,7 +172,6 @@ class UserSettingsManager: ObservableObject {
     
     // MARK: - Privacy
     @AppStorage("analytics_enabled") var analyticsEnabled: Bool = false
-    @AppStorage("crash_reports_enabled") var crashReportsEnabled: Bool = true
     
     // MARK: - Diagnostic Logging
     /// Master toggle for diagnostic logging (Tier 1 + Tier 2).
@@ -250,10 +244,6 @@ class UserSettingsManager: ObservableObject {
 
         if !validUndoWindowOptions.contains(undoWindowSeconds) {
             undoWindowSeconds = 5.0
-        }
-
-        if !adderallDoseOptions.contains(defaultAdderallDose) {
-            defaultAdderallDose = 10
         }
 
         snoozeDurationMinutes = max(1, min(30, snoozeDurationMinutes))
@@ -389,41 +379,16 @@ class UserSettingsManager: ObservableObject {
         }
     }
     
-    // Computed: Color scheme
-    var colorScheme: ColorScheme? {
-        switch appearanceMode {
-        case .light: return .light
-        case .dark: return .dark
-        case .system: return nil
-        }
-    }
-    
     // MARK: - Medication Management
     
-    // Available doses for Adderall (mg)
-    let adderallDoseOptions: [Int] = [5, 10, 15, 20, 25, 30]
-    
-    // Get user's configured medications
-    var userMedications: [String] {
-        get {
-            if userMedicationsJSON.isEmpty {
-                return ["adderall_ir"] // Default to Adderall IR
-            }
-            guard let data = userMedicationsJSON.data(using: .utf8),
-                  let meds = try? JSONDecoder().decode([String].self, from: data) else {
-                return ["adderall_ir"]
-            }
-            return meds
-        }
-        set {
-            if let data = try? JSONEncoder().encode(newValue),
-               let json = String(data: data, encoding: .utf8) {
-                userMedicationsJSON = json
-                objectWillChange.send()
-            }
-        }
+    static func medicationIDs(in store: DiaryPreferences) -> [String] {
+        guard let data = store.data(forKey: "user_medications_json"),
+              let ids = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+        return ids
     }
-    
+
+    var userMedications: [String] { Self.medicationIDs(in: .store()) }
+
     func toggleMedication(_ medicationId: String) {
         var meds = userMedications
         if meds.contains(medicationId) {
@@ -431,26 +396,15 @@ class UserSettingsManager: ObservableObject {
         } else {
             meds.append(medicationId)
         }
-        userMedications = meds
+        guard let data = try? JSONEncoder().encode(meds) else {
+            medicationSelectionFailed = true
+            return
+        }
+        medicationSelectionFailed = !DiaryPreferences.store().set(data, forKey: medicationSelectionKey)
     }
     
     func hasMedication(_ medicationId: String) -> Bool {
         userMedications.contains(medicationId)
-    }
-}
-
-// MARK: - Appearance Mode
-enum AppearanceMode: String, CaseIterable {
-    case system = "System"
-    case light = "Light"
-    case dark = "Dark"
-    
-    var icon: String {
-        switch self {
-        case .system: return "circle.lefthalf.filled"
-        case .light: return "sun.max.fill"
-        case .dark: return "moon.fill"
-        }
     }
 }
 
@@ -492,7 +446,7 @@ final class SleepPlanStore: ObservableObject {
         self.repository = repository
         self.schedule = Self.loadSchedule(defaults: userDefaults)
         self.settings = Self.loadSettings(defaults: userDefaults)
-        if let data = userDefaults.data(forKey: overridesKey),
+        if let data = DiaryPreferences.store(userDefaults).data(forKey: overridesKey),
            let saved = try? JSONDecoder().decode([String: Date].self, from: data) {
             self.tonightOverrides = saved
         }
@@ -505,12 +459,12 @@ final class SleepPlanStore: ObservableObject {
 
     private func persistOverrides() {
         if let data = try? JSONEncoder().encode(tonightOverrides) {
-            defaults.set(data, forKey: overridesKey)
+            DiaryPreferences.store(defaults).set(data, forKey: overridesKey)
         }
     }
     
     private static func loadSchedule(defaults: UserDefaults) -> TypicalWeekSchedule {
-        if let data = defaults.data(forKey: "sleepPlan.schedule.v1"),
+        if let data = DiaryPreferences.store(defaults).data(forKey: "sleepPlan.schedule.v1"),
            let decoded = try? JSONDecoder().decode(TypicalWeekSchedule.self, from: data) {
             return decoded
         }
@@ -518,7 +472,7 @@ final class SleepPlanStore: ObservableObject {
     }
     
     private static func loadSettings(defaults: UserDefaults) -> SleepPlanSettings {
-        if let data = defaults.data(forKey: "sleepPlan.settings.v1"),
+        if let data = DiaryPreferences.store(defaults).data(forKey: "sleepPlan.settings.v1"),
            let decoded = try? JSONDecoder().decode(SleepPlanSettings.self, from: data) {
             return decoded
         }
@@ -536,13 +490,13 @@ final class SleepPlanStore: ObservableObject {
             return
         }
         if let data = try? JSONEncoder().encode(schedule) {
-            defaults.set(data, forKey: scheduleKey)
+            DiaryPreferences.store(defaults).set(data, forKey: scheduleKey)
         }
     }
     
     private func persistSettings() {
         if let data = try? JSONEncoder().encode(settings) {
-            defaults.set(data, forKey: settingsKey)
+            DiaryPreferences.store(defaults).set(data, forKey: settingsKey)
         }
     }
 
@@ -723,8 +677,6 @@ extension UserSettingsManager {
     /// Reset all user settings to defaults
     func resetToDefaults() {
         // Appearance
-        appearanceMode = .system
-        highContrastMode = false
         reducedMotion = false
         
         // Dose timing
@@ -744,9 +696,8 @@ extension UserSettingsManager {
         undoWindowSeconds = 5.0
         
         // Medications
-        userMedicationsJSON = ""
-        defaultAdderallDose = 10
-        defaultAdderallFormulation = "ir"
+        DiaryPreferences.store().removeObject(forKey: medicationSelectionKey)
+        medicationSelectionFailed = false
         
         // Cooldowns
         cooldownBathroom = 30
@@ -771,7 +722,7 @@ extension UserSettingsManager {
         
         // Privacy
         analyticsEnabled = false
-        crashReportsEnabled = true
+        UserDefaults.standard.removeObject(forKey: "crash_reports_enabled")
         
         #if DEBUG
         settingsManagerLog.debug("UserSettingsManager reset to defaults")

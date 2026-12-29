@@ -168,53 +168,6 @@ struct MorningCheckInDoseStatusRow: View {
     }
 }
 
-struct MorningCheckInRestedPicker: View {
-    @ObservedObject var viewModel: MorningCheckInViewModel
-
-    var body: some View {
-        Picker("Rested", selection: $viewModel.feelRested) {
-            ForEach(RestedLevel.allCases, id: \.self) { level in
-                Text(level.rawValue).tag(level)
-            }
-        }
-        .pickerStyle(.segmented)
-    }
-}
-
-struct MorningCheckInGrogginessPicker: View {
-    @ObservedObject var viewModel: MorningCheckInViewModel
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    var body: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12),
-                                 count: dynamicTypeSize.isAccessibilitySize ? 1 : GrogginessLevel.allCases.count), spacing: 12) {
-            ForEach(GrogginessLevel.allCases, id: \.self) { level in
-                Button {
-                    viewModel.grogginess = level
-                } label: {
-                    VStack(spacing: 4) {
-                        Image(systemName: level.icon)
-                            .font(.title2)
-                            .accessibilityHidden(true)
-                        Text(level.rawValue)
-                            .font(.caption2)
-                        QuestionnaireSelectionMark(isSelected: viewModel.grogginess == level)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(viewModel.grogginess == level ? Color.orange.opacity(0.2) : Color.clear)
-                    .foregroundColor(viewModel.grogginess == level ? .primary : .secondary)
-                    .cornerRadius(8)
-                }
-                .accessibilityLabel(Text("Grogginess: \(level.rawValue)"))
-                .accessibilityValue(viewModel.grogginess == level ? "Selected" : "Not selected")
-                .accessibilityAddTraits(viewModel.grogginess == level ? .isSelected : [])
-                .accessibilityIdentifier("morning-grogginess-\(level.rawValue)")
-            }
-        }
-    }
-}
-
 struct MorningCheckInCongestionPicker: View {
     @ObservedObject var viewModel: MorningCheckInViewModel
 

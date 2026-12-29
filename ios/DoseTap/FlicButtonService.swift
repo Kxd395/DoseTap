@@ -66,7 +66,7 @@ final class FlicButtonService: ObservableObject {
             case .undo: return "Undo Last"
             case .logBathroom: return "Log Bathroom"
             case .logLightsOut: return "Log Lights Out"
-            case .logWake: return "Log Wake Up"
+            case .logWake: return "Confirm Wake Up in DoseTap"
             case .skip: return "Skip Dose"
             case .none: return "Do Nothing"
             }
@@ -158,7 +158,10 @@ final class FlicButtonService: ObservableObject {
             return handleLogEvent("lights_out", gesture: gesture)
 
         case .logWake:
-            return handleLogEvent("wake_final", gesture: gesture)
+            // A button gesture cannot confirm the end of a night or verify its alarm cleanup.
+            provideHapticFeedback(.error)
+            return FlicActionResult(gesture: gesture, action: .logWake, success: false,
+                message: "Tap Wake Up in Tonight to confirm your final wake.", canUndo: false)
 
         case .skip:
             return await handleSkip(gesture: gesture)

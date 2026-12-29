@@ -15,6 +15,7 @@ final class SupplyReminderService: ObservableObject {
 
     @Published private(set) var backup: SupplyBackup?
     @Published private(set) var estimate: SupplyEstimate?
+    @Published private(set) var doseHistoryUnavailable = false
     @Published private(set) var status = "Not checked"
     @Published private(set) var followUpStatus: String?
     @Published private(set) var suggestedEarlierCallByDay: String?
@@ -133,6 +134,12 @@ final class SupplyReminderService: ObservableObject {
         }
     }
 
+    private struct DeliveryHistoryReadError: LocalizedError {
+        var errorDescription: String? {
+            "Could not read dose history to update the reminder. Delivery was not saved. Retry or save without moving the reminder."
+        }
+    }
+
     func recordDeliveryArrived(count: Int, receivedAt: Date, updateReminderToSuggested: Bool = false) async -> Bool {
         let currentNow = now()
         let zone = timeZone()
@@ -142,8 +149,16 @@ final class SupplyReminderService: ObservableObject {
             let receivedDay = min(calendar.startOfDay(for: receivedAt), currentNow)
             try value.recordDeliveryArrived(count: count, receivedAt: receivedDay, recordedAt: currentNow, now: currentNow)
             if updateReminderToSuggested {
-                let today = SupplyCivilDay.dayString(for: currentNow, in: zone)
-                let nights = (try? repository.supplyNightDoseRecords()) ?? []
+                let today = SupplyCivilDay.dosingNightDay(for: currentNow, in: zone)
+                // Without an effective plan this is a stock-only save. A requested
+                // forecast with a plan must read history before committing either change.
+                guard value.activeDosePlan(on: today)?.isValid == true else { return }
+                let nights: [SupplyNightDoseRecord]
+                do {
+                    nights = try repository.supplyNightDoseRecords()
+                } catch {
+                    throw DeliveryHistoryReadError()
+                }
                 let lead = value.reminder?.current.leadDays ?? SupplyEstimateEngine.defaultLeadDays
                 let updatedEst = SupplyEstimateEngine.estimate(supply: value, nightRecords: nights, todayDay: today, now: currentNow, leadDays: lead, timeZone: zone)
                 if updatedEst.status == .available, let parts = SupplyCivilDay.dateComponents(from: updatedEst.callByDay) {
@@ -271,6 +286,13 @@ final class SupplyReminderService: ObservableObject {
         status = "Checking reminder…"
         backup = nil
         estimate = nil
+        doseHistoryUnavailable = false
+        var earlierDateCheckFailed = false
+        defer {
+            if earlierDateCheckFailed {
+                status += " Could not read dose history to check for an earlier call-by date. Retry scheduling."
+            }
+        }
         do {
             let loaded = try repository.loadSupply()
             backup = loaded
@@ -279,7 +301,8 @@ final class SupplyReminderService: ObservableObject {
             let currentNow = now()
             let todayDay = SupplyCivilDay.dosingNightDay(for: currentNow, in: zone)
             let lead = loaded.reminder?.current.leadDays ?? SupplyEstimateEngine.defaultLeadDays
-            if let nightRecords = try? repository.supplyNightDoseRecords() {
+            do {
+                let nightRecords = try repository.supplyNightDoseRecords()
                 estimate = SupplyEstimateEngine.estimate(
                     supply: loaded,
                     nightRecords: nightRecords,
@@ -288,13 +311,25 @@ final class SupplyReminderService: ObservableObject {
                     leadDays: lead,
                     timeZone: zone
                 )
+            } catch {
+                doseHistoryUnavailable = true
+                if let entry = loaded.reminder?.current, entry.enabled, entry.handledAt == nil {
+                    if entry.mode == .beforeRunningOut {
+                        // Neither the call-by date nor its follow-up can be recomputed safely.
+                        status = "Needs attention. Could not read dose history. Reminder and follow-up were not verified. Retry scheduling."
+                        return
+                    }
+                    earlierDateCheckFailed = true
+                }
             }
             let wf = loaded.refillWorkflow
 
             guard let entry = loaded.reminder?.current else {
                 cancelPending()
                 client.removeDeliveredNotifications(withIdentifiers: [Self.requestID])
-                status = "Disabled — no reminder set"
+                status = doseHistoryUnavailable
+                    ? "No reminder set. Cannot estimate a date because dose history is unavailable. Retry reading history."
+                    : "Disabled. No reminder set."
                 await reconcileFollowUp(
                     backup: loaded,
                     primaryFireDate: nil,
@@ -309,7 +344,10 @@ final class SupplyReminderService: ObservableObject {
             guard entry.enabled, entry.handledAt == nil else {
                 client.removePendingRequests(withIdentifiers: [Self.requestID])
                 client.removeDeliveredNotifications(withIdentifiers: [Self.requestID])
-                status = entry.handledAt == nil ? "Disabled" : "Handled — acknowledged in DoseTap"
+                status = entry.handledAt == nil ? "Disabled" : "Handled. Acknowledged in DoseTap"
+                if doseHistoryUnavailable {
+                    status += ". Cannot estimate a date because dose history is unavailable. Retry reading history."
+                }
                 await reconcileFollowUp(
                     backup: loaded,
                     primaryFireDate: nil,
@@ -319,6 +357,13 @@ final class SupplyReminderService: ObservableObject {
                     generation: generation,
                     requestPermission: requestPermission
                 )
+                return
+            }
+            if entry.mode == .beforeRunningOut && estimate?.status != .available {
+                cancelPending()
+                status = "Needs attention. Check your supply and prescribed amounts to estimate a reminder date."
+                await reconcileFollowUp(backup: loaded, primaryFireDate: nil, hour: entry.hour, minute: entry.minute,
+                                        zone: zone, generation: generation, requestPermission: requestPermission)
                 return
             }
             guard let resolved = resolveFireDate(for: entry, estimate: estimate, zone: zone) else {
@@ -423,49 +468,51 @@ final class SupplyReminderService: ObservableObject {
     ) async {
         let currentNow = now()
         let wf = backup.refillWorkflow
-        let targetDate: Date?
+        let targetDay: String?
         let kind: String
 
-        if wf?.phase == .deliveryExpected, let expectedDay = wf?.expectedDeliveryDay,
-           let nextDay = SupplyCivilDay.addDays(1, to: expectedDay),
-           let fire = civilFireDate(day: nextDay, hour: hour, minute: minute, zone: zone),
-           fire > currentNow {
-            targetDate = fire
+        if wf?.phase == .deliveryExpected, let expectedDay = wf?.expectedDeliveryDay {
+            targetDay = SupplyCivilDay.addDays(1, to: expectedDay)
             kind = "late_delivery"
         } else if let primary = primaryFireDate,
                   wf?.phase != .called && wf?.phase != .deliveryExpected {
             let primaryDay = SupplyCivilDay.dayString(for: primary, in: zone)
-            if let plusTwo = SupplyCivilDay.addDays(2, to: primaryDay),
-               let fire = civilFireDate(day: plusTwo, hour: hour, minute: minute, zone: zone),
-               fire > currentNow {
-                targetDate = fire
-                kind = "call_followup"
-            } else {
-                targetDate = nil
-                kind = ""
-            }
+            targetDay = SupplyCivilDay.addDays(2, to: primaryDay)
+            kind = "call_followup"
         } else {
-            targetDate = nil
-            kind = ""
+            cancelFollowUp()
+            return
         }
 
-        guard let followUpDate = targetDate else {
+        guard let targetDay, let followUpDate = civilFireDate(day: targetDay, hour: hour, minute: minute, zone: zone) else {
             cancelFollowUp()
-            followUpStatus = nil
+            followUpStatus = "Needs attention: this follow-up time does not exist. Choose another reminder time."
+            return
+        }
+        guard followUpDate > currentNow else {
+            cancelFollowUp()
             return
         }
 
         var authorization = await client.authorizationStatus()
         guard stillCurrent(generation) else { return }
         if authorization == .notDetermined && requestPermission {
-            _ = try? await client.requestAuthorization(options: [.alert, .sound])
+            do {
+                _ = try await client.requestAuthorization(options: [.alert, .sound])
+            } catch {
+                guard stillCurrent(generation) else { return }
+                cancelFollowUp()
+                followUpStatus = "Needs attention: could not request permission for the follow-up. Retry scheduling."
+                return
+            }
             guard stillCurrent(generation) else { return }
             authorization = await client.authorizationStatus()
             guard stillCurrent(generation) else { return }
         }
         guard authorization == .authorized || authorization == .provisional || authorization == .ephemeral else {
             cancelFollowUp()
-            followUpStatus = nil
+            needsSettings = authorization == .denied
+            followUpStatus = "Needs attention: allow notifications to schedule the follow-up."
             return
         }
 
@@ -481,17 +528,36 @@ final class SupplyReminderService: ObservableObject {
         content.userInfo = ["supplyFollowUpKind": kind]
         let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
         let request = UNNotificationRequest(identifier: Self.followUpRequestID, content: content, trigger: trigger)
-        client.removePendingRequests(withIdentifiers: [Self.followUpRequestID])
-        try? await client.add(request)
+        var pending = await client.pendingRequests()
         guard stillCurrent(generation) else { return }
+        if !pending.contains(where: { matches($0, expected: request, fireDate: followUpDate) }) {
+            client.removePendingRequests(withIdentifiers: [Self.followUpRequestID])
+            do {
+                try await client.add(request)
+            } catch {
+                guard stillCurrent(generation) else { return }
+                cancelFollowUp()
+                followUpStatus = "Needs attention: could not schedule the follow-up. Retry scheduling."
+                return
+            }
+            guard stillCurrent(generation) else { return }
+            pending = await client.pendingRequests()
+            guard stillCurrent(generation) else { return }
+            guard pending.contains(where: { matches($0, expected: request, fireDate: followUpDate) }) else {
+                cancelFollowUp()
+                followUpStatus = "Needs attention: iOS did not confirm the follow-up. Retry scheduling."
+                return
+            }
+        }
         followUpStatus = kind == "late_delivery"
             ? "Late-delivery follow-up: \(followUpDate.formatted(date: .abbreviated, time: .shortened))"
             : "Follow-up if uncalled: \(followUpDate.formatted(date: .abbreviated, time: .shortened))"
     }
 
     private func matches(_ actual: UNNotificationRequest, expected: UNNotificationRequest, fireDate: Date) -> Bool {
-        guard actual.identifier == Self.requestID,
-              actual.content.userInfo["supplyRevision"] as? String == expected.content.userInfo["supplyRevision"] as? String,
+        let key = expected.identifier == Self.requestID ? "supplyRevision" : "supplyFollowUpKind"
+        guard actual.identifier == expected.identifier,
+              let value = expected.content.userInfo[key] as? String, actual.content.userInfo[key] as? String == value,
               actual.content.body == expected.content.body,
               let trigger = actual.trigger as? UNCalendarNotificationTrigger,
               let expectedTrigger = expected.trigger as? UNCalendarNotificationTrigger,

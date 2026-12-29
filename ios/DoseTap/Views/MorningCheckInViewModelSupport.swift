@@ -129,9 +129,9 @@ extension MorningCheckInViewModel {
 
     /// Reloads dose state after an out-of-band dose editor save without falsely marking
     /// the morning questionnaire answers dirty.
-    func reloadAfterDoseEditorSave(feedback: String, using sessionRepo: SessionRepository? = nil) {
+    func reloadAfterDoseEditorSave(result: DoseActionCoordinator.ActionResult, using sessionRepo: SessionRepository? = nil) {
         retryDoseReview(using: sessionRepo)
-        doseOrderFeedback = feedback
+        doseOrderFeedback = DoseActionResultPresentation(result: result).feedback
     }
 
     /// Nil means no medication action was selected, not a fabricated commit receipt.

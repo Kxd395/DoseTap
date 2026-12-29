@@ -13,7 +13,7 @@ The person records Dose 1 and Dose 2, can log events such as a bathroom visit or
 
 Apple Watch can write sleep information to Apple Health. With the person's permission, DoseTap reads the available sleep records through Apple's HealthKit interface. Apple Health is the integration point: records can also come from other supported apps or devices, so an Apple Health value is not necessarily an Apple Watch-only measurement.
 
-Supported context includes heart rate, respiratory rate, heart-rate variability and resting heart rate when those records are available. Dose logging and check-ins can continue without wearable data. Missing measurements remain unavailable.
+Alongside sleep analysis, DoseTap can read heart rate, respiratory rate, heart rate variability, resting heart rate, blood oxygen, sleeping wrist temperature and breathing disturbances when available. It requests no write access. Dose logging and check-ins work without wearable data. Missing measurements remain unavailable.
 
 ## Which time means what?
 

@@ -103,12 +103,16 @@ extension SessionRepository {
     }
 
     /// Delete a sleep event by ID
-    public func deleteSleepEvent(id: String) {
+    @discardableResult
+    public func deleteSleepEvent(id: String) -> Bool {
         // Get event type before deleting (for diagnostic logging)
         let events = storage.fetchSleepEvents(forSession: currentSessionKey)
         let eventType = events.first(where: { $0.id == id })?.eventType ?? "unknown"
 
-        storage.deleteSleepEvent(id: id)
+        guard storage.deleteSleepEvent(id: id, recordCloudKitDeletion: true) else {
+            sleepEventSaveError = Self.eventDeletionFailure
+            return false
+        }
 
         // Diagnostic logging (Tier 2: Session Context)
         Task {
@@ -119,6 +123,7 @@ extension SessionRepository {
             )
         }
 
-        sessionDidChange.send()
+        refreshAfterSleepEventDeletion()
+        return true
     }
 }

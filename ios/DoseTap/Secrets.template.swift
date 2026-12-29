@@ -35,7 +35,11 @@ struct Secrets {
     // MARK: - API Configuration
     
     /// DoseTap API Base URL (if applicable)
+    #if DOSETAP_IPHONE_ONLY
+    static let apiBaseURL = ""
+    #else
     static let apiBaseURL = "https://api.dosetap.com"
+    #endif
     
     /// API Key for DoseTap backend (if applicable)
     static let apiKey = "YOUR_API_KEY"

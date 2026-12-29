@@ -10,6 +10,7 @@ let appLogger = Logger(subsystem: "com.dosetap.app", category: "UI")
 @MainActor
 class EventLogger: ObservableObject {
     static let shared = EventLogger()
+    static var finalWakeCooldown: TimeInterval { UserSettingsManager.shared.cooldown(for: "wake_final") }
     
     @Published var events: [LoggedEvent] = []
     @Published var cooldowns: [String: Date] = [:]
@@ -57,10 +58,18 @@ class EventLogger: ObservableObject {
         let now = clock(), key = Self.canonicalEventType(name)
         if let end = cooldowns[key], now < end { return false }
         let id = UUID(), identity = sessionRepo.currentSessionIdString()
+        let generation = sessionRepo.dataResetGeneration
+        let isFinalWake = Self.canonicalEventType(eventTypeOverride ?? key) == "wake_final"
+        func isCurrent(_ logger: EventLogger) -> Bool {
+            logger.sessionRepo.currentSessionIdString() == identity && logger.sessionRepo.dataResetGeneration == generation
+        }
         func failed(_ logger: EventLogger) -> Bool {
-            if logger.sessionRepo.currentSessionIdString() != identity {
+            if !isCurrent(logger) {
                 logger.retryWrite = nil
                 logger.saveError = "Session changed. \(name) at \(now.formatted(date: .abbreviated, time: .shortened)) was not saved. Review it in History."
+            } else if isFinalWake {
+                // A generic retry cannot repeat the confirmation and verified alarm cleanup.
+                logger.saveError = "Wake Up was not saved. Confirm Wake Up again in Tonight."
             } else {
                 logger.saveError = "\(name) not saved. Retry keeps the original time."
             }
@@ -68,7 +77,7 @@ class EventLogger: ObservableObject {
         }
         func commit(_ logger: EventLogger) -> Bool {
             if persist {
-                guard logger.sessionRepo.currentSessionIdString() == identity else { return failed(logger) }
+                guard isCurrent(logger) else { return failed(logger) }
                 guard logger.sessionRepo.insertSleepEvent(id: id.uuidString, eventType: eventTypeOverride ?? key,
                     timestamp: now, colorHex: color.toHex(), notes: notes, expectedSessionId: identity) else { return failed(logger) }
             }
@@ -79,7 +88,7 @@ class EventLogger: ObservableObject {
             return true
         }
         if commit(self) { return true }
-        if sessionRepo.currentSessionIdString() == identity {
+        if !isFinalWake && isCurrent(self) {
             retryWrite = { [weak self] in guard let self else { return }; _ = commit(self) }
         }
         return false
@@ -106,9 +115,11 @@ class EventLogger: ObservableObject {
     }
     
     /// Delete a specific event by ID
-    func deleteEvent(id: UUID) {
+    @discardableResult
+    func deleteEvent(id: UUID) -> Bool {
+        guard sessionRepo.deleteSleepEvent(id: id.uuidString) else { return false }
         events.removeAll { $0.id == id }
-        sessionRepo.deleteSleepEvent(id: id.uuidString)
+        return true
     }
 
     /// Delete a specific event and return a snapshot that can be used to restore it
@@ -140,7 +151,8 @@ class EventLogger: ObservableObject {
             return nil
         }
 
-        deleteEvent(id: id)
+        // Final wake changes must use the history editor's reminder review.
+        guard EventType(eventType) != .wakeFinal, deleteEvent(id: id) else { return nil }
 
         return DeletedEventSnapshot(
             id: id.uuidString,

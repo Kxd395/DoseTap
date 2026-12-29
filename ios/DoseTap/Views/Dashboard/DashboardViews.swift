@@ -424,12 +424,18 @@ struct DashboardTabView: View {
                 DashboardIntegrationsCard(states: model.integrationStates)
                 NavigationLink("Review provider-to-session matches") { ProviderSessionAssociationView(model: model) }
                     .accessibilityIdentifier("dashboard-provider-match-open")
+                #if DOSETAP_IPHONE_ONLY
+                DisclosureGroup("Storage & recovery") {
+                    Text(AppPrivacySummaryCopy.recoveryNotice)
+                }
+                #else
                 DisclosureGroup("Storage & iPad access") {
                     Text(cloudSync.cloudSyncAvailableInBuild
                         ? "This validation build has experimental cloud sync. Complete cross-device record coverage and conflict handling remain under review."
                         : "DoseTap records are stored locally. Automatic DoseTap iCloud sync is disabled. Use the explicit nearby transfer in Settings to update an iPad review snapshot.")
                     Text("Apple Health syncing, device backups, and files saved to iCloud Drive are separate. An exported file is a review snapshot, not a live dashboard or full-app restore.")
                 }
+                #endif
                 DisclosureGroup("Colors & missing data") { Text(palette.legend) }
                 DashboardCapturedMetricsCard(categories: model.metricsCatalog)
             }.padding().padding(.bottom, 90)

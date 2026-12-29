@@ -2,10 +2,11 @@ import SwiftUI
 import DoseCore
 
 private enum OpenBottleChoice: String, CaseIterable, Identifiable {
-    case full, threeQuarters, half, quarter, exact, notSure, none
+    case unanswered, full, threeQuarters, half, quarter, exact, notSure, none
     var id: String { rawValue }
     var title: String {
         switch self {
+        case .unanswered: return "Choose level"
         case .full: return "Full"
         case .threeQuarters: return "About ¾"
         case .half: return "½"
@@ -17,30 +18,41 @@ private enum OpenBottleChoice: String, CaseIterable, Identifiable {
     }
 }
 
+struct SupplyPlanDraft {
+    var first = ""
+    var second = ""
+    var singleDose = false
+
+    var isDeferred: Bool { first.isEmpty && second.isEmpty && !singleDose }
+    var amounts: (first: Int, second: Int)? {
+        guard let d1 = parseGramsToMg(first), (250...9_000).contains(d1) else { return nil }
+        if singleDose { return (d1, 0) }
+        guard let d2 = parseGramsToMg(second), (1...9_000).contains(d2) else { return nil }
+        return (d1, d2)
+    }
+}
+
 struct SupplyCheckSheet: View {
     var onSaved: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var service = SupplyReminderService.shared
 
     @State private var source: SupplyBackup?
-    @State private var sealedCount = 2
+    @State private var sealedCount: Int?
     @State private var sealedNotSure = false
-    @State private var openChoice: OpenBottleChoice = .half
+    @State private var openChoice: OpenBottleChoice = .unanswered
     @State private var exactGramsText = ""
     @State private var includeOpenedDate = false
     @State private var openedDate = Date()
-    @State private var dose1Mg = 4_500
-    @State private var hasDose2 = true
-    @State private var dose2Mg = 4_500
+    @State private var prescription = SupplyPlanDraft()
     @State private var planEffectiveDate = Date()
     @State private var error: String?
     @State private var checkID = UUID()
     @State private var planID = UUID()
 
-    private let doseStepsMg: [Int] = stride(from: 250, through: 9_000, by: 250).map { $0 }
-
     private var openLevel: SupplyOpenBottleLevel? {
         switch openChoice {
+        case .unanswered: return nil
         case .none: return SupplyOpenBottleLevel.none
         case .full: return .full
         case .threeQuarters: return .threeQuarters
@@ -53,12 +65,15 @@ struct SupplyCheckSheet: View {
         }
     }
 
-    private var nightlyMg: Int {
-        dose1Mg + (hasDose2 ? dose2Mg : 0)
+    private var canSave: Bool {
+        source != nil && (sealedNotSure || (0...100).contains(sealedCount ?? -1)) && openLevel != nil &&
+            (prescription.isDeferred || prescription.amounts != nil)
     }
 
     private var previewSummary: String {
-        let sealedText = sealedNotSure ? "sealed not sure" : "\(sealedCount) sealed"
+        guard canSave else { return "Check the bottle counts, open level and prescribed amounts." }
+        let count = sealedNotSure ? 0 : (sealedCount ?? 0)
+        let sealedText = sealedNotSure ? "sealed not sure" : "\(count) sealed"
         let openMg = openLevel?.knownMg
         let openText: String
         switch openChoice {
@@ -67,9 +82,10 @@ struct SupplyCheckSheet: View {
         default:
             openText = openMg.map { "about \(supplyGrams($0)) open" } ?? "enter exact grams"
         }
-        let knownTotalMg = (sealedNotSure ? 0 : sealedCount * SupplyQuantity.xywavBottleMg) + (openMg ?? 0)
-        guard nightlyMg > 0 else { return "\(sealedText) · \(openText)" }
-        let nights = knownTotalMg / nightlyMg
+        let knownTotalMg = count * SupplyQuantity.xywavBottleMg + (openMg ?? 0)
+        guard let amounts = prescription.amounts, knownTotalMg > 0 || (!sealedNotSure && openChoice != .notSure)
+        else { return "\(sealedText) · \(openText)" }
+        let nights = knownTotalMg / (amounts.first + amounts.second)
         let prefix = (sealedNotSure || openChoice == .notSure) ? "at least " : "about "
         return "\(sealedText) + \(openText) = \(prefix)\(supplyGrams(knownTotalMg)) · \(prefix)\(nights) nights"
     }
@@ -77,12 +93,20 @@ struct SupplyCheckSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Text("Use only for XYWAV 0.5 g/mL in 180 mL bottles. Check your label. A full sealed bottle contains 90 g in total.")
+                        .font(.footnote)
+                        .accessibilityIdentifier("supply-check-product-scope")
+                }
                 Section("Sealed bottles you can count") {
                     Toggle("Not sure how many sealed", isOn: $sealedNotSure)
                         .accessibilityIdentifier("supply-check-sealed-not-sure")
                     if !sealedNotSure {
-                        Stepper("Sealed bottles: \(sealedCount)", value: $sealedCount, in: 0...100)
-                            .accessibilityIdentifier("supply-check-sealed-count")
+                        Picker("Sealed bottles", selection: $sealedCount) {
+                            Text("Choose count").tag(nil as Int?)
+                            ForEach(0...100, id: \.self) { Text("\($0)").tag(Optional($0)) }
+                        }
+                        .accessibilityIdentifier("supply-check-sealed-count")
                     }
                 }
 
@@ -106,11 +130,11 @@ struct SupplyCheckSheet: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else if openChoice == .notSure {
-                        Text("Marked not sure: won't be counted toward your call-by date, so the estimate stays safe and says \"at least\".")
+                        Text("An unknown open amount is excluded from the estimate.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    if openChoice != .none {
+                    if openLevel?.hasOpenBottle == true {
                         Toggle("I know when it was opened (optional)", isOn: $includeOpenedDate)
                         if includeOpenedDate {
                             DatePicker("Opened on", selection: $openedDate, in: ...Date(), displayedComponents: .date)
@@ -119,29 +143,30 @@ struct SupplyCheckSheet: View {
                 }
 
                 Section("Your plan for the estimate") {
-                    Picker("Dose 1", selection: $dose1Mg) {
-                        ForEach(doseStepsMg, id: \.self) { mg in
-                            Text(supplyGrams(mg)).tag(mg)
-                        }
-                    }
-                    .accessibilityIdentifier("supply-check-dose1")
-
-                    Toggle("Second dose (Dose 2)", isOn: $hasDose2)
-                        .accessibilityIdentifier("supply-check-has-dose2")
-
-                    if hasDose2 {
-                        Picker("Dose 2", selection: $dose2Mg) {
-                            ForEach(doseStepsMg, id: \.self) { mg in
-                                Text(supplyGrams(mg)).tag(mg)
-                            }
-                        }
-                        .accessibilityIdentifier("supply-check-dose2")
+                    Text("Enter the amounts on your prescription. Leave both blank to save only the bottle check and keep any saved plan.")
+                        .font(.footnote)
+                    LabeledContent("Dose 1 (grams)") {
+                        TextField("Dose 1 (grams)", text: $prescription.first, prompt: Text("Amount"))
+                            .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+                            .accessibilityIdentifier("supply-check-dose1")
                     }
 
-                    DatePicker("Plan effective from", selection: $planEffectiveDate, in: ...Date(), displayedComponents: .date)
-                    Text("Nightly total: \(supplyGrams(nightlyMg)). Estimates only — never changes your prescription or logs a dose.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Toggle("Only one dose prescribed", isOn: $prescription.singleDose)
+                        .accessibilityIdentifier("supply-check-single-dose")
+
+                    if !prescription.singleDose {
+                        LabeledContent("Dose 2 (grams)") {
+                            TextField("Dose 2 (grams)", text: $prescription.second, prompt: Text("Amount"))
+                                .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+                                .accessibilityIdentifier("supply-check-dose2")
+                        }
+                    }
+
+                    if let amounts = prescription.amounts {
+                        DatePicker("Plan effective from", selection: $planEffectiveDate, in: ...Date(), displayedComponents: .date)
+                        Text("Nightly total for this estimate only · \(supplyGrams(amounts.first + amounts.second))")
+                            .font(.caption)
+                    }
                 }
 
                 Section {
@@ -150,7 +175,7 @@ struct SupplyCheckSheet: View {
                         .accessibilityIdentifier("supply-check-preview")
                     Button("Save supply check") { save() }
                         .accessibilityIdentifier("supply-check-save")
-                        .disabled(service.isBusy || source == nil || openLevel == nil)
+                        .disabled(service.isBusy || !canSave)
                     if let error {
                         Text(error).font(.caption).foregroundStyle(.secondary)
                     }
@@ -172,21 +197,16 @@ struct SupplyCheckSheet: View {
         do {
             let loaded = try SessionRepository.shared.loadSupply()
             source = loaded
-            if let sealed = loaded.effectiveSealedBottleCount {
-                sealedCount = sealed
-                sealedNotSure = false
-            } else {
-                sealedCount = 0
-                sealedNotSure = false
+            sealedCount = loaded.effectiveSealedBottleCount.flatMap { (0...100).contains($0) ? $0 : nil }
+            if let plan = loaded.activeDosePlan(on: SupplyCivilDay.dayString(for: Date())) {
+                prescription.first = String(Double(plan.dose1Mg) / 1000)
+                prescription.singleDose = plan.dose2Mg == 0
+                prescription.second = plan.dose2Mg == 0 ? "" : String(Double(plan.dose2Mg) / 1000)
             }
-            if let plan = loaded.currentDosePlan {
-                dose1Mg = plan.dose1Mg
-                hasDose2 = plan.dose2Mg > 0
-                dose2Mg = plan.dose2Mg > 0 ? plan.dose2Mg : 4_500
-            }
-            if let latest = loaded.latestShelfCheck {
-                sealedNotSure = latest.sealedBottleCount == nil
-                if let c = latest.sealedBottleCount { sealedCount = c }
+            sealedNotSure = loaded.latestShelfCheck != nil && loaded.latestShelfCheck?.sealedBottleCount == nil
+            let latestQuantity = loaded.quantityEntries?.filter { $0.voidedAt == nil }.map(\.recordedAt).max()
+            if let latest = loaded.latestShelfCheck, latest.recordedAt >= (loaded.activeBottleStart?.recordedAt ?? .distantPast),
+               latest.recordedAt >= (latestQuantity ?? .distantPast) {
                 switch latest.openBottle {
                 case .none: openChoice = .none
                 case .full: openChoice = .full
@@ -212,8 +232,6 @@ struct SupplyCheckSheet: View {
                 } else {
                     openChoice = .notSure
                 }
-            } else {
-                openChoice = .none
             }
         } catch {
             self.error = "Supply could not be read. Close and retry; nothing was saved."
@@ -221,7 +239,7 @@ struct SupplyCheckSheet: View {
     }
 
     private func save() {
-        guard let level = openLevel else { return }
+        guard canSave, let level = openLevel else { return }
         let now = Date()
         let day = SupplyCivilDay.dayString(for: now)
         let planDay = SupplyCivilDay.dayString(for: planEffectiveDate)
@@ -234,15 +252,14 @@ struct SupplyCheckSheet: View {
             openBottle: level,
             openBottleOpenedAt: (includeOpenedDate && level.hasOpenBottle) ? min(openedDate, now) : nil
         )
-        let plan = SupplyDosePlanEntry(
-            id: planID,
-            dose1Mg: dose1Mg,
-            dose2Mg: hasDose2 ? dose2Mg : 0,
-            effectiveDay: planDay,
-            recordedAt: now
-        )
+        let plan = prescription.amounts.flatMap { amounts -> SupplyDosePlanEntry? in
+            let saved = source?.activeDosePlan(on: planDay)
+            if saved?.dose1Mg == amounts.first && saved?.dose2Mg == amounts.second { return nil }
+            return SupplyDosePlanEntry(id: planID, dose1Mg: amounts.first, dose2Mg: amounts.second, effectiveDay: planDay, recordedAt: now)
+        }
         Task {
             let ok = await service.change { value in
+                guard value == source else { throw SupplyV4Error.conflict }
                 try value.recordShelfCheck(check, plan: plan, now: now)
             }
             if ok {
@@ -260,8 +277,8 @@ struct SupplyLossSheet: View {
     @ObservedObject private var service = SupplyReminderService.shared
 
     @State private var kind: SupplyLossKind = .bottleSpill
-    @State private var bottleCount = 1
-    @State private var gramsText = "4.5"
+    @State private var bottleCount = 0
+    @State private var gramsText = ""
     @State private var selectedReason = "Spilled while measuring"
     @State private var occurredAt = Date()
     @State private var lossID = UUID()
@@ -277,6 +294,7 @@ struct SupplyLossSheet: View {
 
     private var parsedAmountMg: Int? {
         if kind == .damagedSealedBottle {
+            guard bottleCount > 0 else { return nil }
             return bottleCount * SupplyQuantity.xywavBottleMg
         }
         guard let mg = parseGramsToMg(gramsText), mg > 0 else { return nil }
@@ -295,19 +313,12 @@ struct SupplyLossSheet: View {
                     .accessibilityIdentifier("supply-loss-kind")
 
                     if kind == .damagedSealedBottle {
-                        Stepper("Sealed bottles lost: \(bottleCount)", value: $bottleCount, in: 1...100)
+                        Stepper(bottleCount == 0 ? "Choose bottles lost" : "Sealed bottles lost: \(bottleCount)", value: $bottleCount, in: 0...100)
                             .accessibilityIdentifier("supply-loss-bottle-count")
                     } else {
                         TextField("Amount lost (grams)", text: $gramsText)
                             .keyboardType(.decimalPad)
                             .accessibilityIdentifier("supply-loss-grams")
-                        HStack(spacing: 8) {
-                            ForEach(["2.25", "3", "4.5", "9"], id: \.self) { preset in
-                                Button("\(preset) g") { gramsText = preset }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                            }
-                        }
                     }
                 }
 
@@ -422,6 +433,7 @@ struct CorrectOpeningDateSheet: View {
 func parseGramsToMg(_ raw: String) -> Int? {
     let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
     guard !normalized.isEmpty,
+          normalized.components(separatedBy: ".").dropFirst().allSatisfy({ (1...3).contains($0.count) }),
           normalized.allSatisfy({ "0123456789.".contains($0) }),
           normalized.filter({ $0 == "." }).count <= 1,
           let value = Decimal(string: normalized),
@@ -479,7 +491,7 @@ struct SupplyExpectedDeliverySheet: View {
 struct SupplyDeliveryArrivedSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var service = SupplyReminderService.shared
-    @State private var count = 3
+    @State private var count = 0
     @State private var receivedAt = Date()
     @State private var updateReminder = true
     @State private var error: String?
@@ -488,7 +500,7 @@ struct SupplyDeliveryArrivedSheet: View {
         NavigationStack {
             Form {
                 Section("Delivery arrived") {
-                    Stepper("Bottles received: \(count)", value: $count, in: 1...100)
+                    Stepper(count == 0 ? "Choose bottles received" : "Bottles received: \(count)", value: $count, in: 0...100)
                         .accessibilityIdentifier("supply-arrived-count")
                     DatePicker("Received on", selection: $receivedAt, in: ...Date(), displayedComponents: .date)
                     Toggle("Move call-by reminder to match new stock", isOn: $updateReminder)
@@ -496,6 +508,7 @@ struct SupplyDeliveryArrivedSheet: View {
                 }
                 Section {
                     Button("Confirm delivery arrived") {
+                        guard count > 0 else { return }
                         Task {
                             let ok = await service.recordDeliveryArrived(
                                 count: count,
@@ -506,7 +519,7 @@ struct SupplyDeliveryArrivedSheet: View {
                         }
                     }
                     .accessibilityIdentifier("supply-arrived-save")
-                    .disabled(service.isBusy)
+                    .disabled(service.isBusy || count == 0)
                     if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
                 }
             }

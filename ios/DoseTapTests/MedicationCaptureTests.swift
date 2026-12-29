@@ -9,6 +9,35 @@ final class MedicationCaptureTests: XCTestCase {
     private func repository(_ storage: EventStorage) -> SessionRepository {
         SessionRepository(storage: storage, clock: { self.now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
     }
+    func testBrandAndGenericNearTheSameTimeRequireExplicitReviewInEitherOrder() throws {
+        for (first, second) in [("provigil", "modafinil"), ("modafinil", "provigil"),
+                                ("nuvigil", "armodafinil"), ("armodafinil", "nuvigil")] {
+            let storage = EventStorage.inMemory()
+            let repo = repository(storage)
+            let amount = first == "provigil" || first == "modafinil" ? 100 : 150
+            let earlier = now.addingTimeInterval(-299)
+            let pending = PendingMedicationEntry(medication: try XCTUnwrap(MedicationConfig.type(for: first)),
+                                                 doseMg: amount, takenAt: earlier, notes: nil)
+            let next = PendingMedicationEntry(medication: try XCTUnwrap(MedicationConfig.type(for: second)),
+                                              doseMg: amount, takenAt: now, notes: nil)
+            XCTAssertTrue(pending.requiresReview(for: next))
+            XCTAssertFalse(try repo.logMedicationEntry(entryID: "first", medicationId: first,
+                                                       doseMg: amount, takenAt: earlier).isDuplicate)
+            XCTAssertTrue(try repo.logMedicationEntry(entryID: "next", medicationId: second,
+                                                      doseMg: amount, takenAt: now).isDuplicate)
+            XCTAssertTrue(repo.checkDuplicateMedication(medicationId: second, takenAt: now).isDuplicate)
+            let review = try repo.medicationDuplicateReview(medicationId: second, takenAt: now)
+            XCTAssertEqual(review.entries.map(\.medicationId), [first])
+            XCTAssertTrue(try repo.medicationDuplicateReview(medicationId: second,
+                takenAt: earlier.addingTimeInterval(-300)).entries.isEmpty)
+            XCTAssertFalse(try repo.logMedicationEntry(entryID: "next", medicationId: second,
+                doseMg: amount, takenAt: now, confirmedDuplicate: true, reviewedDuplicateTokens: review.tokens).isDuplicate)
+            XCTAssertEqual(try repo.medicationDuplicateReview(medicationId: first, takenAt: now)
+                .entries.map(\.medicationId), [second, first])
+        }
+        XCTAssertEqual(MedicationConfig.duplicateReviewIDs(for: "adderall_ir"), ["adderall_ir"])
+        XCTAssertFalse(MedicationConfig.duplicateReviewIDs(for: "modafinil").contains("armodafinil"))
+    }
     func testIndependentCaptureSurvivesReopenAndPreservesRecordingTime() throws {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
         defer { try? FileManager.default.removeItem(atPath: path) }

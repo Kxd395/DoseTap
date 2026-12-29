@@ -18,6 +18,11 @@ struct PendingMedicationEntry: Identifiable, Equatable {
     let takenAt: Date
     let notes: String?
     var confirmedDuplicate = false
+
+    func requiresReview(for other: PendingMedicationEntry) -> Bool {
+        MedicationConfig.duplicateReviewIDs(for: medication.id).contains(other.medication.id)
+            && abs(takenAt.timeIntervalSince(other.takenAt)) < Double(MedicationConfig.duplicateGuardMinutes * 60)
+    }
     var reviewedDuplicateTokens: Set<Data> = []
 }
 
@@ -127,10 +132,10 @@ struct MedicationPickerView: View {
                 if !duplicateEntries.isEmpty {
                     Text(duplicateEntries.map {
                         "\($0.displayName) · \($0.doseMg) mg · \($0.takenAtUTC.formatted(date: .abbreviated, time: .shortened))"
-                    }.joined(separator: "\n") + "\nThese records are near the reported time. Record another administration?")                } else if let entry = pendingEntryToConfirm {
-                    let matchingPending = pendingEntries.first { $0.medication.id == entry.medication.id }
-                    if matchingPending != nil {
-                        Text("You already added \(entry.medication.displayName) to this batch. Add another?")
+                    }.joined(separator: "\n") + "\nThese records are near the reported time. Record another administration?")
+                } else if let entry = pendingEntryToConfirm {
+                    if let match = pendingEntries.first(where: { $0.requiresReview(for: entry) }) {
+                        Text("You already added \(match.medication.displayName) near this time. Also record \(entry.medication.displayName)?")
                     } else {
                         Text("Add this medication?")
                     }
@@ -193,7 +198,7 @@ struct MedicationPickerView: View {
             
             // Medication categories
             ForEach(MedicationCategory.allCases, id: \.self) { category in
-                let medsInCategory = DoseCore.MedicationConfig.types.filter { $0.category == category && settings.hasMedication($0.id) }
+                let medsInCategory = QuickLogMedications.available.filter { $0.category == category && settings.hasMedication($0.id) }
                 if !medsInCategory.isEmpty {
                     medicationCategorySection(category: category, medications: medsInCategory)
                 }
@@ -359,7 +364,8 @@ struct MedicationPickerView: View {
     // MARK: - Actions
     
     private func addCurrentEntry() {
-        guard let medication = selectedMedication, let selectedDose, let timeMode,
+        guard let medication = selectedMedication, QuickLogMedications.contains(medication.id),
+              settings.hasMedication(medication.id), let selectedDose, medication.validDoses.contains(selectedDose), let timeMode,
               timeMode != "earlier" || earlierTimeReviewed else { return }
         let occurrence = timeMode == "now" ? Date() : takenAt
         
@@ -371,10 +377,7 @@ struct MedicationPickerView: View {
         )
         
         // Check for duplicates in pending list
-        let hasPendingDuplicate = pendingEntries.contains {
-            $0.medication.id == medication.id &&
-            abs($0.takenAt.timeIntervalSince(occurrence)) < Double(MedicationConfig.duplicateGuardMinutes * 60) // within 5 min
-        }
+        let hasPendingDuplicate = pendingEntries.contains { $0.requiresReview(for: entry) }
         
         do {
             let review = try repository.medicationDuplicateReview(medicationId: medication.id, takenAt: occurrence)

@@ -85,7 +85,8 @@
         <li>To stop paired Watch transfers, remove DoseTap from your Apple Watch in the Apple Watch app. Removing the app deletes its local Watch cache; any Apple Watch backup created by iOS when unpairing is managed separately by Apple.</li>
     </ul>
 
-    <h3>Nearby iPad Dashboard</h3>
+    <h3>Nearby iPad Dashboard in development builds</h3>
+    <p>The iPhone Store edition omits Nearby, local-network discovery and its permissions.</p>
     <ul>
         <li>Optional, user-initiated, foreground-only transfer over your local network after you accept the connection request and confirm a matching six-digit pairing code on both devices.</li>
         <li>The iPad receives a read-only reporting snapshot and cannot change phone records or alarms.</li>
@@ -109,6 +110,9 @@
     </ul>
 
     <h2>Exports, Backups, Retention, and Deletion</h2>
+    <p>Starting with the iPhone Store candidate 0.5.4 (122), DoseTap asks iOS to exclude the local diary and related database files, private health preferences, temporary recovery files and diagnostics from system backup. The developer edition retains the previous diary backup policy. Previous system backups may still contain copies.</p>
+    <p>For a replacement phone use Settings &gt; Data Management &gt; Manage History &gt; Create Encrypted Local Backup. Keep a recent file off this phone and its passphrase separately. Without both, losing the phone or deleting the app could mean losing your records. DoseTap cannot reset your passphrase. Restoring the file replaces the diary and does not restore every preference, system permission or the entire Health library. Recheck reminders afterward.</p>
+    <p>Saving a review capture adds it to Photos with permission. Photos can sync according to your settings. Copy keeps an image on the local clipboard for up to five minutes. Other apps can retain pasted copies.</p>
     <ul>
         <li>Manual exports (Excel workbooks, Studio bundles, physician reports, diagnostic ZIPs) and passphrase-encrypted local backups are created and shared only when you initiate them.</li>
         <li>Optional Scheduled Export (development builds only, off by default) writes local Studio ZIP subsets to <code>Documents/DoseTap Exports</code> during iOS background processing without external uploads or provider fetches.</li>

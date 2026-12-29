@@ -153,16 +153,6 @@ struct HealthKitSettingsView: View {
                                     .foregroundColor(.blue)
                                     .fontWeight(.semibold)
                             }
-
-                            if let nudge = healthKit.calculateNudgeSuggestion() {
-                                HStack {
-                                    Label("Suggested Nudge", systemImage: "arrow.left.arrow.right")
-                                    Spacer()
-                                    Text(nudge >= 0 ? "+\(nudge) min" : "\(nudge) min")
-                                        .foregroundColor(nudge >= 0 ? .green : .orange)
-                                        .fontWeight(.semibold)
-                                }
-                            }
                         } else {
                             Text("Run sleep baseline once to calculate your average time to first wake.")
                                 .font(.caption)
@@ -171,7 +161,7 @@ struct HealthKitSettingsView: View {
                     } header: {
                         Label("Sleep Analysis", systemImage: "waveform.path.ecg")
                     } footer: {
-                        Text("Analyzes 14 nights of sleep data to find your natural wake rhythm.")
+                        Text("Uses available sleep records from the past 14 nights. This summary does not change your reminder times.")
                     }
 
                     Section {
