@@ -380,14 +380,15 @@ final class AlarmAndSetupRegressionTests: XCTestCase {
         XCTAssertEqual(service.currentStep, 4)
     }
 
-    func test_setupMedicationStepAllowsDeferringSupply() async {
+    func test_setupMedicationStepAllowsDeferringSupply() async throws {
         let service = SetupWizardService()
         service.currentStep = 2
         service.userConfig.medicationProfile.medicationName = "XYWAV"
-        // Dose amounts and bottle counts are no longer collected on this step.
-        service.userConfig.medicationProfile.doseMgDose1 = 0
-        service.userConfig.medicationProfile.doseMgDose2 = 0
-        service.userConfig.medicationProfile.dosesPerBottle = 0
+        let encoded = try JSONEncoder().encode(service.userConfig.medicationProfile)
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: encoded), ["medicationName": "XYWAV"])
+        let legacy = Data(#"{"medicationName":"XYWAV","doseMgDose1":3125,"doseMgDose2":2250,"dosesPerBottle":32,"bottleMgTotal":90000}"#.utf8)
+        let saved = try JSONDecoder().decode(WizardMedicationConfig.self, from: legacy)
+        XCTAssertEqual([saved.doseMgDose1, saved.doseMgDose2, saved.dosesPerBottle, saved.bottleMgTotal], [3125, 2250, 32, 90000])
 
         XCTAssertTrue(service.validationErrors.isEmpty)
         XCTAssertTrue(service.validationWarnings.isEmpty)
@@ -1387,8 +1388,8 @@ final class EncryptedRestoreRecoveryTests: XCTestCase {
     private let key = "synthetic-only"
     private let old = "2026-01-02", new = "2026-01-03"
 
-    private func seed(_ url: URL, _ date: String) -> EventStorage {
-        let store = EventStorage(dbPath: url.path)
+    private func seed(_ url: URL, _ date: String, excluded: Bool? = nil) -> EventStorage {
+        let store = EventStorage(dbPath: url.path, medicationFaultInjector: nil, excludeLiveDiaryFromBackup: excluded)
         let id = UUID().uuidString, time = Date(timeIntervalSince1970: 1_767_400_000)
         store.startSession(sessionId: id, sessionDate: date, start: time)
         store.insertDoseEvent(eventType: "dose1", timestamp: time, sessionDate: date, sessionId: id)
@@ -1497,6 +1498,141 @@ final class EncryptedRestoreRecoveryTests: XCTestCase {
 
 extension EncryptedRestoreRecoveryTests {
     private enum Fault: Error { case stop }
+
+    private func assertPolicy(_ file: URL, excluded: Bool = true, temporary: Bool = true) throws {
+        let url = URL(fileURLWithPath: file.path)
+        XCTAssertEqual(try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, excluded, file.lastPathComponent)
+        #if !targetEnvironment(simulator)
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        XCTAssertEqual(attributes[.protectionKey] as? FileProtectionType, temporary ? .complete : .completeUntilFirstUserAuthentication)
+        #endif
+    }
+
+    private func assertLivePolicy(_ store: EventStorage, excluded: Bool) throws {
+        XCTAssertEqual(store.appliedDatabaseFileProtection, .completeUntilFirstUserAuthentication)
+        for suffix in ["", "-wal", "-shm"] {
+            try assertPolicy(URL(fileURLWithPath: store.dbPath + suffix), excluded: excluded, temporary: false)
+        }
+    }
+
+    func testStorePolicyReappliesOnOpenAndCoversJournal() throws {
+        try fixture { dir, _ in
+            let live = dir.appendingPathComponent("live")
+            try assertLivePolicy(seed(live, old, excluded: false), excluded: false)
+            let store = EventStorage(dbPath: live.path, medicationFaultInjector: nil, excludeLiveDiaryFromBackup: true)
+            try check(store, old)
+            try assertLivePolicy(store, excluded: true)
+            let files = RestoreFiles(dir.appendingPathComponent("standalone").path)
+            let journal = URL(fileURLWithPath: files.live.path + "-journal")
+            try Data().write(to: journal)
+            try files.protect(files.live, protection: .completeUntilFirstUserAuthentication, requirePrimary: false)
+            try assertPolicy(journal, temporary: false)
+        }
+    }
+
+    func testDeniedWALPolicyBlocksInitializationWithoutReplacingDiary() throws {
+        try fixture { dir, _ in
+            let live = dir.appendingPathComponent("live")
+            let store = seed(live, old, excluded: true)
+            let files = RestoreFiles(live.path)
+            let original = try files.identity(live)
+            store.databaseFilePolicyFault = { if $0.path.hasSuffix("-wal") { throw Fault.stop } }
+            XCTAssertFalse(store.createTables())
+            XCTAssertNil(store.db)
+            XCTAssertEqual(store.databaseInitializationFailure?.sqliteCode, SQLITE_IOERR)
+            XCTAssertEqual(try files.identity(live), original)
+            let reopened = EventStorage(dbPath: live.path, medicationFaultInjector: nil, excludeLiveDiaryFromBackup: true)
+            try check(reopened, old)
+            try assertLivePolicy(reopened, excluded: true)
+        }
+    }
+
+    func testLiveAndTransientPolicyAcrossRestoreAndRollback() throws {
+        try fixture { dir, archive in
+            for excluded in [true, false] {
+                for rollback in [false, true] {
+                    let store = seed(dir.appendingPathComponent(UUID().uuidString), old, excluded: excluded)
+                    let files = RestoreFiles(store.dbPath)
+                    try assertLivePolicy(store, excluded: excluded)
+                    store.restoreFaultInjector = { point in
+                        if point == .checkpoint || point == .rollbackReplace { try self.assertPolicy(files.scratch) }
+                        if point == .replace {
+                            try self.assertPolicy(files.candidate)
+                            try self.assertPolicy(files.backup)
+                            try self.assertPolicy(files.marker)
+                        }
+                        if rollback && point == .readback { throw Fault.stop }
+                    }
+                    if rollback {
+                        XCTAssertThrowsError(try store.restoreEncryptedBackup(from: archive, passphrase: key)) {
+                            XCTAssertEqual($0 as? EncryptedBackupError, .restoreReopenFailed)
+                        }
+                    } else {
+                        try store.restoreEncryptedBackup(from: archive, passphrase: key)
+                    }
+                    try check(store, rollback ? old : new)
+                    try assertLivePolicy(store, excluded: excluded)
+                }
+            }
+        }
+    }
+
+    func testPolicyFailureAfterSwapRetainsEvidenceForRestart() throws {
+        try fixture { dir, archive in
+            for excluded in [true, false] {
+                let store = seed(dir.appendingPathComponent(UUID().uuidString), old, excluded: excluded)
+                let files = RestoreFiles(store.dbPath)
+                var deny = false
+                store.restoreFaultInjector = { if $0 == .commit { deny = true } }
+                store.databaseFilePolicyFault = { if deny && $0 == files.live { throw Fault.stop } }
+                XCTAssertThrowsError(try store.restoreEncryptedBackup(from: archive, passphrase: key)) {
+                    XCTAssertEqual($0 as? EncryptedBackupError, .recoveryRequired)
+                }
+                XCTAssertNil(store.db)
+                try assertPolicy(files.backup)
+                try assertPolicy(files.marker)
+                let restarted = EventStorage(dbPath: files.live.path, medicationFaultInjector: nil, excludeLiveDiaryFromBackup: excluded)
+                try check(restarted, old)
+                try assertLivePolicy(restarted, excluded: excluded)
+            }
+        }
+    }
+
+    func testReplacedLiveFileCannotInheritVerifiedCleanupOnRestart() throws {
+        try fixture { dir, archive in
+            let store = seed(dir.appendingPathComponent("live"), old, excluded: true)
+            let files = RestoreFiles(store.dbPath)
+            let moved = dir.appendingPathComponent("verified")
+            store.restoreFaultInjector = { point in
+                guard point == .removeSnapshot else { return }
+                try FileManager.default.moveItem(at: files.live, to: moved)
+                try FileManager.default.copyItem(at: files.backup, to: files.live)
+            }
+            XCTAssertThrowsError(try store.restoreEncryptedBackup(from: archive, passphrase: key)) {
+                XCTAssertEqual($0 as? EncryptedBackupError, .recoveryRequired)
+            }
+            XCTAssertNil(store.db)
+            XCTAssertTrue(try files.exists(moved))
+            let restart = EventStorage(dbPath: files.live.path, medicationFaultInjector: nil, excludeLiveDiaryFromBackup: true)
+            XCTAssertNil(restart.db)
+            XCTAssertTrue(restart.restoreRecoveryRequired)
+            try assertPolicy(files.marker)
+            try assertPolicy(files.backup)
+        }
+    }
+
+    func testLegacyVerifiedMarkerRechecksPolicyBeforeCleanup() throws {
+        try fixture { dir, _ in
+            let files = RestoreFiles(dir.appendingPathComponent("live").path)
+            try check(seed(files.live, old, excluded: false), old)
+            try Data("verified-v1".utf8).write(to: files.marker)
+            let reopened = EventStorage(dbPath: files.live.path, medicationFaultInjector: nil, excludeLiveDiaryFromBackup: true)
+            try check(reopened, old)
+            try assertLivePolicy(reopened, excluded: true)
+            XCTAssertFalse(try files.exists(files.marker))
+        }
+    }
+
     private func unavailable(_ path: String) -> EventStorage {
         EventStorage(dbPath: path, medicationFaultInjector: {
             $0 == .open ? MedicationStorageInjectedFailure(code: .databaseUnavailable, detail: "test") : nil

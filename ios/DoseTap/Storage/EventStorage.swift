@@ -83,6 +83,13 @@ public class EventStorage {
     var databaseInitializationFailure: MedicationStorageInjectedFailure?
     public internal(set) var lastDataResetFailure: DataResetFailure?
     public internal(set) var appliedDatabaseFileProtection: FileProtectionType?
+    #if DOSETAP_IPHONE_ONLY
+    private(set) var excludeLiveDiaryFromBackup = true
+    #else
+    private(set) var excludeLiveDiaryFromBackup = false
+    #endif
+    private(set) var isRestoreStage = false
+    var databaseFilePolicyFault: ((URL) throws -> Void)?
     
     // ISO8601 formatter for date serialization — reuse shared instance
     var isoFormatter: ISO8601DateFormatter { AppFormatters.iso8601Fractional }
@@ -131,10 +138,14 @@ public class EventStorage {
 
     init(
         dbPath: String,
-        medicationFaultInjector: MedicationStorageFaultInjector?
+        medicationFaultInjector: MedicationStorageFaultInjector?,
+        excludeLiveDiaryFromBackup: Bool? = nil
     ) {
         self.dbPath = dbPath
         self.medicationFaultInjector = medicationFaultInjector
+        #if DEBUG
+        if let excludeLiveDiaryFromBackup { self.excludeLiveDiaryFromBackup = excludeLiveDiaryFromBackup }
+        #endif
         if recoverInterruptedRestoreIfNeeded() { return }
         if openDatabase(), createTables() {
             storageLog.info("EventStorage initialized at: \(self.dbPath)")
@@ -144,6 +155,7 @@ public class EventStorage {
     // Validation must not recursively run startup recovery, create a database or lower file protection.
     init(unopenedRestorePath: String) {
         dbPath = unopenedRestorePath
+        isRestoreStage = true
     }
 
     public convenience init(dbPath: String) {
