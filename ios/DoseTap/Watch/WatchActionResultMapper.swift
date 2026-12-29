@@ -42,6 +42,10 @@ enum WatchActionResultMapper {
 
         case .blocked(let reason):
             switch kind {
+            case .confirmDose2 where decisionPhase == .dose1TimeUnknown,
+                 .snooze where decisionPhase == .dose1TimeUnknown,
+                 .skipDose2 where decisionPhase == .dose1TimeUnknown:
+                return (.needsPhone(.dose1TimeUnknown), "Dose 1 time needs review on iPhone.")
             case .confirmDose2 where decisionPhase == .closed:
                 return (.needsPhone(.expiredWindowResolution), "The Dose 2 window ended. Record the actual time or mark it missed on iPhone.")
             case .snooze where decisionPhase == .nearClose:

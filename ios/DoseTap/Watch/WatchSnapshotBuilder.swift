@@ -36,9 +36,11 @@ struct WatchSnapshotBuilder {
             || sessionRepository.hasUnprojectedMedicationEvidence
         let dose1Recorded = !needsReview && sessionRepository.dose1Time != nil
         let verifiedDose1 = needsReview ? nil : sessionRepository.dose1TimeForReminders
-        let verifiedDose2 = needsReview ? nil : sessionRepository.dose2Time
+        let dose1TimeUnknown = !needsReview && (sessionRepository.isDose1TimeUnknown || (dose1Recorded && verifiedDose1 == nil))
+        let dose2Recorded = !needsReview && sessionRepository.dose2Time != nil
+        let dose2TimeUnknown = !needsReview && sessionRepository.isDose2TimeUnknown
+        let verifiedDose2 = (needsReview || dose2TimeUnknown) ? nil : sessionRepository.dose2Time
         let verifiedSkip = !needsReview && sessionRepository.dose2Skipped
-        let dose1TimeUnknown = dose1Recorded && verifiedDose1 == nil
 
         let context = DoseWindowCalculator(
             config: DoseCore.DoseWindowConfig(maxSnoozes: policyMaxSnoozes),
@@ -49,7 +51,9 @@ struct WatchSnapshotBuilder {
             dose2Skipped: verifiedSkip,
             snoozeCount: sessionRepository.snoozeCount,
             wakeFinalAt: sessionRepository.wakeFinalTime,
-            checkInCompleted: sessionRepository.checkInCompleted
+            checkInCompleted: sessionRepository.checkInCompleted,
+            dose1TimeUnknown: dose1TimeUnknown,
+            dose2TimeUnknown: dose2TimeUnknown
         )
 
         let dose2ReminderEnabled: Bool
@@ -119,11 +123,11 @@ struct WatchSnapshotBuilder {
             snoozeCount: sessionRepository.snoozeCount,
             maxSnoozes: policyMaxSnoozes,
             snoozeDurationMinutes: alarmService.snoozeDurationMinutes,
-            targetIntervalMinutes: dose1Recorded ? sessionRepository.activeDoseTargetMinutes : nil,
+            targetIntervalMinutes: (dose1Recorded && !dose1TimeUnknown) ? sessionRepository.activeDoseTargetMinutes : nil,
             dose2ReminderEnabled: dose2ReminderEnabled,
             preferredTargetIntervalMinutes: preferredTarget,
             preferredReminderEnabled: settings.dose2ReminderEnabled,
-            scheduledAlarmTime: !needsReview && alarmService.alarmScheduled ? alarmService.targetWakeTime : nil,
+            scheduledAlarmTime: (!needsReview && !dose1TimeUnknown && alarmService.alarmScheduled) ? alarmService.targetWakeTime : nil,
             wakeFinalTime: sessionRepository.wakeFinalTime,
             checkInCompleted: sessionRepository.checkInCompleted,
             timezoneIdentifier: timeZone.identifier,
@@ -138,7 +142,9 @@ struct WatchSnapshotBuilder {
             isSessionBlockedByPriorReview: blocked.isBlocked,
             blockedReason: blocked.reason,
             phoneEvaluatedPhase: WatchPhaseCode(context.phase),
-            recentAcks: recentAcks
+            recentAcks: recentAcks,
+            dose2Recorded: dose2Recorded,
+            dose2TimeUnknown: dose2TimeUnknown
         )
     }
 }

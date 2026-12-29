@@ -20,6 +20,8 @@ struct DoseStatusIntentSnapshot: Sendable {
     let dose2NonExact: Bool
     let storageUnavailable: Bool
     let historyReviewRequired: Bool
+    let dose1TimeUnknown: Bool
+    let dose2TimeUnknown: Bool
 
     init(
         dose1Time: Date?,
@@ -31,7 +33,9 @@ struct DoseStatusIntentSnapshot: Sendable {
         dose1NonExact: Bool,
         dose2NonExact: Bool,
         storageUnavailable: Bool = false,
-        historyReviewRequired: Bool = false
+        historyReviewRequired: Bool = false,
+        dose1TimeUnknown: Bool = false,
+        dose2TimeUnknown: Bool = false
     ) {
         self.dose1Time = dose1Time
         self.dose2Time = dose2Time
@@ -43,21 +47,25 @@ struct DoseStatusIntentSnapshot: Sendable {
         self.dose2NonExact = dose2NonExact
         self.storageUnavailable = storageUnavailable
         self.historyReviewRequired = historyReviewRequired
+        self.dose1TimeUnknown = dose1TimeUnknown
+        self.dose2TimeUnknown = dose2TimeUnknown
     }
 
     @MainActor
     static func read(from repo: SessionRepository) -> DoseStatusIntentSnapshot {
         repo.refreshForTimeChange()
         let activeEvents = repo.checkedActiveDoseEvents
-        let dose1NonExact = activeEvents.contains {
+        let dose1TimeUnknown = repo.isDose1TimeUnknown
+        let dose2TimeUnknown = repo.isDose2TimeUnknown
+        let dose1NonExact = dose1TimeUnknown || activeEvents.contains {
             CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1 && $0.hasNonExactOccurrenceTime
         }
-        let dose2NonExact = activeEvents.contains {
+        let dose2NonExact = dose2TimeUnknown || activeEvents.contains {
             CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2 && $0.hasNonExactOccurrenceTime
         }
         return DoseStatusIntentSnapshot(
-            dose1Time: repo.dose1Time,
-            dose2Time: repo.dose2Time,
+            dose1Time: repo.measurableDose1Time,
+            dose2Time: repo.measurableDose2Time,
             dose2Skipped: repo.dose2Skipped,
             snoozeCount: repo.snoozeCount,
             wakeFinalTime: repo.wakeFinalTime,
@@ -65,7 +73,9 @@ struct DoseStatusIntentSnapshot: Sendable {
             dose1NonExact: dose1NonExact,
             dose2NonExact: dose2NonExact,
             storageUnavailable: repo.lastStorageReadFailed,
-            historyReviewRequired: repo.hasUnprojectedMedicationEvidence
+            historyReviewRequired: repo.hasUnprojectedMedicationEvidence,
+            dose1TimeUnknown: dose1TimeUnknown,
+            dose2TimeUnknown: dose2TimeUnknown
         )
     }
 }
@@ -84,18 +94,28 @@ enum DoseStatusIntentFormatter {
             return "Tonight has a medication record in History. Open DoseTap to review it before continuing."
         }
 
+        let measurableDose1 = snapshot.dose1TimeUnknown ? nil : snapshot.dose1Time
+        let measurableDose2 = snapshot.dose2TimeUnknown ? nil : snapshot.dose2Time
+        let hasDose1 = snapshot.dose1Time != nil || snapshot.dose1TimeUnknown
+        let hasDose2 = snapshot.dose2Time != nil || snapshot.dose2TimeUnknown
+
         let context = DoseWindowCalculator(config: config, now: { now }).context(
-            dose1At: snapshot.dose1Time,
-            dose2TakenAt: snapshot.dose2Time,
+            dose1At: measurableDose1,
+            dose2TakenAt: measurableDose2,
             dose2Skipped: snapshot.dose2Skipped,
             snoozeCount: snapshot.snoozeCount,
             wakeFinalAt: snapshot.wakeFinalTime,
-            checkInCompleted: snapshot.checkInCompleted
+            checkInCompleted: snapshot.checkInCompleted,
+            dose1TimeUnknown: snapshot.dose1TimeUnknown,
+            dose2TimeUnknown: snapshot.dose2TimeUnknown
         )
 
         switch context.phase {
         case .noDose1:
             return "No dose logged tonight. Dose 1 hasn't been recorded yet."
+
+        case .dose1TimeUnknown:
+            return "Dose 1 is logged with an unconfirmed time. Open DoseTap to review tonight's doses."
 
         case .beforeWindow:
             if snapshot.dose1NonExact {
@@ -133,15 +153,18 @@ enum DoseStatusIntentFormatter {
             if snapshot.dose2Skipped {
                 return "Dose 1 logged and Dose 2 marked skipped. Tonight's session is ready for morning check-in."
             }
-            guard let d1 = snapshot.dose1Time, let d2 = snapshot.dose2Time else {
-                if snapshot.dose1Time != nil {
-                    return snapshot.dose1NonExact
+            guard hasDose1, hasDose2 else {
+                if hasDose1 {
+                    return (snapshot.dose1NonExact || snapshot.dose1TimeUnknown)
                         ? "Dose 1 is logged with an unconfirmed time and Dose 2 has not been recorded. Open DoseTap to review tonight's doses."
                         : "Dose 1 is logged and Dose 2 has not been recorded. Open DoseTap to review tonight's doses."
                 }
                 return "No doses are recorded for tonight. Open DoseTap to review or complete morning check-in."
             }
-            if snapshot.dose1NonExact || snapshot.dose2NonExact {
+            if snapshot.dose1NonExact || snapshot.dose2NonExact || snapshot.dose1TimeUnknown || snapshot.dose2TimeUnknown {
+                return "Both doses are logged for tonight with an unconfirmed time. Ready for morning check-in."
+            }
+            guard let d1 = measurableDose1, let d2 = measurableDose2 else {
                 return "Both doses are logged for tonight with an unconfirmed time. Ready for morning check-in."
             }
             let interval = TimeIntervalMath.minutesBetween(start: d1, end: d2)
@@ -151,15 +174,18 @@ enum DoseStatusIntentFormatter {
             if snapshot.dose2Skipped {
                 return "Dose 1 logged and Dose 2 marked skipped for tonight."
             }
-            guard let d1 = snapshot.dose1Time, let d2 = snapshot.dose2Time else {
-                if snapshot.dose1Time != nil {
-                    return snapshot.dose1NonExact
+            guard hasDose1, hasDose2 else {
+                if hasDose1 {
+                    return (snapshot.dose1NonExact || snapshot.dose1TimeUnknown)
                         ? "Dose 1 is logged with an unconfirmed time and Dose 2 has not been recorded. Open DoseTap to review tonight's record."
                         : "Dose 1 is logged and Dose 2 has not been recorded. Open DoseTap to review tonight's record."
                 }
                 return "Tonight's session is complete."
             }
-            if snapshot.dose1NonExact || snapshot.dose2NonExact {
+            if snapshot.dose1NonExact || snapshot.dose2NonExact || snapshot.dose1TimeUnknown || snapshot.dose2TimeUnknown {
+                return "Both doses are logged for tonight. Exact interval is unavailable because a dose time was unconfirmed."
+            }
+            guard let d1 = measurableDose1, let d2 = measurableDose2 else {
                 return "Both doses are logged for tonight. Exact interval is unavailable because a dose time was unconfirmed."
             }
             let interval = TimeIntervalMath.minutesBetween(start: d1, end: d2)

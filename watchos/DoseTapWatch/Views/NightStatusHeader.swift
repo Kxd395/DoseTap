@@ -108,6 +108,8 @@ struct NightStatusHeader: View {
         switch p.phase {
         case .noDose1:
             return "No dose recorded tonight"
+        case .dose1TimeUnknown:
+            return "Review on iPhone"
         case .beforeWindow:
             if let opensAt = p.opensAt, let d1 = snapshot.dose1Time {
                 return "at \(opensAt.formatted(date: .omitted, time: .shortened)) · Dose 1 \(d1.formatted(date: .omitted, time: .shortened))"
@@ -143,13 +145,19 @@ struct NightStatusHeader: View {
             if snapshot.dose2Skipped {
                 return "Not taken"
             }
+            if snapshot.dose2TimeUnknown {
+                return "Time unknown"
+            }
             if let d2 = snapshot.dose2Time {
                 let d2Str = d2.formatted(date: .omitted, time: .shortened)
-                if let d1 = snapshot.dose1Time {
+                if !snapshot.dose1TimeUnknown, let d1 = snapshot.dose1Time {
                     let mins = max(0, Int(d2.timeIntervalSince(d1) / 60))
                     return "\(d2Str) · \(mins / 60)h \(mins % 60)m after Dose 1"
                 }
                 return d2Str
+            }
+            if snapshot.dose2Recorded {
+                return "Time unknown"
             }
             return nil
         case .finalizing:

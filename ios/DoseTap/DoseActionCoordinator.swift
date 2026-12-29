@@ -55,7 +55,7 @@ final class DoseActionCoordinator: ObservableObject {
     func prepareDose1Review(surface: RegistrationSurface = .tonightButton) -> Dose1Review? {
         guard !dose1ReviewInFlight, let repo = sessionRepo else { return nil }
         repo.refreshForTimeChange()
-        guard repo.canStartOrdinaryDose1 else { return nil }
+        guard repo.canStartOrdinaryDose1, !repo.isDose1TimeUnknown else { return nil }
         dose1ReviewGeneration += 1
         let review = Dose1Review(sessionId: repo.activeSessionId, sessionDate: repo.currentSessionKey,
             generation: dose1ReviewGeneration, surface: surface)
@@ -97,7 +97,7 @@ final class DoseActionCoordinator: ObservableObject {
         guard let repo = sessionRepo else { return false }
         repo.refreshForTimeChange()
         return review.generation == dose1ReviewGeneration && repo.activeSessionId == review.sessionId
-            && repo.currentSessionKey == review.sessionDate && repo.canStartOrdinaryDose1
+            && repo.currentSessionKey == review.sessionDate && repo.canStartOrdinaryDose1 && !repo.isDose1TimeUnknown
     }
 
     func confirmDose1(_ review: Dose1Review, occurrence: Date? = nil, targetMinutes: Int, reminderEnabled: Bool = true,
@@ -714,7 +714,10 @@ final class DoseActionCoordinator: ObservableObject {
         let id = UUID()
         let sessionId: String
         let dose2Time: Date
+        let dose2TimeUnknown: Bool
         let surface: RegistrationSurface
+        fileprivate let events: [DoseCore.StoredDoseEvent]
+        fileprivate let generation: UInt
     }
 
     private var pendingExtraDoseConfirmation: ExtraDoseConfirmation?
@@ -723,7 +726,14 @@ final class DoseActionCoordinator: ObservableObject {
         guard let repo = sessionRepo else { return nil }
         repo.refreshForTimeChange()
         guard !repo.lastStorageReadFailed, let sessionId = repo.activeSessionId, let dose2Time = repo.dose2Time else { return nil }
-        let token = ExtraDoseConfirmation(sessionId: sessionId, dose2Time: dose2Time, surface: surface)
+        let token = ExtraDoseConfirmation(
+            sessionId: sessionId,
+            dose2Time: dose2Time,
+            dose2TimeUnknown: repo.isDose2TimeUnknown,
+            surface: surface,
+            events: repo.fetchDoseEventsForActiveSession(),
+            generation: repo.dataResetGeneration
+        )
         pendingExtraDoseConfirmation = token
         return token
     }
@@ -746,7 +756,10 @@ final class DoseActionCoordinator: ObservableObject {
         sessionRepo?.refreshForTimeChange()
         guard let repo = sessionRepo, !repo.lastStorageReadFailed,
               repo.activeSessionId == confirmation.sessionId,
-              repo.dose2Time == confirmation.dose2Time else {
+              repo.dose2Time == confirmation.dose2Time,
+              repo.isDose2TimeUnknown == confirmation.dose2TimeUnknown,
+              repo.dataResetGeneration == confirmation.generation,
+              repo.fetchDoseEventsForActiveSession() == confirmation.events else {
             return .blocked(reason: "The session changed. Review Tonight before recording an extra dose.")
         }
         return await performExtraDose(
@@ -792,7 +805,7 @@ final class DoseActionCoordinator: ObservableObject {
         ) {
         case .allowed:
             var workWarning: WorkWakeWarning?
-            if input.dose2Time == nil, let first = input.dose1Time, let repo = sessionRepo,
+            if !input.hasDose2, let first = input.measurableDose1Time, let repo = sessionRepo,
                let identity = repo.activeSessionId, let sessionDate = repo.activeSessionDate {
                 do {
                     workWarning = try repo.workWakeSchedule().warning(sessionId: identity, sessionDate: sessionDate, dose1: first, now: decisionTime, doseTargetMinutes: repo.activeDoseTargetMinutes)
@@ -803,7 +816,7 @@ final class DoseActionCoordinator: ObservableObject {
                     return .needsConfirm(.workWake(warning))
                 }
             }
-            if input.dose2Time != nil {
+            if input.hasDose2 {
                 guard override == .extraDoseConfirmed else {
                     return .needsConfirm(.extraDose)
                 }
@@ -817,7 +830,7 @@ final class DoseActionCoordinator: ObservableObject {
             // The early path already has a warning and an explicit hold-to-confirm
             // screen. Ordinary in-window requests have no such consent yet.
             if !explicitlyConfirmed && override != .earlyConfirmed {
-                guard let sessionId = sessionRepo?.activeSessionId, let firstDose = input.dose1Time else {
+                guard let sessionId = sessionRepo?.activeSessionId, let firstDose = input.measurableDose1Time else {
                     return .blocked(reason: "Reload the current session before recording Dose 2.")
                 }
                 let confirmation = Dose2Confirmation(
@@ -883,8 +896,8 @@ final class DoseActionCoordinator: ObservableObject {
         acknowledgedWorkWarning: WorkWakeWarning?, reason: String? = nil, reasonNotes: String? = nil,
         surface: RegistrationSurface, wakeMethod: Dose2WakeKind?
     ) async -> ActionResult {
-        guard let repository = sessionRepo, repository.verifyMedicationForAction(), !repository.isDose1TimeUnknown else {
-            return .blocked(reason: "Review the Dose 1 record and time in History before continuing.")
+        guard let repository = sessionRepo, repository.verifyMedicationForAction() else {
+            return .blocked(reason: "Medication records are unavailable. Reload Tonight before continuing.")
         }
 
         let input = registrationInput(surface: surface, at: decisionTime)
@@ -896,7 +909,28 @@ final class DoseActionCoordinator: ObservableObject {
             warningConfirmed: warningConfirmed
         ) {
         case .allowed:
-            guard let dose1Time = input.dose1Time else {
+            if input.dose1TimeUnknown || input.windowPhase == .dose1TimeUnknown {
+                guard let sessionDate = repository.activeSessionDate else {
+                    return .blocked(reason: "Reload the current session before recording Dose 2.")
+                }
+                let bounds = repository.treatmentNightEstimateBounds(for: sessionDate, now: decisionTime)
+                guard bounds.contains(occurrenceTime) else {
+                    return .blocked(reason: "Choose a Dose 2 time within this treatment night.")
+                }
+                return await performDose2(
+                    at: occurrenceTime,
+                    eventName: "Dose 2 (Recorded Later)",
+                    isLate: false,
+                    workWarning: nil,
+                    isEarly: false,
+                    entryMode: .retrospective,
+                    recordedAt: decisionTime,
+                    reason: reason,
+                    reasonNotes: reasonNotes,
+                    surface: surface, wakeMethod: wakeMethod
+                )
+            }
+            guard let dose1Time = input.measurableDose1Time else {
                 return .blocked(reason: "Add the missing Dose 1 record first")
             }
             var workWarning: WorkWakeWarning?
@@ -965,12 +999,12 @@ final class DoseActionCoordinator: ObservableObject {
             return .blocked(reason: reason)
         }
 
-        guard let dose1Time = sessionRepo.dose1Time else {
-            return .blocked(reason: "Take Dose 1 first")
-        }
-
-        guard sessionRepo.dose1TimeForReminders != nil else {
-            return .blocked(reason: "Review the Dose 1 time before snoozing reminders.")
+        guard let dose1Time = sessionRepo.dose1TimeForReminders else {
+            return .blocked(
+                reason: sessionRepo.dose1Time == nil
+                    ? "Take Dose 1 first"
+                    : "Review the Dose 1 time before snoozing reminders."
+            )
         }
         let undoRegistration = undoState?.registrationID
         let snoozeMutation = sessionRepo.incrementSnoozeMutationIfActive()
@@ -1216,8 +1250,10 @@ final class DoseActionCoordinator: ObservableObject {
         at decisionTime: Date,
         config: DoseCore.DoseWindowConfig = DoseCore.DoseWindowConfig()
     ) -> DoseRegistrationInput {
-        let dose1Time = sessionRepo?.dose1Time
-        let dose2Time = sessionRepo?.dose2Time
+        let dose1TimeUnknown = sessionRepo?.isDose1TimeUnknown ?? false
+        let dose2TimeUnknown = sessionRepo?.isDose2TimeUnknown ?? false
+        let dose1Time = dose1TimeUnknown ? nil : sessionRepo?.dose1Time
+        let dose2Time = dose2TimeUnknown ? nil : sessionRepo?.dose2Time
         let dose2Skipped = sessionRepo?.dose2Skipped ?? false
         let snoozeCount = sessionRepo?.snoozeCount ?? 0
         let context = DoseWindowCalculator(config: config, now: { decisionTime }).context(
@@ -1226,7 +1262,9 @@ final class DoseActionCoordinator: ObservableObject {
             dose2Skipped: dose2Skipped,
             snoozeCount: snoozeCount,
             wakeFinalAt: sessionRepo?.wakeFinalTime,
-            checkInCompleted: sessionRepo?.checkInCompleted ?? false
+            checkInCompleted: sessionRepo?.checkInCompleted ?? false,
+            dose1TimeUnknown: dose1TimeUnknown,
+            dose2TimeUnknown: dose2TimeUnknown
         )
         return DoseRegistrationInput(
             dose1Time: dose1Time,
@@ -1234,7 +1272,9 @@ final class DoseActionCoordinator: ObservableObject {
             dose2Skipped: dose2Skipped,
             snoozeCount: snoozeCount,
             windowPhase: context.phase,
-            surface: surface
+            surface: surface,
+            dose1TimeUnknown: dose1TimeUnknown,
+            dose2TimeUnknown: dose2TimeUnknown
         )
     }
 
@@ -1284,7 +1324,7 @@ final class DoseActionCoordinator: ObservableObject {
     }
 
     private func remainingMinutesToWindowOpen(at decisionTime: Date) -> Int {
-        guard let dose1Time = sessionRepo?.dose1Time else { return 0 }
+        guard let dose1Time = sessionRepo?.measurableDose1Time else { return 0 }
         let windowOpen = dose1Time.addingTimeInterval(150 * 60)
         let remaining = windowOpen.timeIntervalSince(decisionTime)
         return max(1, Int(ceil(remaining / 60)))

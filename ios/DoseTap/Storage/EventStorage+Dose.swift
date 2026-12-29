@@ -251,6 +251,10 @@ extension EventStorage {
                     sqlite3_bind_text(s, 2, timing == .late ? "true" : "false", -1, SQLITE_TRANSIENT)
                     sqlite3_bind_text(s, 3, second.id, -1, SQLITE_TRANSIENT)
                 }
+            } else if let second {
+                try executeMedicationStatement("UPDATE dose_events SET metadata = json_remove(COALESCE(metadata, '{}'), '$.is_early', '$.is_late') WHERE id = ?", at: .update) { s in
+                    sqlite3_bind_text(s, 1, second.id, -1, SQLITE_TRANSIENT)
+                }
             }
             try executeMedicationStatement("UPDATE current_session SET pending_alarm_event_id = NULL, dose1_time = ?, dose2_time = ?, dose2_skipped = ?, updated_at = CURRENT_TIMESTAMP WHERE session_id = ?", at: .update) { s in
                 if let first { sqlite3_bind_text(s, 1, isoFormatter.string(from: first.timestamp), -1, SQLITE_TRANSIENT) } else { sqlite3_bind_null(s, 1) }
@@ -1037,7 +1041,8 @@ extension EventStorage {
     /// Repository callers bind the write to the complete checked event revision.
     private func liveMedicationPreflight(sessionId: String, night: String,
                                           expected: [DoseCore.StoredDoseEvent]?,
-                                          firstDose: Bool = false, reviewed: Bool = false) throws -> MedicationEvidence {
+                                          firstDose: Bool = false, reviewed: Bool = false,
+                                          confirmedHistory: Bool = false) throws -> MedicationEvidence {
         let stale = Self.prefixedMedicationFailure(.init(code: .precondition,
             detail: "Medication records changed. Review this night in History before continuing."), point: .preflight)
         let evidence: MedicationEvidence
@@ -1076,7 +1081,7 @@ extension EventStorage {
             guard evidence.activeID == sessionId, snapshot.sessionDate == night,
                   snapshot.dose1Time != nil,
                   let first = evidence.activeEvents.first(where: { $0.eventType == "dose1" }),
-                  !first.hasUnknownOccurrenceTime else { throw stale }
+                  !first.hasUnknownOccurrenceTime || (confirmedHistory && expected != nil) else { throw stale }
         }
         return evidence
     }
@@ -1249,7 +1254,9 @@ extension EventStorage {
                 }
             }
             let evidence = try liveMedicationPreflight(sessionId: resolvedSessionId, night: sessionDate,
-                expected: expectedActiveEvents)
+                expected: expectedActiveEvents,
+                confirmedHistory: !isExtraDose && entryMode == .retrospective && !isEarly && !isLate &&
+                    recordedAt.map { timestamp <= $0 && $0.timeIntervalSince1970.isFinite } == true)
             guard !evidence.snapshot.dose2Skipped || entryMode == .retrospective else {
                 throw Self.prefixedMedicationFailure(.init(code: .precondition,
                     detail: "Review the saved skip before changing the outcome."), point: .preflight)

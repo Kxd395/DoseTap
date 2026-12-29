@@ -280,20 +280,41 @@ public extension SessionRepository {
     /// corresponding medication event before scheduling from that snapshot.
     var dose1TimeForReminders: Date? {
         guard !lastStorageReadFailed, let dose1Time, activeSessionId != nil else { return nil }
-        let first = fetchDoseEventsForActiveSession().filter { $0.eventType == "dose1" }
+        let first = fetchDoseEventsForActiveSession().filter {
+            CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1
+        }
         guard first.count == 1, !first[0].hasUnknownOccurrenceTime,
               abs(first[0].timestamp.timeIntervalSince(dose1Time)) < 0.001 else { return nil }
         return dose1Time
     }
 
-    /// True when the active session's Dose 1 record has unknown occurrence time so prospective
-    /// countdowns, window-open guidance, and fallback alarm targets are suppressed (DOSETAP-124).
+    /// True when the active session's Dose 1 record has unknown or unverifiable occurrence time
+    /// so prospective countdowns, window-open guidance, and fallback alarm targets fail closed (DOSETAP-129 / P0-01).
     public var isDose1TimeUnknown: Bool {
         guard dose1Time != nil, activeSessionId != nil else { return false }
-        let first = fetchDoseEventsForActiveSession().filter {
-            CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1
+        return dose1TimeForReminders == nil
+    }
+
+    /// True when the active session's Dose 2 record has unknown or unverifiable occurrence time (DOSETAP-129 / P0-01).
+    public var isDose2TimeUnknown: Bool {
+        guard let dose2Time, activeSessionId != nil else { return false }
+        guard !lastStorageReadFailed else { return true }
+        let second = fetchDoseEventsForActiveSession().filter {
+            CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose2
         }
-        return first.contains { $0.hasUnknownOccurrenceTime }
+        guard second.count == 1, !second[0].hasUnknownOccurrenceTime,
+              abs(second[0].timestamp.timeIntervalSince(dose2Time)) < 0.001 else { return true }
+        return false
+    }
+
+    /// Measurable Dose 1 timestamp, or `nil` when absent or unknown-precision.
+    public var measurableDose1Time: Date? {
+        isDose1TimeUnknown ? nil : dose1Time
+    }
+
+    /// Measurable Dose 2 timestamp, or `nil` when absent or unknown-precision.
+    public var measurableDose2Time: Date? {
+        isDose2TimeUnknown ? nil : dose2Time
     }
 
     /// The confirmed treatment target is distinct from a later snoozed alarm.

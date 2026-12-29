@@ -29,7 +29,7 @@ extension DoseActionCoordinator {
         if hasPendingDose1Review {
             return .needsPhone(.phoneReviewInProgress, "Dose 1 review is open on iPhone. Finish it there.")
         }
-        if repo.dose1Time != nil {
+        if repo.dose1Time != nil || repo.isDose1TimeUnknown {
             return .stale(.dose1AlreadyRecorded, "Dose 1 is already recorded on iPhone.")
         }
 
@@ -97,7 +97,7 @@ extension DoseActionCoordinator {
         if let stale = verifyDose2Expectation(command.expectation, repo: repo) {
             return stale
         }
-        if repo.dose1Time != nil && repo.dose1TimeForReminders == nil {
+        if repo.isDose1TimeUnknown || (repo.dose1Time != nil && repo.dose1TimeForReminders == nil) {
             return .needsPhone(.dose1TimeUnknown, "Dose 1 time needs review on iPhone.")
         }
 
@@ -140,6 +140,9 @@ extension DoseActionCoordinator {
         if let stale = verifyDose2Expectation(command.expectation, repo: repo) {
             return stale
         }
+        if repo.isDose1TimeUnknown || (repo.dose1Time != nil && repo.dose1TimeForReminders == nil) {
+            return .needsPhone(.dose1TimeUnknown, "Dose 1 time needs review on iPhone.")
+        }
         if let expectedSnoozeCount = command.expectation.snoozeCount,
            repo.snoozeCount != expectedSnoozeCount {
             return .stale(.snoozeCountChanged, "Snooze count changed on iPhone. Review again.")
@@ -170,6 +173,9 @@ extension DoseActionCoordinator {
         if let stale = verifyDose2Expectation(command.expectation, repo: repo) {
             return stale
         }
+        if repo.isDose1TimeUnknown || (repo.dose1Time != nil && repo.dose1TimeForReminders == nil) {
+            return .needsPhone(.dose1TimeUnknown, "Dose 1 time needs review on iPhone.")
+        }
 
         let result = await skipDose(
             reason: nil,
@@ -187,14 +193,14 @@ extension DoseActionCoordinator {
         if let expectedSessionId = expectation.sessionId, repo.activeSessionId != expectedSessionId {
             return .stale(.sessionChanged, "Tonight changed on iPhone. Review again.")
         }
-        if repo.dose2Time != nil {
+        if repo.dose2Time != nil || repo.isDose2TimeUnknown {
             return .stale(.dose2AlreadyRecorded, "Dose 2 is already recorded on iPhone.")
         }
         if repo.dose2Skipped {
             return .stale(.dose2AlreadySkipped, "Dose 2 is already marked skipped on iPhone.")
         }
         if let expectedDose1 = expectation.dose1Time {
-            guard let actualDose1 = repo.dose1Time,
+            guard let actualDose1 = repo.measurableDose1Time,
                   abs(actualDose1.timeIntervalSince(expectedDose1)) < 0.001 else {
                 return .stale(.dose1Changed, "Dose 1 changed on iPhone. Review again.")
             }

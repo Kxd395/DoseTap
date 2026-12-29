@@ -793,14 +793,15 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         }
 
         let isDose2 = nextDoseIndex == 2 && !isExtra
-        let isLate = isDose2 && MedicationTiming.classify(dose1: firstDoseTime, dose2: time) == .late
-        let previousDoseTime = sortedEvents.last?.timestamp
-        let elapsedSincePrev = previousDoseTime.map { TimeIntervalMath.minutesBetween(start: $0, end: time) }
-        let elapsedSinceFirst = TimeIntervalMath.minutesBetween(start: firstDoseTime, end: time)
+        let dose1Unknown = dose1Event?.hasUnknownOccurrenceTime == true
+        let isLate = isDose2 && !dose1Unknown && MedicationTiming.classify(dose1: firstDoseTime, dose2: time) == .late
+        let effectiveIsEarly = dose1Unknown ? false : isEarly
+        let elapsedSincePrev = (sortedEvents.last?.hasUnknownOccurrenceTime == true) ? nil : sortedEvents.last.map { TimeIntervalMath.minutesBetween(start: $0.timestamp, end: time) }
+        let elapsedSinceFirst: Int? = dose1Unknown ? nil : TimeIntervalMath.minutesBetween(start: firstDoseTime, end: time)
         
         let result = recordMedicationMutation(storage.saveDose2(
             timestamp: time,
-            isEarly: isEarly,
+            isEarly: effectiveIsEarly,
             isExtraDose: isExtra,
             isLate: isLate,
             entryMode: entryMode,
@@ -841,7 +842,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
                 at: time,
                 elapsedMinutes: elapsedSinceFirst,
                 elapsedSincePrevDoseMinutes: elapsedSincePrev,
-                isLate: isLate
+                isLate: dose1Unknown ? nil : isLate
             )
         }
 
@@ -868,7 +869,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         guard !lastStorageReadFailed, let sessionId = activeSessionId,
               let sessionDate = activeSessionDate,
               activeSessionEnd == nil,
-              dose1Time != nil,
+              dose1TimeForReminders != nil,
               dose2Time == nil,
               !dose2Skipped else {
             return failedMedicationMutation(
@@ -949,7 +950,7 @@ public final class SessionRepository: ObservableObject, @preconcurrency DoseTapS
         // Diagnostic logging: dose 2 skipped + session completed
         Task {
             await DiagnosticLogger.shared.log(.dose2Skipped, sessionId: session.sessionId) { entry in
-                entry.dose1Time = self.dose1Time
+                entry.dose1Time = self.measurableDose1Time
             }
         }
         

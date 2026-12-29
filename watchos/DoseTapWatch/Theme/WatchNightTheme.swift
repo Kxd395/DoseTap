@@ -50,6 +50,7 @@ enum WatchNightTheme {
         guard let phase else { return phaseDone }
         switch phase {
         case .noDose1: return phaseReady
+        case .dose1TimeUnknown: return phaseUnresolved
         case .beforeWindow: return phaseWaiting
         case .active: return phaseOpen
         case .nearClose: return phaseClosing
@@ -70,6 +71,7 @@ enum WatchNightTheme {
         guard let phase else { return "iphone.slash" }
         switch phase {
         case .noDose1: return "1.circle"
+        case .dose1TimeUnknown: return "clock.badge.exclamationmark"
         case .beforeWindow: return "hourglass"
         case .active: return "pills"
         case .nearClose: return "exclamationmark.triangle"

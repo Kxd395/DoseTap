@@ -21,13 +21,17 @@ extension SessionRepository {
     /// This is THE context that UI should bind to - it derives from repository state.
     public var currentContext: DoseWindowContext {
         let calculator = DoseWindowCalculator(config: .init(maxSnoozes: doseWindowSnoozeLimit), now: clock)
+        let dose1Unknown = isDose1TimeUnknown
+        let dose2Unknown = isDose2TimeUnknown
         let context = calculator.context(
-            dose1At: dose1Time,
-            dose2TakenAt: dose2Time,
+            dose1At: dose1Unknown ? nil : dose1Time,
+            dose2TakenAt: dose2Unknown ? nil : dose2Time,
             dose2Skipped: dose2Skipped,
             snoozeCount: snoozeCount,
             wakeFinalAt: wakeFinalTime,
-            checkInCompleted: checkInCompleted
+            checkInCompleted: checkInCompleted,
+            dose1TimeUnknown: dose1Unknown,
+            dose2TimeUnknown: dose2Unknown
         )
 
         // Log phase transitions (edges only)
