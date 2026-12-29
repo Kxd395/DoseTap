@@ -185,6 +185,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up repository validation tools
         uses: ./.github/actions/setup-repository-tools
@@ -194,6 +196,11 @@ jobs:
 
       - name: Validate app version and build settings
         run: bash tools/check_app_version.sh
+
+      - name: Check the version audit receipt
+        run: |
+          python3 -B tools/tests/readiness_audit_test.py
+          bash tools/check_readiness_audit.sh
 
   release-pin-script-tests:
     name: Release pin script regression checks
@@ -414,6 +421,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up repository validation tools
         uses: ./.github/actions/setup-repository-tools

@@ -67,3 +67,7 @@ __pycache__/
 
 # Private owner-authorized physical-device preservation; never commit app data.
 /private-device-backups/
+
+# The release receipt is the only shareable part of the local readiness dashboard.
+/readiness-dashboard/*
+!/readiness-dashboard/version.json
