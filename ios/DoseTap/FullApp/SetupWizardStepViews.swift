@@ -67,7 +67,6 @@ struct SleepScheduleStepView: View {
 }
 
 struct MedicationStepView: View {
-    @Binding var config: WizardMedicationConfig
     @State private var showingSupplyCheck = false
     @State private var supplyConfigured = false
     @State private var deferredSupply = false
@@ -76,25 +75,16 @@ struct MedicationStepView: View {
         VStack(alignment: .leading, spacing: 20) {
             StepHeaderView(
                 title: "Medication & Supply",
-                subtitle: "Optionally check what bottles you have now so DoseTap can estimate when to call the pharmacy"
+                subtitle: "You can skip this step and record your supply later."
             )
 
             VStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Medication Name")
-                        .font(.subheadline)
-                        .fontWeight(.medium)
-
-                    TextField("XYWAV", text: $config.medicationName)
-                        .textFieldStyle(RoundedBorderTextFieldStyle())
-                }
-
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Bottle Supply & Dose Plan")
                         .font(.subheadline)
                         .fontWeight(.medium)
 
-                    Text("Record your sealed bottles, open bottle amount (or Not sure), and Dose 1 / Dose 2 grams in one step.")
+                    Text("Supply estimates are for XYWAV 0.5 g/mL in 180 mL bottles only. Check the label before entering the amounts your prescriber gave you. Skip this step if the label differs.")
                         .font(.caption)
                         .foregroundColor(.secondary)
 
@@ -247,6 +237,19 @@ struct NotificationStepView: View {
             )
 
             VStack(spacing: 16) {
+                if #available(iOS 26.0, *) {
+                    NavigationLink {
+                        SystemAlarmSettingsView()
+                    } label: {
+                        Label("Locked-phone alarm setup & test", systemImage: "alarm")
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
+                    .accessibilityIdentifier("wizard-locked-alarm")
+                    Text("Alarms have a separate permission. You can try a one-minute test without creating a diary entry.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
@@ -254,7 +257,7 @@ struct NotificationStepView: View {
                                 .font(.subheadline)
                                 .fontWeight(.medium)
 
-                            Text("Required for dose reminders")
+                            Text("Allow standard reminder notifications")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
@@ -287,7 +290,7 @@ struct NotificationStepView: View {
                             .font(.subheadline)
                             .fontWeight(.medium)
 
-                        Text("Snooze length and count are set in the previous step. Focus and Do Not Disturb delivery follows your iOS notification settings; on supported iOS versions, configure Locked-Phone Alarms in Settings after setup.")
+                        Text("Silent mode and Focus can quiet notifications. A notification does not guarantee an audible alarm.")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }

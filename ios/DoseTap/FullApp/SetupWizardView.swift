@@ -74,7 +74,7 @@ struct SetupWizardView: View {
         case 1:
             SleepScheduleStepView(config: $setupService.userConfig.sleepSchedule)
         case 2:
-            MedicationStepView(config: $setupService.userConfig.medicationProfile)
+            MedicationStepView()
         case 3:
             DoseWindowStepView(config: $setupService.userConfig.doseWindow)
         case 4:

@@ -93,6 +93,11 @@ struct SupplyCheckSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Text("Use only for XYWAV 0.5 g/mL in 180 mL bottles. Check your label. A full sealed bottle contains 90 g in total.")
+                        .font(.footnote)
+                        .accessibilityIdentifier("supply-check-product-scope")
+                }
                 Section("Sealed bottles you can count") {
                     Toggle("Not sure how many sealed", isOn: $sealedNotSure)
                         .accessibilityIdentifier("supply-check-sealed-not-sure")

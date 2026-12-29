@@ -383,11 +383,12 @@ final class AlarmAndSetupRegressionTests: XCTestCase {
     func test_setupMedicationStepAllowsDeferringSupply() async throws {
         let service = SetupWizardService()
         service.currentStep = 2
-        service.userConfig.medicationProfile.medicationName = "XYWAV"
+        XCTAssertTrue(service.userConfig.medicationProfile.medicationName.isEmpty)
         let encoded = try JSONEncoder().encode(service.userConfig.medicationProfile)
-        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: encoded), ["medicationName": "XYWAV"])
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: encoded), ["medicationName": ""])
         let legacy = Data(#"{"medicationName":"XYWAV","doseMgDose1":3125,"doseMgDose2":2250,"dosesPerBottle":32,"bottleMgTotal":90000}"#.utf8)
         let saved = try JSONDecoder().decode(WizardMedicationConfig.self, from: legacy)
+        XCTAssertEqual(saved.medicationName, "XYWAV")
         XCTAssertEqual([saved.doseMgDose1, saved.doseMgDose2, saved.dosesPerBottle, saved.bottleMgTotal], [3125, 2250, 32, 90000])
 
         XCTAssertTrue(service.validationErrors.isEmpty)
@@ -399,15 +400,24 @@ final class AlarmAndSetupRegressionTests: XCTestCase {
 
     func test_setupErrors_stillBlockProceed() async {
         let service = SetupWizardService()
-        service.currentStep = 2
-        service.userConfig.medicationProfile.medicationName = ""
-
+        service.currentStep = 3
+        service.userConfig.doseWindow.maxSnoozes = 0
         service.validateCurrentStep()
 
-        XCTAssertEqual(service.validationErrors, ["Medication name is required"])
+        XCTAssertEqual(service.validationErrors, ["Max snoozes must be between 1 and 3"])
         XCTAssertFalse(service.canProceed, "Wizard must block continuation on blocking errors.")
         service.nextStep()
-        XCTAssertEqual(service.currentStep, 2)
+        XCTAssertEqual(service.currentStep, 3)
+    }
+
+    func testQuickLogOmitsWholeNightTotalsAndRoundedStrengthsButPreservesHistory() {
+        XCTAssertFalse(QuickLogMedications.available.isEmpty)
+        XCTAssertTrue(QuickLogMedications.contains("adderall_ir"))
+        for id in ["xywav", "xyrem", "lumryz", "wakix"] {
+            XCTAssertFalse(QuickLogMedications.contains(id))
+            XCTAssertNotNil(DoseCore.MedicationConfig.type(for: id))
+        }
+        XCTAssertFalse(QuickLogMedications.available.contains { $0.category == .sodiumOxybate })
     }
 
     func test_setupValidation_refreshesImmediately_whenUserEditsStepFields() async {

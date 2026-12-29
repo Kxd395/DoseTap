@@ -193,7 +193,7 @@ struct MedicationPickerView: View {
             
             // Medication categories
             ForEach(MedicationCategory.allCases, id: \.self) { category in
-                let medsInCategory = DoseCore.MedicationConfig.types.filter { $0.category == category && settings.hasMedication($0.id) }
+                let medsInCategory = QuickLogMedications.available.filter { $0.category == category && settings.hasMedication($0.id) }
                 if !medsInCategory.isEmpty {
                     medicationCategorySection(category: category, medications: medsInCategory)
                 }
@@ -359,7 +359,8 @@ struct MedicationPickerView: View {
     // MARK: - Actions
     
     private func addCurrentEntry() {
-        guard let medication = selectedMedication, let selectedDose, let timeMode,
+        guard let medication = selectedMedication, QuickLogMedications.contains(medication.id),
+              settings.hasMedication(medication.id), let selectedDose, medication.validDoses.contains(selectedDose), let timeMode,
               timeMode != "earlier" || earlierTimeReviewed else { return }
         let occurrence = timeMode == "now" ? Date() : takenAt
         

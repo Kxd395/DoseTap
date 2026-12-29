@@ -28,7 +28,7 @@ struct SleepScheduleConfig: Codable {
 }
 
 struct WizardMedicationConfig: Codable {
-    var medicationName: String = "XYWAV"
+    var medicationName: String = ""
     // Retain legacy values on decode. New setup stores supply separately, only after confirmation.
     var doseMgDose1: Int?
     var doseMgDose2: Int?
@@ -98,7 +98,7 @@ class SetupWizardService: ObservableObject {
         
         switch currentStep {
         case 1: validateSleepSchedule()
-        case 2: validateMedicationProfile()
+        case 2: break // The optional supply sheet validates its own entries.
         case 3: validateDoseWindow()
         case 4: validateNotifications()
         case 5: validatePrivacy()
@@ -128,12 +128,6 @@ class SetupWizardService: ObservableObject {
         
         if sleepDuration > 12 {
             validationWarnings.append("Sleep duration seems unusually long (>12 hours)")
-        }
-    }
-    
-    private func validateMedicationProfile() {
-        if userConfig.medicationProfile.medicationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            validationErrors.append("Medication name is required")
         }
     }
     

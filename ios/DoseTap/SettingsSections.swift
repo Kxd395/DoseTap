@@ -595,7 +595,7 @@ extension SettingsView {
     }
 
     var medicationSummary: String {
-        let medications = settings.userMedications
+        let medications = settings.userMedications.filter(QuickLogMedications.contains)
         if medications.isEmpty {
             return "None"
         }
@@ -612,7 +612,7 @@ extension SettingsView {
         case "adderall_xr":
             return "Adderall XR"
         default:
-            return id
+            return MedicationConfig.type(for: id)?.displayName ?? "Previous medication"
         }
     }
 

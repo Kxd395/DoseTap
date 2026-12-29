@@ -26,6 +26,10 @@ final class DoseTapUITests: XCTestCase {
             app.launchArguments += ["--uitesting-auto-night-reset", "-UIPreferredContentSizeCategoryName",
                 name.contains("LargeText") ? "UICTContentSizeCategoryAccessibilityXXXL" : "UICTContentSizeCategoryL"]
         }
+        if name.contains("testFirstRunSupplyAndAlarm") {
+            app.launchArguments += ["-setup_completed_v2", "NO", "-healthkit_enabled", "NO", "-whoop_enabled", "NO"]
+            app.launchEnvironment["DOSETAP_DAYTIME_TEST_ID"] = UUID().uuidString
+        }
         if name.contains("testMedicationQuickLog") {
             app.launchArguments += ["--uitesting-auto-night-reset", "-setup_completed_v2", "YES", "-healthkit_enabled", "NO", "-whoop_enabled", "NO"]
         }
@@ -782,12 +786,55 @@ final class DoseTapUITests: XCTestCase {
         captureDashboard("Timeline Live quick log has its own visible wait")
     }
 
+    func testFirstRunSupplyAndAlarm() throws {
+        let next = app.buttons["Continue"]
+        XCTAssertTrue(next.waitForExistence(timeout: 10))
+        next.tap()
+        let supply = app.buttons["wizard-setup-supply"]
+        XCTAssertTrue(supply.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.textFields["XYWAV"].exists)
+        XCTAssertFalse(app.staticTexts["Medication Name"].exists)
+        supply.tap()
+        XCTAssertTrue(app.staticTexts["supply-check-product-scope"].waitForExistence(timeout: 5))
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["wizard-supply-later"].waitForExistence(timeout: 5))
+        app.buttons["wizard-supply-later"].tap()
+        XCTAssertTrue(app.staticTexts["wizard-supply-deferred"].waitForExistence(timeout: 5))
+        next.tap()
+        XCTAssertTrue(supply.waitForNonExistence(timeout: 5))
+        next.tap()
+        if #available(iOS 26, *) {
+            let alarm = app.buttons["wizard-locked-alarm"]
+            XCTAssertTrue(alarm.waitForExistence(timeout: 5))
+            alarm.tap()
+            XCTAssertTrue(app.buttons["testLockedAlarm"].waitForExistence(timeout: 5))
+        }
+    }
+
+    private func chooseTestMedicationInSettings() {
+        let link = app.buttons["Choose medications in Settings"]
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.tap()
+        let settings = app.navigationBars["Medications"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        let option = app.buttons["medication-choice-adderall_ir"]
+        XCTAssertTrue(option.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["medication-choice-xywav"].exists)
+        XCTAssertFalse(app.buttons["medication-choice-wakix"].exists)
+        if !option.isSelected { option.tap() }
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: option)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 5), .completed)
+        settings.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["Stimulant"].waitForExistence(timeout: 5))
+    }
+
     func testMedicationQuickLogHistoryLargeText() { testMedicationQuickLogRequiresExplicitAmountAndTime() }
 
     func testMedicationQuickLogRequiresExplicitAmountAndTime() {
         let entry = app.buttons["tonight-log-medication"]
         XCTAssertTrue(entry.waitForExistence(timeout: 10)); entry.tap()
         XCTAssertTrue(app.navigationBars["Log Medication"].waitForExistence(timeout: 10))
+        chooseTestMedicationInSettings()
         app.buttons["Stimulant"].tap(); app.buttons["Adderall"].tap()
         XCTAssertFalse(app.buttons["Add"].isEnabled)
         app.buttons["10 mg"].tap()
@@ -825,6 +872,7 @@ final class DoseTapUITests: XCTestCase {
 
     func testDurableLogMedicationBatchFailureAndConfirmedDuplicateRetry() {
         XCTAssertTrue(app.navigationBars["Log Medication"].waitForExistence(timeout: 15))
+        chooseTestMedicationInSettings()
         app.buttons["Stimulant"].tap()
         for index in 0..<2 {
             app.buttons["Adderall"].tap()
