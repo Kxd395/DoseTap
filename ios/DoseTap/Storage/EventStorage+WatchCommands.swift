@@ -36,6 +36,224 @@ extension EventStorage {
         databaseInitializationFailure == nil && db != nil
     }
 
+    /// Checked reads distinguish a missing row from a failed or partial query.
+    func checkedWatchReceipt(_ id: UUID) throws -> WatchCommandReceiptRow? {
+        let rows: [WatchCommandReceiptRow] = try readExportRows("""
+            SELECT command_id, kind, transport, issued_at_utc, occurred_at_utc, received_at_utc,
+                   expected_session_id, status, ack_json, result_event_id, result_session_id, updated_at_utc
+            FROM watch_command_receipts WHERE command_id = ?
+            """, binding: id.uuidString) { stmt in
+            for column in 0..<sqlite3_column_count(stmt) where sqlite3_column_type(stmt, column) != SQLITE_NULL {
+                guard let text = try StoredExportColumn(statement: stmt, index: column).text,
+                      !text.utf8.contains(0) else { throw ExportReadError.unreadable }
+            }
+            guard let row = decodeWatchReceiptRow(stmt), row.commandId == id,
+                  row.occurredAt != nil || sqlite3_column_type(stmt, 4) == SQLITE_NULL else {
+                throw ExportReadError.unreadable
+            }
+            switch row.status {
+            case .final:
+                guard let ack = row.decodedAck, ack.commandId == id, ack.kind == row.kind,
+                      ack.outcome.isStoredInLedger, !ack.isReplay,
+                      ack.committedEventId == row.resultEventId, ack.committedSessionId == row.resultSessionId else {
+                    throw ExportReadError.unreadable
+                }
+            case .inFlight:
+                guard row.ackJson == nil, row.resultEventId == nil, row.resultSessionId == nil else {
+                    throw ExportReadError.unreadable
+                }
+            }
+            return row
+        }
+        guard rows.count <= 1 else { throw ExportReadError.unreadable }
+        return rows.first
+    }
+
+    struct WatchSleepRow {
+        let id: String
+        let session: String
+        let type: String
+        let occurred: Date
+        let hasNotes: Bool
+
+        func matches(_ receipt: WatchCommandReceiptRow) -> Bool {
+            receipt.kind == .logSleepEvent && id == receipt.commandId.uuidString &&
+                occurred == receipt.occurredAt && WatchSleepEventKind(rawValue: type) != nil &&
+                (receipt.expectedSessionId == nil || receipt.expectedSessionId == session) &&
+                (receipt.resultSessionId == nil || receipt.resultSessionId == session)
+        }
+    }
+
+    func checkedWatchSleepRow(_ id: UUID) throws -> WatchSleepRow? {
+        let rows: [WatchSleepRow] = try readExportRows("""
+            SELECT session_id, event_type, timestamp, notes IS NOT NULL FROM sleep_events WHERE id = ?
+            """, binding: id.uuidString) { stmt in
+            guard let session = try StoredExportColumn(statement: stmt, index: 0).text, !session.isEmpty,
+                  let type = try StoredExportColumn(statement: stmt, index: 1).text,
+                  let raw = try StoredExportColumn(statement: stmt, index: 2).text,
+                  let occurred = AppFormatters.parseISO8601Flexible(raw) else { throw ExportReadError.unreadable }
+            return WatchSleepRow(id: id.uuidString, session: session, type: type, occurred: occurred,
+                                 hasNotes: sqlite3_column_int(stmt, 3) != 0)
+        }
+        guard rows.count <= 1 else { throw ExportReadError.unreadable }
+        return rows.first
+    }
+
+    private func verifiedFinal(_ ack: WatchCommandAck) throws -> WatchCommandReceiptRow {
+        let json = try WatchWireCodec.encodeAckData(ack)
+        guard let receipt = try checkedWatchReceipt(ack.commandId), receipt.status == .final,
+              receipt.ackJson?.utf8.elementsEqual(json) == true else { throw ExportReadError.unreadable }
+        return receipt
+    }
+
+    /// The caller owns the transaction. An ignored UPDATE or a rewritten ACK must roll it back.
+    @discardableResult
+    private func finishWatchCommand(_ ack: WatchCommandAck) throws -> WatchCommandReceiptRow {
+        guard finalizeWatchReceipt(commandId: ack.commandId, ack: ack, eventId: ack.committedEventId,
+                                   sessionId: ack.committedSessionId, updatedAt: ack.decidedAt) else {
+            throw ExportReadError.unreadable
+        }
+        return try verifiedFinal(ack)
+    }
+
+    /// A log can have committed just before interruption or failure of the final receipt write.
+    /// Never discard a pending row on a failed read, or repeat the insert over an existing event.
+    func recoverWatchLog(_ id: UUID, now: Date) throws -> WatchCommandReceiptRow? {
+        try withSQLiteTransaction {
+            guard let pending = try checkedWatchReceipt(id), pending.kind == .logSleepEvent,
+                  pending.status == .inFlight else { throw ExportReadError.unreadable }
+            guard let event = try checkedWatchSleepRow(id) else {
+                guard deleteWatchReceipt(commandId: id), try checkedWatchReceipt(id) == nil else {
+                    throw ExportReadError.unreadable
+                }
+                return nil
+            }
+            guard event.matches(pending) else { throw ExportReadError.unreadable }
+            return try finishWatchCommand(.init(commandId: id, kind: .logSleepEvent, outcome: .committed,
+                message: "Saved", committedEventId: event.id, committedSessionId: event.session, decidedAt: now))
+        }
+    }
+
+    func finishWatchLog(_ ack: WatchCommandAck) throws {
+        try withSQLiteTransaction {
+            guard let row = try checkedWatchReceipt(ack.commandId),
+                  row.kind == .logSleepEvent, row.status == .inFlight else { throw ExportReadError.unreadable }
+            if ack.outcome.isSuccessLike {
+                guard let event = try checkedWatchSleepRow(row.commandId), event.matches(row),
+                      ack.committedEventId == event.id, ack.committedSessionId == event.session else {
+                    throw ExportReadError.unreadable
+                }
+            }
+            try finishWatchCommand(ack)
+        }
+    }
+
+    /// Do not expose a legacy split-write success in a snapshot or a direct replay
+    /// unless the matching log was durably cancelled or is still absent after deletion.
+    private func verifyWatchUndoReplay(_ ack: WatchCommandAck) throws {
+        guard let id = ack.committedEventId.flatMap(UUID.init(uuidString:)),
+              let target = try checkedWatchReceipt(id), target.kind == .logSleepEvent,
+              target.decodedAck?.outcome == .blocked(.cancelledByUndo) ||
+                (target.decodedAck?.outcome == .committed && target.resultEventId == id.uuidString),
+              try checkedWatchSleepRow(id) == nil else { throw ExportReadError.unreadable }
+    }
+
+    /// No suspension or repository publication until SQLite commits the entire Undo.
+    func commitWatchUndo(_ command: WatchCommand, transport: WatchTransport, now: Date) throws
+        -> (ack: WatchCommandAck, deleted: WatchSleepRow?) {
+        guard isWatchStorageAvailable, command.kind == .undoSleepEvent,
+              case .undoSleepEvent(let targetID) = command.payload else { throw ExportReadError.unreadable }
+        let id = command.commandId
+        let eventID = targetID.uuidString
+        return try withSQLiteTransaction {
+            if let prior = try checkedWatchReceipt(id) {
+                guard prior.kind == .undoSleepEvent,
+                      isoFormatter.string(from: prior.issuedAt) == isoFormatter.string(from: command.issuedAt),
+                      prior.expectedSessionId == command.expectation.sessionId else { throw ExportReadError.unreadable }
+                if let ack = prior.decodedAck {
+                    if ack.outcome.isSuccessLike {
+                        guard ack.committedEventId == eventID else { throw ExportReadError.unreadable }
+                        try verifyWatchUndoReplay(ack)
+                    }
+                    return (ack.asReplay(), nil)
+                }
+            } else {
+                guard insertWatchReceiptInFlight(command, transport: transport, receivedAt: now) else {
+                    throw ExportReadError.unreadable
+                }
+            }
+            @MainActor func refuse(_ outcome: WatchCommandOutcome, _ message: String) throws -> (WatchCommandAck, WatchSleepRow?) {
+                let ack = WatchCommandAck(commandId: id, kind: .undoSleepEvent, outcome: outcome,
+                                          message: message, decidedAt: now)
+                try finishWatchCommand(ack)
+                return (ack, nil)
+            }
+            if let rejection = WatchCommandValidator.validate(command, transport: transport, receivedAt: now) {
+                return try refuse(.rejected(rejection), "Undo could not be verified.")
+            }
+            let target = try checkedWatchReceipt(targetID)
+            let event = try checkedWatchSleepRow(targetID)
+            let missing = "Review this event in iPhone History."
+            if let target {
+                guard target.kind == .logSleepEvent else { return try refuse(.blocked(.undoTargetMissing), missing) }
+                if target.decodedAck?.outcome == .blocked(.cancelledByUndo) {
+                    guard event == nil else { throw ExportReadError.unreadable }
+                } else {
+                    if target.status == .final {
+                        guard target.decodedAck?.outcome == .committed, target.resultEventId == eventID,
+                              event != nil else { return try refuse(.blocked(.undoTargetMissing), missing) }
+                    }
+                    guard let occurred = target.occurredAt else { throw ExportReadError.unreadable }
+                    let age = command.issuedAt.timeIntervalSince(occurred)
+                    guard age >= 0, age <= WatchCompanionSchema.undoServerLimit else {
+                        return try refuse(.blocked(.undoWindowExpired), "Undo window expired. Edit in iPhone History.")
+                    }
+                    if let event, !event.matches(target) || event.hasNotes {
+                        return try refuse(.blocked(.undoTargetMissing), missing)
+                    }
+                }
+            } else if event != nil {
+                return try refuse(.blocked(.undoTargetMissing), missing)
+            }
+
+            if let event {
+                try enqueueCloudKitTombstoneOrThrow(recordType: "DoseTapSleepEvent", recordName: event.id)
+                guard sqlite3_changes(db) == 1 else { throw ExportReadError.unreadable }
+                try deleteRecordByIdInCurrentTransactionOrThrow(table: "sleep_events", id: event.id)
+                guard sqlite3_changes(db) == 1 else { throw ExportReadError.unreadable }
+            }
+            let expectedTarget: WatchCommandReceiptRow
+            if let target, target.status == .final {
+                expectedTarget = target
+            } else {
+                let cancellation = WatchCommandAck(commandId: targetID, kind: .logSleepEvent,
+                    outcome: .blocked(.cancelledByUndo), message: "Cancelled on watch.", decidedAt: now)
+                if target != nil {
+                    expectedTarget = try finishWatchCommand(cancellation)
+                } else {
+                    guard upsertFinalWatchReceiptTombstone(targetCommandId: targetID, ack: cancellation, receivedAt: now)
+                    else { throw ExportReadError.unreadable }
+                    expectedTarget = try verifiedFinal(cancellation)
+                }
+            }
+            let ack = WatchCommandAck(commandId: id, kind: .undoSleepEvent, outcome: .committed,
+                message: event == nil ? "Undo recorded." : "Event removed.", committedEventId: eventID,
+                committedSessionId: event?.session ?? target?.expectedSessionId, decidedAt: now)
+            try finishWatchCommand(ack)
+            guard try checkedWatchReceipt(targetID) == expectedTarget, try checkedWatchSleepRow(targetID) == nil else {
+                throw ExportReadError.unreadable
+            }
+            if event != nil {
+                let tombstones = try readExportRows("""
+                    SELECT 1 FROM cloudkit_tombstones WHERE key = 'DoseTapSleepEvent:' || ?1
+                      AND record_type = 'DoseTapSleepEvent' AND record_name = ?1
+                    """, binding: eventID) { _ in true }
+                guard tombstones == [true] else { throw ExportReadError.unreadable }
+            }
+            return (ack, event)
+        }
+    }
+
     func fetchWatchReceipt(commandId: UUID) -> WatchCommandReceiptRow? {
         guard isWatchStorageAvailable, let db else { return nil }
         let sql = """
@@ -89,7 +307,7 @@ extension EventStorage {
         }
         sqlite3_bind_text(stmt, 8, receivedStr, -1, SQLITE_TRANSIENT)
 
-        return sqlite3_step(stmt) == SQLITE_DONE
+        return sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1
     }
 
     @discardableResult
@@ -108,7 +326,7 @@ extension EventStorage {
         let sql = """
         UPDATE watch_command_receipts
         SET status = 'final', ack_json = ?, result_event_id = ?, result_session_id = ?, updated_at_utc = ?
-        WHERE command_id = ?
+        WHERE command_id = ? AND status = 'in_flight'
         """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
@@ -160,13 +378,13 @@ extension EventStorage {
         sqlite3_bind_text(stmt, 4, nowStr, -1, SQLITE_TRANSIENT)
         sqlite3_bind_text(stmt, 5, ackString, -1, SQLITE_TRANSIENT)
         sqlite3_bind_text(stmt, 6, nowStr, -1, SQLITE_TRANSIENT)
-        return sqlite3_step(stmt) == SQLITE_DONE
+        return sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1
     }
 
     @discardableResult
     func deleteWatchReceipt(commandId: UUID) -> Bool {
         guard isWatchStorageAvailable, let db else { return false }
-        let sql = "DELETE FROM watch_command_receipts WHERE command_id = ?"
+        let sql = "DELETE FROM watch_command_receipts WHERE command_id = ? AND status = 'in_flight'"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
         defer { sqlite3_finalize(stmt) }
@@ -214,6 +432,12 @@ extension EventStorage {
                   let data = String(cString: ptr).data(using: .utf8),
                   case .success(let ack) = WatchWireCodec.decodeAckData(data) else {
                 continue
+            }
+            if ack.kind == .undoSleepEvent && ack.outcome.isSuccessLike {
+                do {
+                    guard try checkedWatchReceipt(ack.commandId)?.decodedAck == ack else { continue }
+                    try verifyWatchUndoReplay(ack)
+                } catch { continue }
             }
             acks.append(ack)
         }

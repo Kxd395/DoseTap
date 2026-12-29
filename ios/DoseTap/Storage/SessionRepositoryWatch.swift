@@ -9,12 +9,6 @@ enum WatchSleepEventCommitResult: Equatable, Sendable {
     case failed(String)
 }
 
-enum WatchSleepEventUndoResult: Equatable, Sendable {
-    case committed(String)
-    case blocked(WatchDenialCode, String)
-    case retryLater(WatchRetryCode, String)
-}
-
 @MainActor
 extension SessionRepository {
     var isWatchStorageAvailable: Bool {
@@ -69,25 +63,11 @@ extension SessionRepository {
         let rows = storage.fetchInFlightWatchReceipts()
         for row in rows {
             if row.kind == .logSleepEvent {
-                if storage.sleepEventExists(id: row.commandId.uuidString) {
-                    let ack = WatchCommandAck(
-                        commandId: row.commandId,
-                        kind: row.kind,
-                        outcome: .committed,
-                        message: "Saved",
-                        committedEventId: row.commandId.uuidString,
-                        committedSessionId: row.expectedSessionId,
-                        decidedAt: timestamp
-                    )
-                    storage.finalizeWatchReceipt(
-                        commandId: row.commandId,
-                        ack: ack,
-                        eventId: row.commandId.uuidString,
-                        sessionId: row.expectedSessionId,
-                        updatedAt: timestamp
-                    )
-                } else {
-                    storage.deleteWatchReceipt(commandId: row.commandId)
+                do {
+                    _ = try storage.recoverWatchLog(row.commandId, now: timestamp)
+                } catch {
+                    // Keep the pending receipt. Redelivery retries the checked recovery.
+                    continue
                 }
             } else if row.kind.isMedication {
                 let ack = WatchCommandAck(
@@ -131,18 +111,19 @@ extension SessionRepository {
             return .retryLater(.phoneStorageUnavailable, "iPhone storage unavailable. Will retry automatically.")
         }
 
-        // Check for an undo tombstone that arrived before this sleep event.
-        if let existingReceipt = storage.fetchWatchReceipt(commandId: commandId),
-           existingReceipt.status == .final,
-           let decoded = existingReceipt.decodedAck,
-           case .blocked(.cancelledByUndo) = decoded.outcome {
-            return .blocked(.cancelledByUndo, "Cancelled on watch before sync.")
-        }
-
         let eventId = commandId.uuidString
-        // Never overwrite an existing event row (guards against clobbering user edits on duplicate delivery).
-        if storage.sleepEventExists(id: eventId) {
-            return .alreadyApplied(eventId: eventId)
+        do {
+            if let receipt = try storage.checkedWatchReceipt(commandId), receipt.status == .final {
+                guard receipt.kind == .logSleepEvent, receipt.decodedAck?.outcome == .blocked(.cancelledByUndo) else {
+                    return .blocked(.policyBlocked, "Review this event in iPhone History.")
+                }
+                return .blocked(.cancelledByUndo, "Cancelled on watch before sync.")
+            }
+            if try storage.checkedWatchSleepRow(commandId) != nil {
+                return .alreadyApplied(eventId: eventId)
+            }
+        } catch {
+            return .retryLater(.phoneStorageUnavailable, "iPhone storage unavailable. Will retry.")
         }
 
         refreshForTimeChange()
@@ -183,9 +164,6 @@ extension SessionRepository {
             return .committed(eventId: eventId, sessionId: sessionId)
 
         case .closedSession(let sessionId, let sessionDate):
-            guard !storage.sleepEventExists(id: eventId) else {
-                return .alreadyApplied(eventId: eventId)
-            }
             guard storage.insertSleepEvent(
                 id: eventId,
                 eventType: kind.storageType,
@@ -220,43 +198,32 @@ extension SessionRepository {
         }
     }
 
-    func undoWatchSleepEvent(
-        targetCommandId: UUID,
-        undoIssuedAt: Date,
-        now: Date
-    ) -> WatchSleepEventUndoResult {
-        guard isWatchStorageAvailable else {
-            return .retryLater(.phoneStorageUnavailable, "iPhone storage unavailable. Will retry.")
+    /// A pending log may already have a committed event. Recover it on redelivery
+    /// as well as launch, without waiting for a restart or replacing an edited row.
+    func existingWatchLog(_ command: WatchCommand, now: Date) throws -> WatchCommandAck? {
+        guard let prior = try storage.checkedWatchReceipt(command.commandId) else {
+            guard try storage.checkedWatchSleepRow(command.commandId) == nil else { throw ExportReadError.unreadable }
+            return nil
         }
+        guard prior.kind == .logSleepEvent else { throw ExportReadError.unreadable }
+        if let ack = prior.decodedAck { return ack }
+        return try storage.recoverWatchLog(command.commandId, now: now)?.decodedAck
+    }
 
-        let targetIdString = targetCommandId.uuidString
-        if let targetReceipt = storage.fetchWatchReceipt(commandId: targetCommandId),
-           targetReceipt.status == .final {
-            let referenceOccurred = targetReceipt.occurredAt ?? targetReceipt.issuedAt
-            if undoIssuedAt.timeIntervalSince(referenceOccurred) > WatchCompanionSchema.undoServerLimit {
-                return .blocked(.undoWindowExpired, "Undo window expired. Edit or delete in iPhone History.")
+    func finishWatchLog(_ ack: WatchCommandAck) throws {
+        try storage.finishWatchLog(ack)
+    }
+
+    func undoWatchSleepEvent(_ command: WatchCommand, transport: WatchTransport, now: Date) throws -> WatchCommandAck {
+        let result = try storage.commitWatchUndo(command, transport: transport, now: now)
+        if let event = result.deleted {
+            Task {
+                await DiagnosticLogger.shared.logSleepEventDeleted(sessionId: event.session,
+                    eventType: event.type, eventId: event.id)
             }
-            if storage.sleepEventExists(id: targetIdString) {
-                deleteSleepEvent(id: targetIdString)
-                return .committed("Event removed.")
-            }
-            return .committed("Event already removed.")
+            sessionDidChange.send()
         }
-
-        // Target not yet received: record a tombstone so a delayed transferUserInfo is cancelled cleanly.
-        let tombstoneAck = WatchCommandAck(
-            commandId: targetCommandId,
-            kind: .logSleepEvent,
-            outcome: .blocked(.cancelledByUndo),
-            message: "Cancelled on watch before sync.",
-            decidedAt: now
-        )
-        _ = storage.upsertFinalWatchReceiptTombstone(
-            targetCommandId: targetCommandId,
-            ack: tombstoneAck,
-            receivedAt: now
-        )
-        return .committed("Undo recorded before delivery.")
+        return result.ack
     }
 
     private static func quickLogColorHex(for kind: WatchSleepEventKind) -> String {

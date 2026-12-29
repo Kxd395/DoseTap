@@ -112,9 +112,31 @@ final class WatchCommandRouter {
             return WatchCommandRouteResponse(ack: ack, snapshot: nil)
         }
 
-        // 2. Receipt ledger lookup BEFORE age/policy checks for exact idempotent replay.
-        if let existing = sessionRepository.watchReceipt(for: command.commandId),
-           existing.status == .final,
+        func retryStorage() -> WatchCommandRouteResponse {
+            .init(ack: .init(commandId: command.commandId, kind: command.kind,
+                outcome: .retryLater(.phoneStorageUnavailable), message: "Could not verify this event. Will retry.",
+                decidedAt: receivedAt), snapshot: nil)
+        }
+
+        // 2. Replay precedes age checks. Undo must own its receipt from lookup through commit.
+        if command.kind == .undoSleepEvent {
+            guard case .undoSleepEvent = command.payload else {
+                return .init(ack: .init(commandId: command.commandId, kind: command.kind,
+                    outcome: .rejected(.kindPayloadMismatch), message: "Invalid Undo.", decidedAt: receivedAt), snapshot: nil)
+            }
+            do {
+                let ack = try sessionRepository.undoWatchSleepEvent(command, transport: transport, now: receivedAt)
+                return .init(ack: ack, snapshot: snapshotProvider())
+            } catch { return retryStorage() }
+        }
+        if command.kind == .logSleepEvent {
+            do {
+                if let stored = try sessionRepository.existingWatchLog(command, now: receivedAt) {
+                    return .init(ack: stored.asReplay(), snapshot: snapshotProvider())
+                }
+            } catch { return retryStorage() }
+        } else if let existing = sessionRepository.watchReceipt(for: command.commandId),
+           existing.kind == command.kind, existing.status == .final,
            let storedAck = existing.decodedAck {
             routerLog.info("Watch command replayed from ledger kind=\(command.kind.rawValue, privacy: .private)")
             return WatchCommandRouteResponse(
@@ -178,7 +200,10 @@ final class WatchCommandRouter {
         )
 
         // 7. Finalize ledger unless outcome is retryLater (remove in-flight so redelivery retries).
-        if ack.outcome.isStoredInLedger {
+        if command.kind == .logSleepEvent, ack.outcome.isStoredInLedger {
+            do { try sessionRepository.finishWatchLog(ack) }
+            catch { return retryStorage() }
+        } else if ack.outcome.isStoredInLedger {
             _ = sessionRepository.finalizeWatchReceipt(
                 commandId: command.commandId,
                 ack: ack,
@@ -227,20 +252,10 @@ final class WatchCommandRouter {
                 return DispatchExecution(outcome: .failed(.persistence), message: message, eventId: nil, sessionId: nil)
             }
 
-        case .undoSleepEvent(let targetCommandId):
-            let result = sessionRepository.undoWatchSleepEvent(
-                targetCommandId: targetCommandId,
-                undoIssuedAt: command.issuedAt,
-                now: receivedAt
-            )
-            switch result {
-            case .committed(let message):
-                return DispatchExecution(outcome: .committed, message: message, eventId: targetCommandId.uuidString, sessionId: sessionRepository.activeSessionId)
-            case .blocked(let code, let message):
-                return DispatchExecution(outcome: .blocked(code), message: message, eventId: nil, sessionId: nil)
-            case .retryLater(let code, let message):
-                return DispatchExecution(outcome: .retryLater(code), message: message, eventId: nil, sessionId: nil)
-            }
+        case .undoSleepEvent:
+            // Valid Undo commands take the synchronous transaction path before dispatch.
+            return DispatchExecution(outcome: .rejected(.kindPayloadMismatch), message: "Invalid Undo.",
+                                     eventId: nil, sessionId: nil)
 
         case .dose1:
             let dispatchResult = await coordinator.confirmDose1FromWatch(command)
