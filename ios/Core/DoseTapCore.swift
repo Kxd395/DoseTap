@@ -37,6 +37,7 @@ public protocol DoseTapSessionStateProviding: AnyObject {
     var dose1Time: Date? { get }
     var dose2Time: Date? { get }
     var snoozeCount: Int { get }
+    var doseWindowSnoozeLimit: Int { get }
     var dose2Skipped: Bool { get }
     var wakeFinalTime: Date? { get }
     var checkInCompleted: Bool { get }
@@ -47,6 +48,7 @@ public protocol DoseTapSessionStateProviding: AnyObject {
 @available(iOS 13.0, macOS 10.15, watchOS 6.0, tvOS 13.0, *)
 public extension DoseTapSessionStateProviding {
     var isDose1TimeUnknown: Bool { false }
+    var doseWindowSnoozeLimit: Int { DoseWindowConfig().maxSnoozes }
 }
 
 // MARK: - Core Bridge Class
@@ -106,12 +108,13 @@ public class DoseTapCore: ObservableObject {
         sessionRepository?.dose2Skipped ?? false
     }
     
-    private let windowCalculator: DoseWindowCalculator
+    private var windowCalculator: DoseWindowCalculator {
+        let limit = sessionRepository?.doseWindowSnoozeLimit ?? DoseWindowConfig().maxSnoozes
+        return DoseWindowCalculator(config: DoseWindowConfig(maxSnoozes: limit))
+    }
     private var repositoryObserver: AnyCancellable?
     
-    public init() {
-        self.windowCalculator = DoseWindowCalculator()
-    }
+    public init() {}
     
     /// Set the session repository and observe changes
     public func setSessionRepository(_ repo: DoseTapSessionStateProviding) {

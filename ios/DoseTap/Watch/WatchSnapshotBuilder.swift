@@ -30,7 +30,7 @@ struct WatchSnapshotBuilder {
     func build(publisherId: UUID, revision: Int64) -> WatchSessionSnapshot {
         let now = nowProvider()
         let timeZone = timeZoneProvider()
-        let policyMaxSnoozes = DoseCore.DoseWindowConfig().maxSnoozes
+        let policyMaxSnoozes = alarmService.maxSnoozesAllowed
 
         let dose1Recorded = sessionRepository.dose1Time != nil
         let verifiedDose1 = sessionRepository.dose1TimeForReminders

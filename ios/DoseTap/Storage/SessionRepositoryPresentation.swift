@@ -15,10 +15,12 @@ extension SessionRepository {
 
     // MARK: - Computed Context (for UI binding)
 
+    public var doseWindowSnoozeLimit: Int { AlarmService.shared.maxSnoozesAllowed }
+
     /// Computed dose window context based on current session state.
     /// This is THE context that UI should bind to - it derives from repository state.
     public var currentContext: DoseWindowContext {
-        let calculator = DoseWindowCalculator(now: clock)
+        let calculator = DoseWindowCalculator(config: .init(maxSnoozes: doseWindowSnoozeLimit), now: clock)
         let context = calculator.context(
             dose1At: dose1Time,
             dose2TakenAt: dose2Time,

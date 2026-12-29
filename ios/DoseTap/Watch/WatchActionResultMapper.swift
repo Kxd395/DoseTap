@@ -36,7 +36,7 @@ enum WatchActionResultMapper {
             case .afterSkip:
                 return (.needsPhone(.afterSkip), "Dose 2 was skipped. Review on iPhone to correct.")
             case .dose1Record, .dose2Record, .skipDose:
-                mapperLog.error("Watch mapper received unexpected unconsumed confirmation for kind=\(kind.rawValue, privacy: .public)")
+                mapperLog.error("Watch mapper received unexpected unconsumed confirmation for kind=\(kind.rawValue, privacy: .private)")
                 return (.failed(.persistence), "Confirmation could not be completed on iPhone. Open DoseTap to review.")
             }
 
@@ -46,7 +46,7 @@ enum WatchActionResultMapper {
                 return (.needsPhone(.expiredWindowResolution), "The Dose 2 window ended. Record the actual time or mark it missed on iPhone.")
             case .snooze where decisionPhase == .nearClose:
                 return (.blocked(.snoozeNearClose), reason)
-            case .snooze where maxSnoozes > 0 && snoozeCount >= maxSnoozes:
+            case .snooze where snoozeCount >= maxSnoozes:
                 return (.blocked(.snoozeLimit), reason)
             case .snooze where decisionPhase == .active:
                 return (.blocked(.noAlarmToSnooze), reason)

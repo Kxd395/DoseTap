@@ -47,7 +47,7 @@ final class WatchCommandSender {
         let timeoutTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
             guard !Task.isCancelled, gate.claim() else { return }
-            senderLog.warning("Live watch command timed out kind=\(command.kind.rawValue, privacy: .public)")
+            senderLog.warning("Live watch command timed out kind=\(command.kind.rawValue, privacy: .private)")
             onReply(.failure(.timedOut))
         }
 

@@ -101,7 +101,7 @@ final class WatchCommandRouter {
 
         // 1. Storage availability check before touching the ledger.
         guard sessionRepository.isWatchStorageAvailable else {
-            routerLog.warning("Watch command deferred: storage unavailable kind=\(command.kind.rawValue, privacy: .public)")
+            routerLog.warning("Watch command deferred: storage unavailable kind=\(command.kind.rawValue, privacy: .private)")
             let ack = WatchCommandAck(
                 commandId: command.commandId,
                 kind: command.kind,
@@ -116,7 +116,7 @@ final class WatchCommandRouter {
         if let existing = sessionRepository.watchReceipt(for: command.commandId),
            existing.status == .final,
            let storedAck = existing.decodedAck {
-            routerLog.info("Watch command replayed from ledger kind=\(command.kind.rawValue, privacy: .public)")
+            routerLog.info("Watch command replayed from ledger kind=\(command.kind.rawValue, privacy: .private)")
             return WatchCommandRouteResponse(
                 ack: storedAck.asReplay(),
                 snapshot: snapshotProvider()
@@ -190,7 +190,7 @@ final class WatchCommandRouter {
             _ = sessionRepository.storage.deleteWatchReceipt(commandId: command.commandId)
         }
 
-        routerLog.info("Watch command completed kind=\(command.kind.rawValue, privacy: .public) outcome=\(String(describing: ack.outcome), privacy: .private)")
+        routerLog.info("Watch command completed kind=\(command.kind.rawValue, privacy: .private) outcome=\(String(describing: ack.outcome), privacy: .private)")
         return WatchCommandRouteResponse(ack: ack, snapshot: snapshotProvider())
     }
 
@@ -279,7 +279,8 @@ final class WatchCommandRouter {
                 actionResult,
                 kind: kind,
                 decisionPhase: decisionPhase,
-                snoozeCount: sessionRepository.snoozeCount
+                snoozeCount: sessionRepository.snoozeCount,
+                maxSnoozes: coordinator.alarmService.maxSnoozesAllowed
             )
             let sessionId = mapped.outcome.isSuccessLike ? sessionRepository.activeSessionId : nil
             return DispatchExecution(outcome: mapped.outcome, message: mapped.message, eventId: nil, sessionId: sessionId)

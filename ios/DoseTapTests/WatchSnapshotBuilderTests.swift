@@ -21,6 +21,18 @@ final class WatchSnapshotBuilderTests: XCTestCase {
         )
     }
 
+    func testSnapshotUsesConfiguredPhoneSnoozeLimit() {
+        let settings = UserSettingsManager.shared
+        let original = settings.maxSnoozes
+        defer { settings.maxSnoozes = original }
+        let builder = WatchSnapshotBuilder(sessionRepository: repository,
+                                           nowProvider: { self.now }, timeZoneProvider: { self.utc })
+        for limit in [0, 1, 6] {
+            settings.maxSnoozes = limit
+            XCTAssertEqual(builder.build(publisherId: UUID(), revision: 1).maxSnoozes, limit)
+        }
+    }
+
     func testSnapshotReflectsCommittedStateBathroomAttributionAndBoundedEvents() {
         let dose1 = now.addingTimeInterval(-165 * 60)
         XCTAssertTrue(repository.setDose1Time(dose1).isCommitted)

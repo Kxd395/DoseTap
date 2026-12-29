@@ -242,7 +242,7 @@ public enum DoseRegistrationPolicy {
 
         switch input.windowPhase {
         case .active:
-            if config.maxSnoozes > 0, input.snoozeCount >= config.maxSnoozes {
+            if input.snoozeCount >= config.maxSnoozes {
                 return .blocked(reason: "Snooze limit reached (\(config.maxSnoozes))")
             }
             return .allowed

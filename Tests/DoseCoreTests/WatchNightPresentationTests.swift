@@ -200,6 +200,15 @@ final class WatchNightPresentationTests: XCTestCase {
         )
         XCTAssertEqual(pLimited.snoozeControl, .disabled(reason: "Snooze limit reached (2)"))
 
+        let disabled = WatchNightPresentation.make(
+            snapshot: makeSnapshot(generatedAt: now, dose1Time: dose1, maxSnoozes: 0),
+            now: now, link: liveLink(syncedAt: now), watchTimeZone: utc,
+            queue: WatchPendingQueue(), localLastBathroom: nil
+        )
+        guard case .disabled = disabled.snoozeControl else {
+            return XCTFail("A zero phone snooze limit must disable the watch action")
+        }
+
         // No-alarm night hides snooze
         let pNoAlarm = WatchNightPresentation.make(
             snapshot: makeSnapshot(generatedAt: now, dose1Time: dose1, snoozeCount: 0, maxSnoozes: 3, dose2ReminderEnabled: false),

@@ -341,6 +341,13 @@ final class DoseRegistrationPolicyTests: XCTestCase {
         }
     }
 
+    func testZeroSnoozeLimitBlocksBeforePersistence() {
+        let input = makeInput(dose1Time: d1, windowPhase: .active)
+        let result = DoseRegistrationPolicy.evaluateSnooze(
+            input: input, at: decisionTime, config: DoseWindowConfig(maxSnoozes: 0))
+        guard case .blocked = result else { return XCTFail("No snoozes allowed") }
+    }
+
     func testSnooze_blocked_limitReached() {
         let input = makeInput(dose1Time: d1, snoozeCount: 3, windowPhase: .active)
         let config = DoseWindowConfig(maxSnoozes: 3)

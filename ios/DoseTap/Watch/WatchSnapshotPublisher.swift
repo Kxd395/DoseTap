@@ -93,7 +93,7 @@ final class WatchSnapshotPublisher {
     func publishImmediately(reason: String) {
         debounceTask?.cancel()
         guard let snapshot = buildNextSnapshot() else { return }
-        publisherLog.debug("Publishing watch snapshot rev=\(snapshot.snapshotRevision, privacy: .public) reason=\(reason, privacy: .public)")
+        publisherLog.debug("Publishing watch snapshot rev=\(snapshot.snapshotRevision, privacy: .public) reason=\(reason, privacy: .private)")
         onPublish(snapshot)
     }
 

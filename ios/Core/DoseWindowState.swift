@@ -142,7 +142,7 @@ public struct DoseWindowCalculator {
             snoozeState = .snoozeDisabled(reason: "<\(config.nearWindowThresholdMin)m left")
             return DoseWindowContext(phase: .nearClose, primary: .takeBeforeWindowEnds(remaining: remaining), snooze: snoozeState, skip: canonicalSkipState(for: .nearClose), elapsedSinceDose1: elapsed, remainingToMax: remaining, errors: [], snoozeCount: snoozeCount)
         } else {
-            if config.maxSnoozes > 0 && snoozeCount >= config.maxSnoozes {
+            if snoozeCount >= config.maxSnoozes {
                 snoozeState = .snoozeDisabled(reason: "Snooze limit")
             } else {
                 snoozeState = .snoozeEnabled(remaining: remaining)
