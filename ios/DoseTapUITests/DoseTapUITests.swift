@@ -1813,7 +1813,13 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["dose1-saved-result"].waitForExistence(timeout: 10))
         captureDashboard("Dose 1 saved with separate alarm status")
         let retry = app.buttons["dose1-retry-alarm"]
-        revealDose1(retry); retry.tap()
+        // The fixture rejects the first diary write. Notification permissions
+        // determine whether the successful retry also needs an alarm retry.
+        if retry.exists || !app.staticTexts["dose1-alarm-result"].exists {
+            revealDose1(retry); retry.tap()
+        } else {
+            XCTAssertTrue(app.staticTexts["dose1-alarm-result"].label.contains("alarm set"))
+        }
         XCTAssertTrue(app.staticTexts["dose1-saved-result"].exists)
         let change = app.buttons["dose1-change-alarm"]
         revealDose1(change); change.tap()
