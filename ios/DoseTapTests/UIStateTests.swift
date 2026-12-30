@@ -1146,9 +1146,23 @@ final class DoseControlCopyTests: XCTestCase {
 
     func test_waitingStateSaysTapStartsEarlyReviewNotARecord() {
         let copy = DoseControlCopy.primary(status: .beforeWindow, isSkipped: false, hasDose2: false)
-        XCTAssertEqual(copy.title, "Waiting for Dose 2 window")
-        XCTAssertEqual(copy.subtitle, "Tap to review an early Dose 2")
+        let late = DoseControlCopy.primary(status: .closed, isSkipped: false, hasDose2: false)
+        XCTAssertEqual(copy.title, "Review Dose 2")
+        XCTAssertEqual(copy.title, late.title)
+        XCTAssertEqual(copy.subtitle, "Early · Only log a dose already taken")
+        XCTAssertEqual(late.subtitle, "Late · Only log a dose already taken")
         XCTAssertTrue(copy.accessibilityHint.contains("Nothing is recorded unless you confirm"))
+    }
+
+    func testDose2HoldNeedsAllThreeSecondsAndCannotLeaveTheControl() {
+        let hold = Dose2Hold(start: CGPoint(x: 40, y: 20), timestamp: 100)
+        XCTAssertFalse(hold.completed(at: 102.999))
+        XCTAssertFalse(hold.completed(at: .infinity))
+        XCTAssertTrue(hold.completed(at: 103))
+        let bounds = CGRect(x: 0, y: 0, width: 240, height: 64)
+        XCTAssertTrue(hold.contains(CGPoint(x: 72, y: 20), in: bounds))
+        XCTAssertFalse(hold.contains(CGPoint(x: 73, y: 20), in: bounds))
+        XCTAssertFalse(hold.contains(CGPoint(x: 40, y: -1), in: bounds))
     }
 
     func test_missedDose2OffersCorrection() {

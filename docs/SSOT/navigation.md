@@ -139,7 +139,7 @@ Early and expired-window reviews open directly from Tonight. Both keep the warni
 
 ## Dose controls and alarm screen (DOSETAP-90, DOSETAP-91, DOSETAP-93)
 
-- The dose button's spoken label always contains its visible text; status is its accessibility value. Before the window opens, the button reads "Waiting for Dose 2 window" with "Tap to review an early Dose 2"; a tap starts the existing early-dose warning and records nothing without confirmation.
+- The dose button's spoken label contains its visible text. Status is its accessibility value. Before and after the window, the same orange “Review Dose 2” button identifies Early or Late and reminds the person to log only a dose already taken. Tapping it opens the warning without recording anything.
 - Snooze controls name the configured snooze length (1–30 minutes), not a fixed 10 minutes.
 - The open-window status shows the alarm target and the window closing time. In the last 15 minutes, one countdown shows the closing time and minutes left in plain wording.
 - The in-app alarm screen offers Record Dose 2…, Snooze and Stop Alarm. Record Dose 2… stops the sound and starts the same Record Dose 2 review as the Tonight button; nothing is recorded until the user confirms. Snooze uses the notification snooze policy. Stop Alarm leaves Dose 2 unrecorded. The alarm screen is presented from an observer of the alarm service, so it appears as soon as ringing starts. A Record Dose 2 request from the alarm screen is used once and expires after 10 seconds.

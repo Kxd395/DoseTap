@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import DoseCore
 
 /// Confirmation describes an occurrence. No timer, alarm or wake selection writes a dose.
@@ -80,14 +81,17 @@ struct BedtimeDose2Sheet: View {
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
                     if let error {
-                        Text(error).font(.subheadline).accessibilityLabel("Not saved. \(error)")
+                        Text("Not saved. \(error)").font(.subheadline.weight(.semibold))
+                            .accessibilityIdentifier("dose2-save-error")
                         Button("Close") { dismiss() }.buttonStyle(.bordered)
                     } else if review.skipOnly {
                         missedAction.buttonStyle(.borderedProminent)
+                    } else if saving {
+                        ProgressView("Saving Dose 2…").frame(maxWidth: .infinity, minHeight: 60)
                     } else {
                         Dose2HoldControl(label: label, actual: earlier, confirm: { save(missed: false) })
-                            .id(Selection(earlier: earlier, wake: wake))
-                            .disabled(!valid || saving)
+                            .id(Selection(reviewID: review.id, earlier: earlier, wake: wake))
+                            .disabled(!valid)
                     }
                 }
                 .padding()
@@ -114,6 +118,7 @@ struct BedtimeDose2Sheet: View {
     }
 
     private struct Selection: Hashable {
+        let reviewID: UUID
         let earlier: Date?
         let wake: Dose2WakeKind
     }
@@ -130,7 +135,11 @@ struct BedtimeDose2Sheet: View {
     }
 
     private func save(missed: Bool) {
-        guard !saving, scenePhase == .active, error == nil, missed || valid else { return }
+        guard !saving, scenePhase == .active, error == nil else { return }
+        guard missed || valid else {
+            error = "Review the time of Dose 2."
+            return
+        }
         saving = true
         let occurrence = earlier
         let method = wake
@@ -211,11 +220,95 @@ struct Dose2TimeChoice: View {
     }
 }
 
+/// One uninterrupted contact. A lift at the threshold can arrive before UIKit
+/// delivers the long press. Only the original touch's timestamps can settle that race.
+struct Dose2Hold {
+    static let seconds: TimeInterval = 3
+    static let travel: CGFloat = 32
+    let start: CGPoint
+    let timestamp: TimeInterval
+
+    func contains(_ point: CGPoint, in bounds: CGRect) -> Bool {
+        bounds.contains(point) && hypot(point.x - start.x, point.y - start.y) <= Self.travel
+    }
+
+    func completed(at end: TimeInterval) -> Bool {
+        end.isFinite && end - timestamp >= Self.seconds
+    }
+}
+
+private struct Dose2HoldTarget: UIViewRepresentable {
+    enum Event { case began, interrupted, confirmed }
+    let send: (Event) -> Void
+
+    func makeUIView(context: Context) -> Target { Target() }
+    func updateUIView(_ view: Target, context: Context) {
+        view.send = send
+        view.isUserInteractionEnabled = context.environment.isEnabled
+        if !view.isUserInteractionEnabled { view.hold = nil }
+    }
+    static func dismantleUIView(_ view: Target, coordinator: ()) {
+        view.hold = nil
+        view.send = nil
+    }
+
+    final class Target: UIView {
+        var send: ((Event) -> Void)?
+        var hold: Dose2Hold?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            let press = UILongPressGestureRecognizer(target: self, action: #selector(recognized))
+            press.minimumPressDuration = Dose2Hold.seconds
+            press.allowableMovement = Dose2Hold.travel
+            press.cancelsTouchesInView = false
+            press.delaysTouchesEnded = false
+            addGestureRecognizer(press)
+        }
+        required init?(coder: NSCoder) { nil }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+            guard let touch = touches.first else { return }
+            hold = Dose2Hold(start: touch.location(in: self), timestamp: touch.timestamp)
+            send?(.began)
+        }
+
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+            guard let touch = touches.first, hold?.contains(touch.location(in: self), in: bounds) == true
+            else { return finish(.interrupted) }
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+            guard let hold, let touch = touches.first,
+                  hold.contains(touch.location(in: self), in: bounds),
+                  hold.completed(at: touch.timestamp) else { return finish(.interrupted) }
+            finish(.confirmed)
+        }
+
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+            finish(.interrupted)
+        }
+
+        @objc private func recognized(_ press: UILongPressGestureRecognizer) {
+            guard press.state == .began, let hold else { return }
+            finish(hold.contains(press.location(in: self), in: bounds) ? .confirmed : .interrupted)
+        }
+
+        private func finish(_ event: Event) {
+            guard hold != nil else { return }
+            hold = nil
+            guard window != nil, isUserInteractionEnabled else { return }
+            send?(event)
+        }
+    }
+}
+
 private struct Dose2HoldControl: View {
     let label: String
     let actual: Date?
     let confirm: () -> Void
-    @State private var pressing = false
+    @State private var started: ContinuousClock.Instant?
+    @State private var interrupted = false
     @State private var showAccessibleReview = false
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -223,33 +316,74 @@ private struct Dose2HoldControl: View {
     private var timeLabel: String { actual?.formatted(date: .omitted, time: .shortened) ?? "Now" }
 
     var body: some View {
-        VStack(spacing: 3) {
+        VStack(spacing: 10) {
+            if let started {
+                countdown(since: started)
+            } else if interrupted {
+                Text("Hold interrupted. Nothing saved.")
+                    .font(.subheadline.bold())
+                    .accessibilityIdentifier("dose2-hold-interrupted")
+            }
+            holdButton
+        }
+    }
+
+    // Keep the countdown above the fingertip. It never drives confirmation.
+    private func countdown(since start: ContinuousClock.Instant) -> some View {
+        TimelineView(.animation(minimumInterval: reduceMotion ? 0.25 : 0.05)) { _ in
+            let elapsed = start.duration(to: .now) / .seconds(1)
+            let progress = min(1, elapsed / Dose2Hold.seconds)
+            let remaining = max(1, Int(ceil(Dose2Hold.seconds - elapsed)))
+            VStack(spacing: 6) {
+                Text("Keep holding · \(remaining)")
+                    .font(.title2.bold().monospacedDigit())
+                    .multilineTextAlignment(.center)
+                GeometryReader { proxy in
+                    Capsule().fill(.primary.opacity(0.2))
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(.primary)
+                                .frame(width: proxy.size.width * (reduceMotion ? floor(progress * 3) / 3 : progress))
+                        }
+                }
+                .frame(height: 8)
+            }
+        }
+    }
+
+    private var holdButton: some View {
+        VStack(spacing: 4) {
             Text(label).font(.headline)
-            Text("Hold 3 seconds · \(timeLabel)").font(.subheadline)
+            Text("Hold 3 seconds · \(timeLabel)")
+                .font(.subheadline.bold())
+                .opacity(started == nil ? 1 : 0)
+                .overlay {
+                    if started != nil { Text(timeLabel).font(.subheadline.bold()) }
+                }
         }
         .multilineTextAlignment(.center)
         .foregroundStyle(.black)
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, minHeight: 60)
-        .background {
-            GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Color.orange
-                    Color.white.opacity(0.46)
-                        .frame(width: pressing ? proxy.size.width : 0)
-                        .animation(reduceMotion || !pressing ? nil : .linear(duration: 3), value: pressing)
+        .background(Color.orange)
+        .clipShape(RoundedRectangle(cornerRadius: 15))
+        .opacity(enabled ? 1 : 0.55)
+        .overlay {
+            Dose2HoldTarget { event in
+                guard enabled else { return }
+                switch event {
+                case .began:
+                    interrupted = false
+                    started = .now
+                case .interrupted:
+                    started = nil
+                    interrupted = true
+                case .confirmed:
+                    started = nil
+                    confirm()
                 }
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 15))
-        .opacity(enabled ? 1 : 0.55)
-        .contentShape(Rectangle())
-        // Only the gesture recognizer can commit. The fill is visual feedback only.
-        .onLongPressGesture(minimumDuration: 3, maximumDistance: 32) {
-            guard enabled else { return }
-            confirm()
-        } onPressingChanged: { pressing = $0 }
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel("\(label), \(timeLabel)")

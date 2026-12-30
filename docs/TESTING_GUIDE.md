@@ -225,6 +225,13 @@ missed outcomes. Work-night checks cover continuing, changing a single date and
 editing the wake time without recording a dose. A relaunch with the same test
 database must preserve the prior night without inserting the fixture again.
 
+For DOSETAP-128, use a disposable session with Dose 1 recorded 148 minutes
+ago in Night Mode. Verify that releasing after 2.5 seconds shows an interruption
+and that a fresh three-second hold records exactly once. Confirm the record
+survives relaunch without reseeding. Check the same warning layout and
+countdown for Late. Run the coordinator clock tests to verify that crossing
+the boundary while a review is open still blocks stale confirmation.
+
 Each Dose 2 confirmation journey reuses its own isolated diary across launches.
 In the alarm case, the debug simulator exposes a one-time trigger only after
 startup reminder reconciliation and scene activation. The test checks that

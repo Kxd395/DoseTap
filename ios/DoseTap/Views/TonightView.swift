@@ -520,7 +520,8 @@ struct LegacyTonightView: View {
                         sessionRepo: sessionRepo,
                         showExtraDoseWarning: $showExtraDoseWarning,
                         showMorningCheckIn: $showMorningCheckIn,
-                        coordinator: coordinator
+                        coordinator: coordinator,
+                        onBedtimeCommitted: handleOverrideActionResult
                     )
                 }
 
@@ -528,6 +529,7 @@ struct LegacyTonightView: View {
 
             if let overrideFeedback {
                 DoseActionFeedbackBanner(feedback: overrideFeedback)
+                    .accessibilityIdentifier("tonight-record-feedback")
                     .padding(.horizontal)
                     .padding(.top, 8)
             }
@@ -576,7 +578,8 @@ struct LegacyTonightView: View {
                                 sessionRepo: sessionRepo,
                                 showExtraDoseWarning: $showExtraDoseWarning,
                                 showMorningCheckIn: $showMorningCheckIn,
-                                coordinator: coordinator
+                                coordinator: coordinator,
+                                onBedtimeCommitted: handleOverrideActionResult
                             )
                         }
 

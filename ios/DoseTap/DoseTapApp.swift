@@ -120,10 +120,15 @@ struct DoseTapApp: App {
             UserSettingsManager.shared.soundEnabled = false
             let repository = SessionRepository.shared
             let args = ProcessInfo.processInfo.arguments
+            let elapsedMinutes: Int
+            if args.contains("--uitesting-just-open-dose2") { elapsedMinutes = 155 }
+            else if args.contains("--uitesting-late-dose2") { elapsedMinutes = 255 }
+            else if args.contains("--uitesting-near-early-dose2") { elapsedMinutes = 148 }
+            else if args.contains("--uitesting-early-dose2") { elapsedMinutes = 105 }
+            else { elapsedMinutes = 180 }
             repository.prepareWorkWarningUITestSession(
                 working: args.contains("--uitesting-work-warning"),
-                elapsedMinutes: args.contains("--uitesting-just-open-dose2") ? 155 :
-                    (args.contains("--uitesting-late-dose2") ? 255 : (args.contains("--uitesting-early-dose2") ? 105 : 180))
+                elapsedMinutes: elapsedMinutes
             )
         }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-alarm-ringing") {

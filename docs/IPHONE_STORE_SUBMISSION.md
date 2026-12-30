@@ -1,6 +1,6 @@
 # iPhone App Store submission record
 
-Candidate 0.5.5 (125) for `com.dosetap.ios`. These are proposed answers for the [offline iPhone build](../tools/iphone_release.md). Recheck them against the exact exported product, seller practices and territory choices each time. Record the answers Apple accepted separately.
+Candidate 0.5.5 (126) for `com.dosetap.ios`. These are proposed answers for the [offline iPhone build](../tools/iphone_release.md). Recheck them against the exact exported product, seller practices and territory choices each time. Record the answers Apple accepted separately.
 
 ## Public credit
 

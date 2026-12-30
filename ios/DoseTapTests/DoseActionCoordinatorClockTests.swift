@@ -264,6 +264,31 @@ final class DoseActionCoordinatorClockTests: XCTestCase {
         XCTAssertNotNil(metadata["work_warning_acknowledgement"])
     }
 
+    func testTwoMinutesEarlyUsesOneRetrospectiveRecordAfterHold() async throws {
+        dateProvider.advance(by: -90)
+        XCTAssertEqual(dateProvider.now().timeIntervalSince(dose1Time), 148 * 60)
+        guard case .needsConfirm(.earlyDose) = await coordinator.reviewDose2OnTonight() else {
+            return XCTFail("An early entry must show the warning before recording")
+        }
+        let review = try XCTUnwrap(coordinator.prepareBedtimeDose2Review())
+        XCTAssertNil(repository.dose2Time)
+        dateProvider.advance(by: 3)
+        let result = await coordinator.confirmBedtimeDose2(review, wakeMethod: .alarm)
+        guard case .success = result else { return XCTFail("Early entry failed: \(result)") }
+        XCTAssertEqual(repository.dose2Time, dateProvider.now())
+        guard case .blocked = await coordinator.confirmBedtimeDose2(review) else { return XCTFail("Replayed hold") }
+        let events = storage.fetchDoseEvents(sessionId: review.sessionId, sessionDate: review.sessionDate)
+        XCTAssertEqual(events.filter { $0.eventType == "dose2" }.count, 1)
+        XCTAssertFalse(events.contains { $0.eventType == "extra_dose" })
+        let event = try XCTUnwrap(events.first { $0.eventType == "dose2" })
+        let metadata = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try XCTUnwrap(event.metadata).utf8)) as? [String: Any])
+        XCTAssertEqual(metadata["entry_mode"] as? String, "retrospective")
+        XCTAssertEqual(metadata["is_early"] as? Bool, true)
+        XCTAssertNil(metadata["reason"])
+        XCTAssertNil(metadata["reason_notes"])
+        XCTAssertEqual(try storage.nightOutcomeSnapshot(sessionDate: review.sessionDate).record?.answers.wakeMethod, .alarm)
+    }
+
     func testLateBedtimeNowUsesEndOfHoldAndPreservesUnansweredContext() async throws {
         dateProvider.advance(by: 100 * 60)
         let review = try XCTUnwrap(coordinator.prepareBedtimeDose2Review())

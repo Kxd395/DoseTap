@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 0.5.5 (126) Early and late Dose 2 recording
+
+- Tonight uses the same orange review button, timing warning and three-second countdown for an early or late diary entry. A full hold counts even when the finger lifts at the three-second mark. An interrupted hold shows that nothing was saved. A confirmed entry shows its receipt on Tonight.
+
 ### 0.5.5 (125) iPhone release details
 
 - Setup opens each step at the top. At larger text sizes and in landscape, reminder warnings and navigation buttons scroll with the rest of the page.
