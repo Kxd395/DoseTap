@@ -521,7 +521,7 @@ struct LegacyTonightView: View {
                         showExtraDoseWarning: $showExtraDoseWarning,
                         showMorningCheckIn: $showMorningCheckIn,
                         coordinator: coordinator,
-                        onBedtimeCommitted: handleOverrideActionResult
+                        onDose2Committed: handleOverrideActionResult
                     )
                 }
 
@@ -579,7 +579,7 @@ struct LegacyTonightView: View {
                                 showExtraDoseWarning: $showExtraDoseWarning,
                                 showMorningCheckIn: $showMorningCheckIn,
                                 coordinator: coordinator,
-                                onBedtimeCommitted: handleOverrideActionResult
+                                onDose2Committed: handleOverrideActionResult
                             )
                         }
 

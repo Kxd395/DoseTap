@@ -475,6 +475,7 @@ struct Dose2RecordConfirmationSheet: View {
                 )
                 Section { Dose2WakeSelection(selection: $wakeMethod) }
             }
+            .disabled(isSaving)
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
                     if isExpired {
@@ -573,7 +574,7 @@ struct Dose2RecordConfirmationSheet: View {
         .onChange(of: scenePhase) { phase in
             if phase != .active {
                 coordinator.cancelDose2Confirmation(confirmation)
-                dismiss()
+                if !isSaving { dismiss() }
             }
         }
     }
@@ -587,14 +588,9 @@ struct ExtraDoseRecordSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @State private var holdProgress: CGFloat = 0
-    @State private var isHolding = false
-    @State private var holdTimer: Timer?
     @State private var isSaving = false
     @State private var notes = ""
     @State private var errorMessage: String?
-
-    private let requiredHoldDuration: CGFloat = 3.0
 
     var body: some View {
         NavigationStack {
@@ -627,48 +623,26 @@ struct ExtraDoseRecordSheet: View {
                             .textFieldStyle(.roundedBorder)
                     }
                     .padding(.horizontal)
-
-                    if let errorMessage {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundColor(.red)
-                            .padding(.horizontal)
-                    }
-
-                    VStack(spacing: 12) {
-                        Text("Hold for 3 seconds to record extra dose")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-
-                        ZStack {
-                            Circle()
-                                .stroke(Color.gray.opacity(0.3), lineWidth: 8)
-                                .frame(width: 100, height: 100)
-                            Circle()
-                                .trim(from: 0, to: holdProgress)
-                                .stroke(Color.red, style: StrokeStyle(lineWidth: 8, lineCap: .round))
-                                .frame(width: 100, height: 100)
-                                .rotationEffect(.degrees(-90))
-                                .animation(.linear(duration: 0.1), value: holdProgress)
-                            Image(systemName: isHolding ? "hand.tap.fill" : "hand.tap")
-                                .font(.title)
-                                .foregroundColor(isHolding ? .red : .gray)
-                        }
-                        .gesture(
-                            DragGesture(minimumDistance: 0)
-                                .onChanged { _ in if !isHolding && !isSaving { startHolding() } }
-                                .onEnded { _ in stopHolding() }
-                        )
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Record extra dose already taken")
-                        .accessibilityHint("Hold for 3 seconds, or activate the custom action with VoiceOver or Switch Control")
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityAction(named: "Record extra dose already taken") {
-                            submitExtraDose()
-                        }
-                    }
-                    .padding(.bottom, 24)
                 }
+            }
+            .disabled(isSaving || errorMessage != nil)
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 8) {
+                    if let errorMessage {
+                        Text("Not saved. \(errorMessage)")
+                            .font(.subheadline.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button { dismiss() } label: { Text("Close").frame(minHeight: 44) }
+                            .buttonStyle(.bordered)
+                    } else if isSaving {
+                        ProgressView("Saving entry…").frame(maxWidth: .infinity, minHeight: 60)
+                    } else {
+                        DoseRecordHoldControl(entry: .extra, confirm: submitExtraDose)
+                            .id(confirmation.id)
+                    }
+                }
+                .padding()
+                .background(.bar)
             }
             .navigationTitle("Extra Dose")
             .navigationBarTitleDisplayMode(.inline)
@@ -681,35 +655,14 @@ struct ExtraDoseRecordSheet: View {
         }
         .interactiveDismissDisabled(isSaving)
         .onDisappear {
-            stopHolding()
             coordinator.cancelExtraDoseConfirmation(confirmation)
         }
         .onChange(of: scenePhase) { phase in
             if phase != .active {
-                stopHolding()
                 coordinator.cancelExtraDoseConfirmation(confirmation)
                 if !isSaving { dismiss() }
             }
         }
-    }
-
-    private func startHolding() {
-        isHolding = true
-        holdProgress = 0
-        holdTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
-            guard isHolding, scenePhase == .active else { stopHolding(); return }
-            holdProgress += 0.05 / requiredHoldDuration
-            if holdProgress >= 1.0 {
-                stopHolding()
-                submitExtraDose()
-            }
-        }
-    }
-
-    private func stopHolding() {
-        isHolding = false
-        holdTimer?.invalidate()
-        withAnimation(.easeOut(duration: 0.2)) { holdProgress = 0 }
     }
 
     private func submitExtraDose() {

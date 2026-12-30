@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### 0.5.5 (126) Early and late Dose 2 recording
 
 - Tonight uses the same orange review button, timing warning and three-second countdown for an early or late diary entry. A full hold counts even when the finger lifts at the three-second mark. An interrupted hold shows that nothing was saved. A confirmed entry shows its receipt on Tonight.
+- The regular Dose 2 confirmation also shows a receipt. Skip has clearer text in Night Mode. Dragging off the Extra Dose button cancels its hold, and VoiceOver asks for confirmation before saving.
 
 ### 0.5.5 (125) iPhone release details
 

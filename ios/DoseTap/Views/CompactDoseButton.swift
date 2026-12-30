@@ -23,7 +23,7 @@ struct CompactDoseButton: View {
     /// Centralized coordinator for all dose actions.
     var coordinator: DoseActionCoordinator
     // The primary action disappears when the entry commits. Tonight owns its receipt.
-    let onBedtimeCommitted: (DoseActionCoordinator.ActionResult) -> Void
+    let onDose2Committed: (DoseActionCoordinator.ActionResult) -> Void
     
     private let windowOpenMinutes: Double = 150
     
@@ -96,7 +96,7 @@ struct CompactDoseButton: View {
                 Dose2RecordConfirmationSheet(
                     confirmation: confirmation,
                     coordinator: coordinator,
-                    onCommitted: handleActionResult,
+                    onCommitted: onDose2Committed,
                     onSwitchToOutsideWindow: { selectedDate, wake in
                         if let review = coordinator.transitionToOutsideWindowReview(from: confirmation, occurrence: selectedDate, wakeMethod: wake) {
                             deferredBedtimeReview = review
@@ -108,7 +108,7 @@ struct CompactDoseButton: View {
                 .nightModePresentation()
             }
             .sheet(item: $bedtimeReview) { review in
-                BedtimeDose2Sheet(review: review, coordinator: coordinator, onCommitted: onBedtimeCommitted)
+                BedtimeDose2Sheet(review: review, coordinator: coordinator, onCommitted: onDose2Committed)
                     .nightModePresentation()
             }
 

@@ -78,18 +78,21 @@ struct BedtimeDose2Sheet: View {
                     Section { missedAction }
                 }
             }
+            .disabled(saving || error != nil)
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
                     if let error {
                         Text("Not saved. \(error)").font(.subheadline.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("dose2-save-error")
-                        Button("Close") { dismiss() }.buttonStyle(.bordered)
-                    } else if review.skipOnly {
-                        missedAction.buttonStyle(.borderedProminent)
+                        Button { dismiss() } label: { Text("Close").frame(minHeight: 44) }
+                            .buttonStyle(.bordered)
                     } else if saving {
                         ProgressView("Saving Dose 2…").frame(maxWidth: .infinity, minHeight: 60)
+                    } else if review.skipOnly {
+                        missedAction.buttonStyle(.borderedProminent).tint(.orange)
                     } else {
-                        Dose2HoldControl(label: label, actual: earlier, confirm: { save(missed: false) })
+                        DoseRecordHoldControl(entry: .dose2(label: label, actual: earlier)) { save(missed: false) }
                             .id(Selection(reviewID: review.id, earlier: earlier, wake: wake))
                             .disabled(!valid)
                     }
@@ -112,7 +115,7 @@ struct BedtimeDose2Sheet: View {
         .onChange(of: scenePhase) { phase in
             if phase != .active {
                 coordinator.cancelBedtimeDose2Review(review)
-                dismiss()
+                if !saving { dismiss() }
             }
         }
     }
@@ -127,7 +130,7 @@ struct BedtimeDose2Sheet: View {
         Button { save(missed: true) } label: {
             Text("Mark Missed / Not Taken")
                 .font(.body.weight(.medium))
-                .foregroundStyle(Color.primary)
+                .foregroundStyle(review.skipOnly ? Color.black : Color.primary)
                 .frame(maxWidth: .infinity, minHeight: 44)
         }
         .accessibilityIdentifier("dose2-mark-missed")
@@ -233,7 +236,7 @@ struct Dose2Hold {
     }
 
     func completed(at end: TimeInterval) -> Bool {
-        end.isFinite && end - timestamp >= Self.seconds
+        timestamp.isFinite && end.isFinite && end - timestamp >= Self.seconds
     }
 }
 
@@ -303,17 +306,45 @@ private struct Dose2HoldTarget: UIViewRepresentable {
     }
 }
 
-private struct Dose2HoldControl: View {
-    let label: String
-    let actual: Date?
+struct DoseRecordHoldControl: View {
+    enum Entry {
+        case dose2(label: String, actual: Date?)
+        case extra
+
+        var prefix: String {
+            switch self {
+            case .dose2: return "dose2"
+            case .extra: return "extra-dose"
+            }
+        }
+        var doseName: String {
+            switch self {
+            case .dose2: return "Dose 2"
+            case .extra: return "an extra dose"
+            }
+        }
+    }
+
+    let entry: Entry
     let confirm: () -> Void
     @State private var started: ContinuousClock.Instant?
     @State private var interrupted = false
     @State private var showAccessibleReview = false
     @Environment(\.isEnabled) private var enabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @ObservedObject private var settings = UserSettingsManager.shared
 
-    private var timeLabel: String { actual?.formatted(date: .omitted, time: .shortened) ?? "Now" }
+    private var reduceMotion: Bool { settings.reducedMotion || systemReduceMotion }
+    private var label: String {
+        switch entry {
+        case .dose2(let label, _): return label
+        case .extra: return "Record Extra Dose Already Taken"
+        }
+    }
+    private var timeLabel: String {
+        if case let .dose2(_, actual?) = entry { return actual.formatted(date: .omitted, time: .shortened) }
+        return "Now"
+    }
 
     var body: some View {
         VStack(spacing: 10) {
@@ -322,9 +353,16 @@ private struct Dose2HoldControl: View {
             } else if interrupted {
                 Text("Hold interrupted. Nothing saved.")
                     .font(.subheadline.bold())
-                    .accessibilityIdentifier("dose2-hold-interrupted")
+                    .accessibilityIdentifier("\(entry.prefix)-hold-interrupted")
             }
             holdButton
+        }
+        .onChange(of: enabled) { isEnabled in
+            if !isEnabled {
+                if started != nil { interrupted = true }
+                started = nil
+                showAccessibleReview = false
+            }
         }
     }
 
@@ -387,14 +425,15 @@ private struct Dose2HoldControl: View {
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel("\(label), \(timeLabel)")
+        .accessibilityInputLabels([Text(label), Text("\(label), \(timeLabel)")])
         .accessibilityHint("Opens a separate confirmation for a dose already taken.")
-        .accessibilityIdentifier("dose2-hold-record")
+        .accessibilityIdentifier("\(entry.prefix)-hold-record")
         .accessibilityAction { if enabled { showAccessibleReview = true } }
-        .alert("Already taken Dose 2?", isPresented: $showAccessibleReview) {
+        .alert("Already taken \(entry.doseName)?", isPresented: $showAccessibleReview) {
             Button("Cancel", role: .cancel) {}
             Button("Yes, \(label)") { if enabled { confirm() } }
         } message: {
-            Text("Confirm only if you already took Dose 2. Time to record: \(timeLabel).")
+            Text("Confirm only if you already took \(entry.doseName). Time to record: \(timeLabel).")
         }
     }
 }

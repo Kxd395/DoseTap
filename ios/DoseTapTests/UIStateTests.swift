@@ -1158,6 +1158,7 @@ final class DoseControlCopyTests: XCTestCase {
         let hold = Dose2Hold(start: CGPoint(x: 40, y: 20), timestamp: 100)
         XCTAssertFalse(hold.completed(at: 102.999))
         XCTAssertFalse(hold.completed(at: .infinity))
+        XCTAssertFalse(Dose2Hold(start: .zero, timestamp: -.infinity).completed(at: 103))
         XCTAssertTrue(hold.completed(at: 103))
         let bounds = CGRect(x: 0, y: 0, width: 240, height: 64)
         XCTAssertTrue(hold.contains(CGPoint(x: 72, y: 20), in: bounds))

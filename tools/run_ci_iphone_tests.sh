@@ -25,6 +25,7 @@ case "$mode" in
       DoseTapUITests/DoseTapUITests/testBedtimeEarlyHoldAndBackgroundCancellation
       DoseTapUITests/DoseTapUITests/testBedtimeNearEarlyNowWithoutWakeAnswer
       DoseTapUITests/DoseTapUITests/testBedtimeNearEarlyHoldPersistsAfterRelaunch
+      DoseTapUITests/DoseTapUITests/testBedtimeInWindowReceiptAndExtraHoldCancellation
       DoseTapUITests/DoseTapUITests/testBedtimeSkipConfirmOrCancelWithoutReason
       DoseTapUITests/DoseTapUITests/testWorkWarningContinueKeepsNightAndHidesCompletedAlarm
       DoseTapUITests/DoseTapUITests/testWorkWarningNonworkingExceptionDoesNotRecordDose

@@ -1942,6 +1942,35 @@ final class DoseTapUITests: XCTestCase {
 
     }
 
+    func testBedtimeInWindowReceiptAndExtraHoldCancellation() {
+        let action = app.buttons["dose-primary-action"]
+        XCTAssertTrue(action.waitForExistence(timeout: 15))
+        for _ in 0..<6 where !action.isHittable { app.swipeUp() }
+        action.tap()
+        let confirm = app.buttons["dose2-confirm-record"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        let receipt = app.descendants(matching: .any)["tonight-record-feedback"].firstMatch
+        XCTAssertTrue(receipt.waitForExistence(timeout: 4))
+        XCTAssertTrue(receipt.label.contains("Dose 2"))
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+
+        let extra = app.buttons["tonight-record-extra-dose"]
+        for _ in 0..<6 where !extra.isHittable { app.swipeUp() }
+        XCTAssertTrue(extra.isHittable)
+        extra.tap()
+        let hold = app.buttons["extra-dose-hold-record"]
+        XCTAssertTrue(hold.waitForExistence(timeout: 5))
+        hold.press(forDuration: 0.3, thenDragTo: app.navigationBars.firstMatch, withVelocity: .fast, thenHoldForDuration: 3.2)
+        XCTAssertTrue(app.staticTexts["extra-dose-hold-interrupted"].waitForExistence(timeout: 3))
+        XCTAssertTrue(hold.isHittable)
+        captureDashboard("Extra entry stays open after dragging off the hold")
+        hold.press(forDuration: 3.35)
+        XCTAssertTrue(receipt.waitForExistence(timeout: 4))
+        XCTAssertTrue(receipt.label.contains("Extra dose logged"))
+        XCTAssertTrue(hold.waitForNonExistence(timeout: 5))
+    }
+
     func testBedtimeNearEarlyNowWithoutWakeAnswer() {
         let hold = openBedtimeReview()
         XCTAssertTrue(hold.label.contains("Early"))
@@ -2010,6 +2039,7 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(missed.waitForExistence(timeout: 4))
         XCTAssertFalse(app.textViews.firstMatch.exists)
         XCTAssertFalse(app.buttons["dose2-hold-record"].exists)
+        captureDashboard("Night Mode skip confirmation")
         app.buttons["dose2-exception-cancel"].tap()
         XCTAssertTrue(skip.waitForExistence(timeout: 4))
         skip.tap()

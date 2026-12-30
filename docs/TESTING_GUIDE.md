@@ -231,6 +231,12 @@ and that a fresh three-second hold records exactly once. Confirm the record
 survives relaunch without reseeding. Check the same warning layout and
 countdown for Late. Run the coordinator clock tests to verify that crossing
 the boundary while a review is open still blocks stale confirmation.
+Confirm an ordinary Dose 2 entry and check its receipt on Tonight. In the
+separate Extra Dose review, drag off the button and wait more than three
+seconds. Verify interruption, then use a fresh hold and check the extra
+entry receipt. Check Skip in Night Mode. On a signed test device, verify
+VoiceOver opens a separate confirmation, Cancel leaves the diary untouched,
+and an interrupted save reports any failure on return.
 
 Each Dose 2 confirmation journey reuses its own isolated diary across launches.
 In the alarm case, the debug simulator exposes a one-time trigger only after
