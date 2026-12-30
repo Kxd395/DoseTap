@@ -2868,19 +2868,30 @@ final class DoseTapUITests: XCTestCase {
             button.tap()
             XCTAssertTrue(days.waitForNonExistence(timeout: 5))
         } else {
-            app.buttons[title].tap()
+            app.tapVisibleMenuRow(title)
         }
     }
 
-    // Hosted simulators can miss XCTest's brief touch even with the control
-    // fully visible. Send one deliberate press and verify its effect. Retrying
-    // a toggle could undo the change, and pressing Save twice could mask a failure.
+    // SwiftUI exposes the whole List row as a switch. Its midpoint hits the
+    // label. The thumb in this English fixture is inset from the right edge
+    // by the same number of points across screen widths and text sizes.
     private func setWeeklySwitch(_ control: XCUIElement, to on: Bool,
                                  file: StaticString = #filePath, line: UInt = #line) {
         let expected = on ? "1" : "0"
-        guard control.value as? String != expected else { return }
+        let current = control.value as? String
+        guard current != expected else { return }
+        XCTAssertEqual(current, on ? "0" : "1", file: file, line: line)
         XCTAssertTrue(control.isEnabled, file: file, line: line)
-        control.coordinate(withNormalizedOffset: .init(dx: 0.9, dy: 0.5)).press(forDuration: 0.18)
+        let row = control.frame
+        let window = app.frame
+        let thumb = CGPoint(x: row.maxX - (on ? 56 : 30), y: row.midY)
+        guard row.contains(thumb), window.contains(thumb), control.isHittable else {
+            XCTFail("Cannot reach \(control.identifier)", file: file, line: line)
+            return
+        }
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(.init(dx: thumb.x - window.minX, dy: thumb.y - window.minY))
+            .press(forDuration: 0.18)
         let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: control)
         XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed,
                        "Expected \(control.identifier) to change to \(expected)", file: file, line: line)
@@ -2963,7 +2974,8 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertEqual(thursday.value as? String, "1")
         captureDashboard("Weekly schedule after restart")
         // An unsaved edit must not leak into next opening.
-        thursday.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap(); app.terminate(); launchApp(); open()
+        setWeeklySwitch(thursday, to: false)
+        app.terminate(); launchApp(); open()
         goToWeeklyDay("Thursday")
         reveal(thursday); XCTAssertEqual(thursday.value as? String, "1")
         XCTAssertFalse(app.staticTexts["Quick Weekly Setup"].exists)
