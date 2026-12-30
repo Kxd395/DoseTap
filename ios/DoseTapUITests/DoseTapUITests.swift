@@ -1969,6 +1969,8 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(receipt.waitForExistence(timeout: 4))
         XCTAssertTrue(receipt.label.contains("Extra dose logged"))
         XCTAssertTrue(hold.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(receipt.frame), "The receipt must be visible without scrolling")
+        captureDashboard("Extra entry receipt stays in view below the navigation bar")
     }
 
     // XCTest can deliver a requested 3.0s press just short of three seconds.
@@ -2069,6 +2071,7 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(action.waitForExistence(timeout: 15))
         for _ in 0..<6 where !action.isHittable { app.swipeUp() }
         XCTAssertTrue(action.isHittable)
+        let primaryWidth = action.frame.width
         action.tap()
         let confirm = app.buttons["dose2-confirm-record"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "The first tap must only open confirmation")
@@ -2088,10 +2091,18 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertEqual(natural.value as? String, "Not selected", "Cancelled choices must not be saved or reused")
         XCUIDevice.shared.press(.home)
         app.activate()
-        XCTAssertTrue(action.waitForExistence(timeout: 5))
-        XCTAssertFalse(confirm.exists, "Backgrounding must dismiss stale confirmation")
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5), "Backgrounding must dismiss stale confirmation")
 
-        action.tap()
+        // During foreground animation XCTest can target a scaled app snapshot.
+        // Require the restored portrait layout, then use the live button center.
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            action.exists && action.isHittable && abs(action.frame.width - primaryWidth) < 1
+        }, object: nil)
+        guard XCTWaiter.wait(for: [restored], timeout: 10) == .completed else {
+            return XCTFail("Dose 2 did not return at its full width after foregrounding")
+        }
+        action.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         natural.tap()
         captureDashboard("Natural wake selected on Dose 2 confirmation before saving")

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import DoseCore
 import os.log
 
@@ -191,14 +192,16 @@ struct LegacyTonightView: View {
     @State private var showPreSleepLog = false
     @State private var showMedications = false
     @State private var showExtraDoseWarning = false  // For second dose 2 attempt
-    // Keep the sheets and their result alive when the primary button disappears.
+    @Environment(\.scenePhase) private var scenePhase
+    // A save may replace the entire Tonight screen with a storage warning.
+    @State private var dose1Review: DoseActionCoordinator.Dose1Review?
     @State private var dose2Confirmation: DoseActionCoordinator.Dose2Confirmation?
     @State private var bedtimeReview: DoseActionCoordinator.BedtimeDose2Review?
     @State private var deferredBedtimeReview: DoseActionCoordinator.BedtimeDose2Review?
     @State private var extraDoseConfirmation: DoseActionCoordinator.ExtraDoseConfirmation?
     @State private var showEditTonightDoses = false
     @State private var overrideFeedback: DoseActionFeedback?
-    @State private var clearOverrideFeedbackTask: Task<Void, Never>?
+    @State private var receiptID = UUID()
     @State private var incompleteSessionDate: String? = nil
     @State private var showIncompleteCheckIn = false
     @State private var preSleepLog: StoredPreSleepLog? = nil
@@ -234,12 +237,91 @@ struct LegacyTonightView: View {
     }
 
     var body: some View {
-        if isInSplitView {
-            tonightContent
-        } else {
-            NavigationStack {
+        VStack(spacing: 0) {
+            if isInSplitView {
                 tonightContent
+            } else {
+                NavigationStack { tonightContent }
             }
+        }
+        .sheet(item: $dose1Review) { review in
+            Dose1ReviewSheet(review: review, coordinator: coordinator, onCommitted: handleOverrideActionResult)
+                .nightModePresentation()
+        }
+        // Session-bound extra dose sheet (N5)
+        .onChange(of: showExtraDoseWarning) { requested in
+            if requested {
+                showExtraDoseWarning = false
+                extraDoseConfirmation = coordinator.prepareExtraDoseConfirmation(surface: .tonightButton)
+            }
+        }
+        .sheet(item: $dose2Confirmation, onDismiss: {
+            if let pending = deferredBedtimeReview {
+                deferredBedtimeReview = nil
+                if coordinator.isBedtimeReviewActive(pending) {
+                    bedtimeReview = pending
+                }
+            }
+        }) { confirmation in
+            Dose2RecordConfirmationSheet(
+                confirmation: confirmation,
+                coordinator: coordinator,
+                onCommitted: handleOverrideActionResult,
+                onSwitchToOutsideWindow: { selectedDate, wake in
+                    if let review = coordinator.transitionToOutsideWindowReview(from: confirmation, occurrence: selectedDate, wakeMethod: wake) {
+                        deferredBedtimeReview = review
+                    } else {
+                        handleOverrideActionResult(.blocked(reason: "The session changed. Reopen Record Dose 2 to review it."))
+                    }
+                }
+            )
+            .nightModePresentation()
+        }
+        .sheet(item: $bedtimeReview) { review in
+            BedtimeDose2Sheet(review: review, coordinator: coordinator, onCommitted: handleOverrideActionResult)
+                .nightModePresentation()
+        }
+        .sheet(item: $extraDoseConfirmation) { confirmation in
+            ExtraDoseRecordSheet(
+                confirmation: confirmation,
+                coordinator: coordinator,
+                onResult: handleOverrideActionResult
+            )
+            .nightModePresentation()
+        }
+    }
+
+    private var visibleReceiptID: UUID? {
+        guard scenePhase == .active, dose1Review == nil, dose2Confirmation == nil,
+              deferredBedtimeReview == nil, bedtimeReview == nil,
+              extraDoseConfirmation == nil, !showEditTonightDoses else { return nil }
+        return receiptID
+    }
+
+    @ViewBuilder private var recordingReceipt: some View {
+        if let feedback = overrideFeedback {
+            DoseActionFeedbackBanner(feedback: feedback)
+                .accessibilityIdentifier("tonight-record-feedback")
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+                .background(.bar)
+                .task(id: visibleReceiptID) {
+                    guard let id = visibleReceiptID else { return }
+                    // Let sheet dismissal finish before announcing or timing the receipt.
+                    do {
+                        try await Task.sleep(nanoseconds: 400_000_000)
+                        guard id == visibleReceiptID else { return }
+                        if UIAccessibility.isVoiceOverRunning {
+                            UIAccessibility.post(notification: .announcement, argument: feedback.title + ". " + feedback.message)
+                        }
+                        let longer = UIAccessibility.isVoiceOverRunning || feedback.kind != .success
+                        try await Task.sleep(nanoseconds: longer ? 10_000_000_000 : 4_000_000_000)
+                        guard !Task.isCancelled, id == visibleReceiptID else { return }
+                        overrideFeedback = nil
+                    } catch {
+                        // Inactive, obscured or replaced. A new visible receipt gets its own timer.
+                    }
+                }
         }
     }
 
@@ -257,7 +339,7 @@ struct LegacyTonightView: View {
     }
 
     @ViewBuilder private var tonightContent: some View {
-        Group {
+        VStack(spacing: 0) {
             switch nightlyBarrier {
             case .readFailure:
                 readFailureContent
@@ -273,6 +355,7 @@ struct LegacyTonightView: View {
                 verifiedTonightContent
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) { recordingReceipt }
         .scrollIndicators(.hidden)
         .background(themeManager.currentTheme.backgroundColor.ignoresSafeArea())
         .toolbarBackground(themeManager.currentTheme.backgroundColor, for: .navigationBar)
@@ -524,19 +607,13 @@ struct LegacyTonightView: View {
                         sessionRepo: sessionRepo,
                         showExtraDoseWarning: $showExtraDoseWarning,
                         showMorningCheckIn: $showMorningCheckIn,
+                        dose1Review: $dose1Review,
                         dose2Confirmation: $dose2Confirmation,
                         bedtimeReview: $bedtimeReview,
                         coordinator: coordinator
                     )
                 }
 
-            }
-
-            if let overrideFeedback {
-                DoseActionFeedbackBanner(feedback: overrideFeedback)
-                    .accessibilityIdentifier("tonight-record-feedback")
-                    .padding(.horizontal)
-                    .padding(.top, 8)
             }
 
             if sessionRepo.dose1Time != nil || sessionRepo.isDose1TimeUnknown || sessionRepo.dose2Time != nil || sessionRepo.isDose2TimeUnknown || sessionRepo.dose2Skipped {
@@ -583,6 +660,7 @@ struct LegacyTonightView: View {
                                 sessionRepo: sessionRepo,
                                 showExtraDoseWarning: $showExtraDoseWarning,
                                 showMorningCheckIn: $showMorningCheckIn,
+                                dose1Review: $dose1Review,
                                 dose2Confirmation: $dose2Confirmation,
                                 bedtimeReview: $bedtimeReview,
                                 coordinator: coordinator
@@ -672,47 +750,6 @@ struct LegacyTonightView: View {
             Spacer().frame(height: 12)
             }
         }
-        // Session-bound extra dose sheet (N5)
-        .onChange(of: showExtraDoseWarning) { requested in
-            if requested {
-                showExtraDoseWarning = false
-                extraDoseConfirmation = coordinator.prepareExtraDoseConfirmation(surface: .tonightButton)
-            }
-        }
-        .sheet(item: $dose2Confirmation, onDismiss: {
-            if let pending = deferredBedtimeReview {
-                deferredBedtimeReview = nil
-                if coordinator.isBedtimeReviewActive(pending) {
-                    bedtimeReview = pending
-                }
-            }
-        }) { confirmation in
-            Dose2RecordConfirmationSheet(
-                confirmation: confirmation,
-                coordinator: coordinator,
-                onCommitted: handleOverrideActionResult,
-                onSwitchToOutsideWindow: { selectedDate, wake in
-                    if let review = coordinator.transitionToOutsideWindowReview(from: confirmation, occurrence: selectedDate, wakeMethod: wake) {
-                        deferredBedtimeReview = review
-                    } else {
-                        handleOverrideActionResult(.blocked(reason: "The session changed. Reopen Record Dose 2 to review it."))
-                    }
-                }
-            )
-            .nightModePresentation()
-        }
-        .sheet(item: $bedtimeReview) { review in
-            BedtimeDose2Sheet(review: review, coordinator: coordinator, onCommitted: handleOverrideActionResult)
-                .nightModePresentation()
-        }
-        .sheet(item: $extraDoseConfirmation) { confirmation in
-            ExtraDoseRecordSheet(
-                confirmation: confirmation,
-                coordinator: coordinator,
-                onResult: handleOverrideActionResult
-            )
-            .nightModePresentation()
-        }
         .sheet(isPresented: $showEditTonightDoses) {
             NightDosesEditorSheet(
                 sessionDate: sessionRepo.activeSessionDate ?? sessionRepo.currentSessionKey,
@@ -800,17 +837,7 @@ struct LegacyTonightView: View {
         }
         if let feedback = presentation.feedback, !handledByPersistentCleanup {
             overrideFeedback = feedback
-            clearOverrideFeedbackTask?.cancel()
-            clearOverrideFeedbackTask = Task {
-                let delay: UInt64 = feedback.kind == .success ? 4_000_000_000 : 8_000_000_000
-                try? await Task.sleep(nanoseconds: delay)
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    if overrideFeedback == feedback {
-                        overrideFeedback = nil
-                    }
-                }
-            }
+            receiptID = UUID()
         }
         if case .blocked(let reason) = result {
             appLogger.warning("Dose override blocked: \(reason, privacy: .private)")

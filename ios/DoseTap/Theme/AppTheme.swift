@@ -66,6 +66,23 @@ enum AppTheme: String, CaseIterable, Identifiable {
     // Black text stays readable after the red Night Mode filter.
     var reviewActionColor: Color { self == .night ? .orange : accentColor }
 
+    // Bordered controls and warnings sit on the surface, unlike the filled hold.
+    var reviewControlColor: Color {
+        switch self {
+        case .light: return Color(red: 0, green: 0.34, blue: 0.34)
+        case .dark: return accentColor
+        case .night: return .white
+        }
+    }
+
+    var reviewWarningColor: Color {
+        switch self {
+        case .light: return Color(red: 0.57, green: 0.23, blue: 0)
+        case .dark: return .orange
+        case .night: return warningBannerTitleColor
+        }
+    }
+
     var buttonBackground: Color {
         switch self {
         case .light: return accentColor
@@ -359,7 +376,6 @@ struct DoseReviewPrimaryAction: ViewModifier {
         content
             .buttonStyle(.borderedProminent)
             .tint(theme.currentTheme.reviewActionColor)
-            .foregroundStyle(.black)
     }
 }
 

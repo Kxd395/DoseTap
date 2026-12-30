@@ -13,7 +13,7 @@ struct CompactDoseButton: View {
     /// Optional binding to open Morning Check-In sheet when user taps primary
     /// button in `.finalizing` state.
     var showMorningCheckIn: Binding<Bool>? = nil
-    @State private var dose1Review: DoseActionCoordinator.Dose1Review?
+    @Binding var dose1Review: DoseActionCoordinator.Dose1Review?
     @Binding var dose2Confirmation: DoseActionCoordinator.Dose2Confirmation?
     @Binding var bedtimeReview: DoseActionCoordinator.BedtimeDose2Review?
     @State private var actionFeedback: DoseActionFeedback?
@@ -31,7 +31,7 @@ struct CompactDoseButton: View {
                 HStack(spacing: 8) {
                     Image(systemName: "bell.badge.fill")
                         .font(.caption)
-                        .foregroundColor(.orange)
+                        .foregroundColor(themeManager.currentTheme.reviewWarningColor)
                     Text(prepareMinutes <= 1
                          ? "Dose 2 window opens in under a minute"
                          : "Dose 2 window opens in \(prepareMinutes) min")
@@ -80,10 +80,6 @@ struct CompactDoseButton: View {
             .accessibilityHint(copy.accessibilityHint)
             // Closed timing phases remain actionable so the record can be resolved.
             .padding(.horizontal)
-            .sheet(item: $dose1Review) { review in
-                Dose1ReviewSheet(review: review, coordinator: coordinator, onCommitted: handleActionResult)
-                    .nightModePresentation()
-            }
 
             if let actionFeedback {
                 DoseActionFeedbackBanner(feedback: actionFeedback)
@@ -114,6 +110,7 @@ struct CompactDoseButton: View {
                     .disabled(!skipEnabled)
                     .accessibilityIdentifier("dose2-skip")
                 }
+                .tint(themeManager.currentTheme.reviewControlColor)
             }
         }
         .onDisappear {

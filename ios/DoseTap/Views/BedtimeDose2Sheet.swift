@@ -4,14 +4,14 @@ import DoseCore
 
 /// Confirmation describes an occurrence. No timer, alarm or wake selection writes a dose.
 struct BedtimeDose2Sheet: View {
+    @EnvironmentObject private var theme: ThemeManager
     let review: DoseActionCoordinator.BedtimeDose2Review
     let coordinator: DoseActionCoordinator
     let onCommitted: (DoseActionCoordinator.ActionResult) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.colorScheme) private var scheme
     @State private var earlier: Date?
-    @State private var wake: Dose2WakeKind = .unknown
+    @State private var wake: Dose2WakeKind
     @State private var saving = false
     @State private var error: String?
 
@@ -60,7 +60,7 @@ struct BedtimeDose2Sheet: View {
                     Section {
                         Text(notice)
                             .font(.headline)
-                            .foregroundStyle(scheme == .light ? Color(red: 0.57, green: 0.23, blue: 0) : .orange)
+                            .foregroundStyle(theme.currentTheme.reviewWarningColor)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("dose2-window-notice")
                         if review.wasSkipped {
@@ -115,7 +115,11 @@ struct BedtimeDose2Sheet: View {
                 }
             }
         }
+        .tint(theme.currentTheme.reviewControlColor)
         .interactiveDismissDisabled(saving)
+        .onAppear {
+            if !saving && error == nil && !coordinator.isBedtimeReviewActive(review) { dismiss() }
+        }
         .onDisappear { coordinator.cancelBedtimeDose2Review(review) }
         .onChange(of: scenePhase) { phase in
             if phase != .active {
@@ -445,6 +449,7 @@ struct DoseRecordHoldControl: View {
 
 /// A date exception is a schedule-only edit. It closes the review without saving medication.
 struct WorkTargetNotice: View {
+    @EnvironmentObject private var theme: ThemeManager
     let warning: WorkWakeWarning
     let repository: SessionRepository
     let onAdjusted: () -> Void
@@ -456,7 +461,7 @@ struct WorkTargetNotice: View {
         Section {
             Label("Later than your work-night target", systemImage: "alarm")
                 .font(.headline)
-                .foregroundStyle(.orange)
+                .foregroundStyle(theme.currentTheme.reviewWarningColor)
                 .accessibilityIdentifier("dose2-work-notice")
             Text("\(warning.dateLabel) · Wake at \(warning.wakeLabel)")
                 .font(.subheadline)
@@ -500,10 +505,12 @@ struct WorkTargetNotice: View {
             if let error { Text(error) }
         }
         .safeAreaInset(edge: .bottom) {
-            Button("Save Wake Time") { save(working: true) }
-                .modifier(DoseReviewPrimaryAction())
-                .controlSize(.large)
-                .padding()
+            Button { save(working: true) } label: {
+                Text("Save Wake Time").foregroundStyle(.black)
+            }
+            .modifier(DoseReviewPrimaryAction())
+            .controlSize(.large)
+            .padding()
         }
         .navigationTitle("Change Wake Time")
         .navigationBarTitleDisplayMode(.inline)

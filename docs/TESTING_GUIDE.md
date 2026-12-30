@@ -238,7 +238,11 @@ The app still requires three seconds.
 Confirm an ordinary Dose 2 entry and check its receipt on Tonight. In the
 separate Extra Dose review, drag off the button and wait more than three
 seconds. Verify interruption, then use a fresh hold and check the extra
-entry receipt. Check Skip in Night Mode. On a signed test device, verify
+entry receipt without scrolling back. Check Skip in Night Mode. Check the
+warning and confirmation controls in Light, Dark and Night modes. Inject a
+storage read failure during save in an isolated test diary. Verify the
+review still displays the error when Tonight changes to the storage warning.
+On a signed test device, verify
 VoiceOver opens a separate confirmation, Cancel leaves the diary untouched,
 and an interrupted save reports any failure on return. Exercise both
 inactive and background while the save resolves. The error must stay

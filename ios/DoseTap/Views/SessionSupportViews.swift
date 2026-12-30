@@ -406,6 +406,7 @@ enum Dose2InWindowEarlierValidation: Equatable {
 /// The first dose-button activation only presents this review. Only its
 /// deliberate confirm action may consume the coordinator's session-bound intent.
 struct Dose2RecordConfirmationSheet: View {
+    @EnvironmentObject private var theme: ThemeManager
     let confirmation: DoseActionCoordinator.Dose2Confirmation
     let coordinator: DoseActionCoordinator
     let onCommitted: (DoseActionCoordinator.ActionResult) -> Void
@@ -470,7 +471,7 @@ struct Dose2RecordConfirmationSheet: View {
                     Text("Have you taken Dose 2?")
                         .font(.title2.bold())
                     Text("Confirm only if you have already taken it. Opening or stopping an alarm does not record a dose.")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.primary)
                 }
                 if let workNotice, let repository = coordinator.sessionRepo {
                     WorkTargetNotice(warning: workNotice, repository: repository, onAdjusted: { dismiss() })
@@ -489,18 +490,20 @@ struct Dose2RecordConfirmationSheet: View {
                     if isExpired {
                         Text(errorMessage ?? "This confirmation expired. Close and review Record Dose 2 again.")
                             .font(.footnote)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(theme.currentTheme.reviewWarningColor)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("dose2-confirmation-expired-message")
-                        Button("Close and Review Again") { dismiss() }
-                            .modifier(DoseReviewPrimaryAction())
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .accessibilityIdentifier("dose2-expired-close")
+                        Button { dismiss() } label: {
+                            Text("Close and Review Again").foregroundStyle(.black)
+                        }
+                        .modifier(DoseReviewPrimaryAction())
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .accessibilityIdentifier("dose2-expired-close")
                     } else {
                         if case .outsideWindow(let timing, let selected) = earlierValidation {
                             Text("That time is \(timing == .early ? "early" : "late"). Only log a dose already taken.")
                                 .font(.footnote)
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(theme.currentTheme.reviewWarningColor)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .accessibilityIdentifier("dose2-outside-window-guidance")
                             if let onSwitchToOutsideWindow {
@@ -519,12 +522,12 @@ struct Dose2RecordConfirmationSheet: View {
                         } else if case .invalidBounds(let boundsMessage) = earlierValidation {
                             Text(boundsMessage)
                                 .font(.footnote)
-                                .foregroundStyle(.red)
+                                .foregroundStyle(theme.currentTheme.reviewWarningColor)
                                 .fixedSize(horizontal: false, vertical: true)
                         } else if let errorMessage {
                             Text(errorMessage)
                                 .font(.footnote)
-                                .foregroundStyle(.red)
+                                .foregroundStyle(theme.currentTheme.reviewWarningColor)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Button {
@@ -553,6 +556,7 @@ struct Dose2RecordConfirmationSheet: View {
                             }
                         } label: {
                             Text(earlier == nil ? "Yes, Record Dose 2 Now" : "Yes, Record Dose 2 Earlier")
+                                .foregroundStyle(.black)
                                 .multilineTextAlignment(.center)
                                 .frame(maxWidth: .infinity, minHeight: 44)
                         }
@@ -577,6 +581,7 @@ struct Dose2RecordConfirmationSheet: View {
                 }
             }
         }
+        .tint(theme.currentTheme.reviewControlColor)
         .interactiveDismissDisabled(isSaving)
         .onDisappear { coordinator.cancelDose2Confirmation(confirmation) }
         .onChange(of: scenePhase) { phase in
@@ -590,6 +595,7 @@ struct Dose2RecordConfirmationSheet: View {
 
 /// Session-bound retrospective recording flow for an extra dose already taken after Dose 2 (N5).
 struct ExtraDoseRecordSheet: View {
+    @EnvironmentObject private var theme: ThemeManager
     let confirmation: DoseActionCoordinator.ExtraDoseConfirmation
     let coordinator: DoseActionCoordinator
     let onResult: (DoseActionCoordinator.ActionResult) -> Void
@@ -618,7 +624,7 @@ struct ExtraDoseRecordSheet: View {
                                 : "Dose 2 was already recorded at \(confirmation.dose2Time.formatted(date: .omitted, time: .shortened)). Confirm only if you already took an additional dose tonight. This records history; it does not advise taking medication."
                         )
                             .font(.subheadline)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.primary)
                             .multilineTextAlignment(.center)
                     }
                     .padding(.top, 16)
@@ -662,7 +668,13 @@ struct ExtraDoseRecordSheet: View {
                 }
             }
         }
+        .tint(theme.currentTheme.reviewControlColor)
         .interactiveDismissDisabled(isSaving)
+        .onAppear {
+            if !isSaving && errorMessage == nil && !coordinator.isExtraDoseConfirmationActive(confirmation) {
+                dismiss()
+            }
+        }
         .onDisappear {
             coordinator.cancelExtraDoseConfirmation(confirmation)
         }

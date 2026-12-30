@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct Dose1ReviewSheet: View {
+    @EnvironmentObject private var theme: ThemeManager
     let review: DoseActionCoordinator.Dose1Review
     let coordinator: DoseActionCoordinator
     let onCommitted: (DoseActionCoordinator.ActionResult) -> Void
@@ -65,8 +66,8 @@ struct Dose1ReviewSheet: View {
                                     }.frame(maxWidth: .infinity, minHeight: 44)
                                 }
                                 .buttonStyle(.bordered)
-                                .tint(!noAlarm && interval == value ? .accentColor : .secondary)
-                                .foregroundStyle(!noAlarm && interval == value ? Color.accentColor : Color.primary)
+                                .tint(!noAlarm && interval == value ? theme.currentTheme.reviewControlColor : .secondary)
+                                .foregroundStyle(!noAlarm && interval == value ? theme.currentTheme.reviewControlColor : Color.primary)
                                 .accessibilityIdentifier("dose1-interval-\(value)")
                                 .accessibilityValue(!noAlarm && interval == value ? "Selected" : "Not selected")
                             }
@@ -77,8 +78,8 @@ struct Dose1ReviewSheet: View {
                                 }.frame(maxWidth: .infinity, minHeight: 44)
                             }
                             .buttonStyle(.bordered)
-                            .tint(noAlarm ? .accentColor : .secondary)
-                            .foregroundStyle(noAlarm ? Color.accentColor : Color.primary)
+                            .tint(noAlarm ? theme.currentTheme.reviewControlColor : .secondary)
+                            .foregroundStyle(noAlarm ? theme.currentTheme.reviewControlColor : Color.primary)
                             .accessibilityIdentifier("dose1-no-alarm")
                             .accessibilityValue(noAlarm ? "Selected" : "Not selected")
                         }.disabled(!committed && attemptedTime != nil)
@@ -160,6 +161,7 @@ struct Dose1ReviewSheet: View {
                     if let message { Text(message).font(.footnote).accessibilityIdentifier("dose1-review-message") }
                     Button(action: save) {
                         Text(retrySave ? "Retry saving Dose 1" : (noAlarm ? "Confirm Dose 1 taken · No alarm" : "Confirm Dose 1 taken & set alarm"))
+                            .foregroundStyle(.black)
                             .multilineTextAlignment(.center).frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .modifier(DoseReviewPrimaryAction())
@@ -178,6 +180,7 @@ struct Dose1ReviewSheet: View {
                 }
             }
         }
+        .tint(theme.currentTheme.reviewControlColor)
         .interactiveDismissDisabled(busy)
         .onAppear {
             // A URL may have queued the sheet before the phone locked.

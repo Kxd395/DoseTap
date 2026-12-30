@@ -1083,6 +1083,10 @@ final class DoseActionCoordinator: ObservableObject {
         return token
     }
 
+    func isExtraDoseConfirmationActive(_ confirmation: ExtraDoseConfirmation) -> Bool {
+        pendingExtraDoseConfirmation == confirmation
+    }
+
     func cancelExtraDoseConfirmation(_ confirmation: ExtraDoseConfirmation? = nil) {
         if confirmation == nil || pendingExtraDoseConfirmation == confirmation {
             pendingExtraDoseConfirmation = nil
@@ -1847,8 +1851,8 @@ struct DoseActionFeedbackBanner: View {
                     .font(.caption.weight(.semibold))
                     .foregroundColor(.primary)
                 Text(feedback.message)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                    .font(.subheadline)
+                    .foregroundColor(.primary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
