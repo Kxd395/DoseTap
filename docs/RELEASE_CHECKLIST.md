@@ -1,11 +1,15 @@
 # Release Checklist
 
 Status: Current per-release runbook
-Last verified: 2026-09-02
+Last revised: 2026-12-29
 
 Use this checklist before tagging any release. Every item must pass.
 
-## Quick Start — Automated Preflight
+## Select the intended product
+
+For the offline iPhone build follow the [packaging instructions](../tools/iphone_release.md) and [TestFlight guide](TESTFLIGHT_GUIDE.md). Check the signed product, server and peer exclusions, privacy report and distribution validation. The builder runs a dedicated preflight for the exact staged inputs. Do not substitute a generic Xcode archive or an unverified manual override.
+
+## Network-enabled releases and Git tags
 
 Run the automated preflight script to verify all gate-able items at once:
 

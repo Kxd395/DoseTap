@@ -5,7 +5,11 @@ struct DashboardReportedNightContext: Codable, Equatable {
     let firstOff: Bool
     let recordID: String
     let reportedAt: Date
-    var label: String { type.displayText + (firstOff ? " · First night off after work block" : "") }
+    var label: String { type.displayText + (firstOff ? " · First day or night off after work block" : "") }
+    static func reportLabel(_ report: Self?) -> String {
+        // The rest of a check-in can be valid even when a day/night type wasn't reported.
+        "Morning report: " + (report?.label ?? "No reported day/night type")
+    }
     static func project(night: DashboardNightAggregate, asOf: Date) -> Self? {
         guard !night.identityNeedsReview, let session = night.sessionID, !session.isEmpty,
               let morning = night.morningCheckIn, !morning.id.isEmpty,
@@ -30,7 +34,7 @@ extension ReplayComparisonRow {
         return presentation.timingWorkFilter == nil || workBeforeSleep == presentation.timingWorkFilter
     }
     func timingContextLabel(_ basis: DashboardTimingContextBasis) -> String {
-        basis == .reported ? "Morning report: " + (reportedNight?.label ?? "Unknown · no usable check-in for this session")
+        basis == .reported ? DashboardReportedNightContext.reportLabel(reportedNight)
             : "Reviewed work before sleep: " + workBeforeSleep.rawValue
     }
 }
@@ -63,6 +67,8 @@ struct DashboardTimingContextControls: View {
                 }
                 .accessibilityIdentifier("dashboard-reported-night-filter")
                 .accessibilityHint("Choose one or more morning night types to show")
+                Text("Only day/night types you chose in a check-in count here. A weekly plan alone is grouped under Unsure / unknown.")
+                    .font(.caption).foregroundStyle(.secondary)
                 if model.replayPresentation.reportedNightFilter.isEmpty {
                     Text("Choose at least one night type to show nights on the chart.")
                         .font(.caption).accessibilityIdentifier("dashboard-night-types-empty")
@@ -101,7 +107,7 @@ struct DashboardTimingContextControls: View {
                             .accessibilityIdentifier("dashboard-night-type-" + type.rawValue)
                         }
                     } footer: {
-                        Text("Show nights matching any selected type. Unsure / unknown includes nights without a usable morning check-in.")
+                        Text("Unsure / unknown includes a saved schedule without a confirmed type and nights without a usable check-in.")
                     }
                 }
                 .navigationTitle("Night types")

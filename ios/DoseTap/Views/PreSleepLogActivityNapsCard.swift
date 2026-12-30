@@ -57,8 +57,7 @@ private struct PreSleepLastFoodSection: View {
                 }
                 Text("XYWAV labeling says to take it at least 2 hours after eating. A high-fat meal can affect absorption; the label does not give an extra wait for oily foods. Follow your prescriber's instructions. This log does not change your dose or confirm it is time to take it.")
                     .font(.caption).foregroundStyle(.secondary)
-                Link("XYWAV food guidance", destination: URL(string: "https://pp.jazzpharma.com/pi/xywav.en.USPI.pdf")!)
-                    .font(.caption)
+                XYWAVLabelLink()
                 if let legacy = answers.lateMeal {
                     Text("Earlier late-meal answer: \(legacy.displayText). Kept separately from last food.")
                         .font(.caption).foregroundStyle(.secondary)

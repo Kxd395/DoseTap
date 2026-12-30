@@ -6,58 +6,6 @@
 import SwiftUI
 import DoseCore
 
-struct MorningCheckInNightContextSection: View {
-    @ObservedObject var viewModel: MorningCheckInViewModel
-
-    var body: some View {
-        VStack(spacing: 16) {
-            Text("Night Context")
-                .font(.headline)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            MorningCheckInSectionCard(title: "Night Type", icon: "calendar.badge.clock") {
-                OptionGrid(
-                    options: NightType.allCases,
-                    selection: morningCheckInOptionalBinding(viewModel, \.nightType)
-                )
-
-                Toggle(
-                    "This was my first night off after a work block",
-                    isOn: $viewModel.firstNightOffAfterWorkBlock
-                )
-                .padding(.top, 8)
-            }
-
-            MorningCheckInSectionCard(title: "How Did You Wake?", icon: "alarm") {
-                OptionGrid(
-                    options: WakeType.allCases,
-                    selection: morningCheckInOptionalBinding(viewModel, \.wakeType)
-                )
-            }
-
-            MorningCheckInSectionCard(title: "Next-Day Demand", icon: "briefcase") {
-                OptionGrid(
-                    options: NextDayDemand.allCases,
-                    selection: morningCheckInOptionalBinding(viewModel, \.nextDayDemand)
-                )
-            }
-
-            MorningCheckInSectionCard(title: "What Woke You For Dose 2?", icon: "moon.stars") {
-                NightOutcomeButton(sessionDate: viewModel.sessionDate, accessibilityID: "morning-dose2-wake-review")
-                Text("Review the answer saved with Dose 2, or add it if you left it unanswered. This is separate from your final morning awakening.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-
-            MorningCheckInSectionCard(title: "Back To Sleep After Dose 2", icon: "bed.double") {
-                OptionGrid(
-                    options: BackToSleepDuration.allCases,
-                    selection: morningCheckInOptionalBinding(viewModel, \.backToSleepDuration)
-                )
-            }
-        }
-    }
-}
-
 struct MorningCheckInWorkSafetySection: View {
     @ObservedObject var viewModel: MorningCheckInViewModel
 

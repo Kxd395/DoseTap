@@ -44,10 +44,15 @@ struct SupplySettingsView: View {
         return entry
     }
 
+    private var previewCallDay: String? {
+        guard let estimate = service.estimate, estimate.status == .available else { return nil }
+        return SupplyCivilDay.addDays(-leadDays, to: estimate.firstShortDay)
+    }
+
     private var previewFireDate: Date? {
-        if mode == .beforeRunningOut,
-           let est = service.estimate, est.status == .available,
-           let parts = SupplyCivilDay.dateComponents(from: est.callByDay) {
+        if mode == .beforeRunningOut {
+            guard let day = previewCallDay,
+                  let parts = SupplyCivilDay.dateComponents(from: day) else { return nil }
             var dynamic = draft
             dynamic.mode = .reminderDate
             dynamic.year = parts.year
@@ -70,12 +75,18 @@ struct SupplySettingsView: View {
                     Text("Reminder date I choose").tag(SupplyReminderDateMode.reminderDate)
                     Text("Cycle end minus lead days").tag(SupplyReminderDateMode.cycleEnd)
                 }
+                .accessibilityIdentifier("supply-reminder-mode")
                 if mode == .beforeRunningOut {
                     Stepper("Lead time: \(leadDays) days", value: $leadDays, in: 0...365)
-                    if let est = service.estimate, est.status == .available {
-                        Text("Estimated call-by date: \(formatSupplyCivilDay(est.callByDay))")
+                    if let day = previewCallDay {
+                        Text("Estimated call-by date: \(formatSupplyCivilDay(day))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                    } else if service.doseHistoryUnavailable {
+                        Text("Could not read dose history to estimate a call-by date.")
+                            .font(.caption)
+                        Button("Retry reading history") { Task { await service.reconcile() } }
+                            .disabled(service.isBusy)
                     } else {
                         Text("Run Check my supply first to calculate a call-by date.")
                             .font(.caption)
@@ -92,7 +103,7 @@ struct SupplySettingsView: View {
                     Text("Remind me: \(fire.formatted(date: .complete, time: .shortened))")
                         .accessibilityIdentifier("supplyReminderPreview")
                     if fire <= Date() { Text("This date has arrived. Choose a later reminder date to schedule an alert.") }
-                } else {
+                } else if mode != .beforeRunningOut || service.estimate?.status == .available {
                     Text("This local time does not exist. Choose another time.")
                 }
                 Button("Save order reminder") { Task { _ = await service.save(draft) } }
@@ -122,13 +133,15 @@ struct SupplySettingsView: View {
                         .accessibilityIdentifier("supplyFollowUpStatus")
                 }
                 if service.isBusy { ProgressView("Checking…") }
-                if service.backup?.reminder != nil {
+                if service.backup?.reminder != nil || service.followUpStatus != nil {
                     Button("Retry scheduling") { Task { await service.reconcile(requestPermission: true) } }
                     if service.needsSettings {
                         Button("Open notification settings") {
                             if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
                         }
                     }
+                }
+                if service.backup?.reminder != nil {
                     Button("Mark handled") { Task { await service.setHandledOrDisabled(handled: true) } }
                     Button("Disable reminder") { Task { await service.setHandledOrDisabled(handled: false) } }
                     Button("Delete reminder and its history", role: .destructive) {

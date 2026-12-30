@@ -437,6 +437,8 @@ func buildStoredEventDuplicateGroups(events: [StoredSleepEvent], threshold: Time
     var duplicates: [StoredEventDuplicateGroup] = []
 
     for (normalizedType, group) in grouped {
+        // A final wake can stop reminders. Correct it in the reviewed History editor.
+        guard EventType(normalizedType) != .wakeFinal else { continue }
         let clusters = clusterEventsByTime(events: group, threshold: threshold)
         for cluster in clusters where cluster.count > 1 {
             duplicates.append(

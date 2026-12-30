@@ -51,6 +51,8 @@ The closeout helper is dry-run by default. Do not claim that Plane was updated f
 
 ## Required checks
 
+For any app version or build bump, refresh the private dashboard from the clean candidate and ingest an independent second-model review of that tree. Follow the [version audit steps](tools/readiness_audit.md) to commit only the version receipt. Run `bash tools/check_readiness_audit.sh` and keep the private records local.
+
 Follow `docs/TESTING_GUIDE.md` and the touched-area gates in `WORKFLOW.md`. Always run:
 
 ```bash

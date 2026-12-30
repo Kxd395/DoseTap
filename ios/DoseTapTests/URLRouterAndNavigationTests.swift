@@ -327,7 +327,9 @@ final class URLRouterTests: XCTestCase {
         XCTAssertEqual(router.selectedTab, .tonight)
         let review = try XCTUnwrap(router.dose1Review)
         XCTAssertNil(SessionRepository.shared.dose1Time)
+        XCTAssertTrue(coordinator.isDose1ReviewActive(review))
         coordinator.cancelDose1Review(review)
+        XCTAssertFalse(coordinator.isDose1ReviewActive(review))
         guard case .blocked = await coordinator.confirmDose1(review, targetMinutes: 165) else {
             return XCTFail("Dismissed deep-link review cannot record medication")
         }
@@ -421,15 +423,19 @@ final class URLRouterTests: XCTestCase {
         )
     }
 
-    func test_logEvent_wakeFinal_setsSessionFinalizingState() {
+    func test_logEvent_wakeFinal_opensTonightWithoutEndingSession() {
         let repo = SessionRepository.shared
         repo.setDose1Time(Date().addingTimeInterval(-180 * 60))
         XCTAssertNil(repo.wakeFinalTime, "Precondition: wakeFinalTime should be nil")
 
-        let handled = router.handle(URL(string: "dosetap://log?event=wake_final")!)
-        XCTAssertTrue(handled, "Wake final deep-link should be handled")
-        XCTAssertNotNil(repo.wakeFinalTime, "Wake final deep-link should persist wake final time")
-        XCTAssertEqual(repo.currentContext.phase, .finalizing, "Session should enter finalizing phase after wake_final")
+        router.selectedTab = .history
+        let before = repo.fetchTonightSleepEvents().count
+        XCTAssertTrue(router.handle(URL(string: "dosetap://log?event=wake_final")!))
+        XCTAssertEqual(router.selectedTab, .tonight)
+        XCTAssertTrue(router.feedbackMessage.contains("confirm"))
+        XCTAssertNil(repo.wakeFinalTime)
+        XCTAssertEqual(before, repo.fetchTonightSleepEvents().count)
+        XCTAssertNotEqual(repo.currentContext.phase, .finalizing)
     }
 
     func test_logEvent_isRejected_whenAppInactive() {
@@ -479,6 +485,20 @@ final class URLRouterTests: XCTestCase {
 
         XCTAssertFalse(repo.dose2Skipped, "Before-window deep link must not mutate skip state.")
         XCTAssertEqual(router.feedbackMessage, "Dose 2 window has not opened")
+    }
+
+    func test_flicFinalWakeRequestsConfirmationWithoutEndingTheNight() async {
+        let repo = SessionRepository.shared
+        XCTAssertTrue(repo.setDose1Time(Date().addingTimeInterval(-30 * 60)).isCommitted)
+        let flic = FlicButtonService.shared
+        let original = flic.singlePressAction
+        defer { flic.singlePressAction = original }
+        flic.singlePressAction = .logWake
+        let result = await flic.simulateGesture(.singlePress)
+        XCTAssertFalse(result.success)
+        XCTAssertTrue(result.message?.contains("confirm") == true)
+        XCTAssertNil(repo.wakeFinalTime)
+        XCTAssertFalse(repo.checkInCompleted)
     }
 
     func test_skipFlicEquivalent_blocksBeforeWindow_withSameReason() async {

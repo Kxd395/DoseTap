@@ -3,11 +3,22 @@
 //  DoseTap
 //
 //  Settings screen for configuring which medications the user takes
-//  and their default doses.
+//  with no preselected medication.
 //
 
 import SwiftUI
 import DoseCore
+
+/// The independent quick log stores whole milligrams. Keep the full catalog
+/// for historical records, but never suggest a rounded amount or a nightly
+/// total as a single administration.
+enum QuickLogMedications {
+    static let available = MedicationConfig.daytimeMedications.filter { $0.id != "wakix" }
+
+    static func contains(_ id: String) -> Bool {
+        available.contains { $0.id == id }
+    }
+}
 
 struct MedicationSettingsView: View {
     @StateObject private var settings = UserSettingsManager.shared
@@ -17,7 +28,11 @@ struct MedicationSettingsView: View {
         List {
             // MARK: - Medication Selection
             Section {
-                ForEach(MedicationConfig.types) { med in
+                if settings.medicationSelectionFailed {
+                    Text("The selection could not be saved. Please try again.")
+                        .foregroundStyle(.red)
+                }
+                ForEach(QuickLogMedications.available) { med in
                     MedicationToggleRow(
                         medication: med,
                         isEnabled: settings.hasMedication(med.id),
@@ -29,7 +44,22 @@ struct MedicationSettingsView: View {
             } header: {
                 Label("My Medications", systemImage: "pills.fill")
             } footer: {
-                Text("Select the medications you take. Only selected medications will appear in the medication picker.")
+                Text("Choose the daytime medications to show in Quick Log. Use Tonight for nighttime dose times. Quick Log supports whole milligrams only. Never round an amount to make it fit.")
+            }
+
+            let previous = settings.userMedications.filter { !QuickLogMedications.contains($0) }
+            if !previous.isEmpty {
+                Section("Previous selections") {
+                    ForEach(Array(Set(previous)).sorted(), id: \.self) { id in
+                        Button {
+                            settings.toggleMedication(id)
+                        } label: {
+                            Label("Remove \(MedicationConfig.type(for: id)?.displayName ?? "previous medication") from selection", systemImage: "minus.circle")
+                        }
+                    }
+                    Text("These medications are unavailable for new Quick Log entries. Removing a selection keeps your recorded history.")
+                        .font(.footnote)
+                }
             }
             
             // MARK: - Supply Tracking (D5: unified under Bottles & supply; legacy snapshots read-only)
@@ -149,22 +179,23 @@ struct MedicationToggleRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("medication-choice-\(medication.id)")
+        .accessibilityLabel("\(medication.displayName), \(formulationDescription)")
+        .accessibilityValue(isEnabled ? "Selected" : "Not selected")
+        .accessibilityAddTraits(isEnabled ? .isSelected : [])
     }
-    
+
     private var formulationDescription: String {
         switch medication.formulation {
         case .immediateRelease:
-            return "Immediate Release • Doses: \(dosesText)"
+            return "Immediate release"
         case .extendedRelease:
-            return "Extended Release • Doses: \(dosesText)"
+            return "Extended release"
         case .liquid:
-            return "Liquid • Doses: \(dosesText)"
+            return "Liquid"
         }
     }
-    
-    private var dosesText: String {
-        medication.validDoses.map { "\($0)mg" }.joined(separator: ", ")
-    }
+
 }
 
 // MARK: - Info Row

@@ -10,7 +10,7 @@ answers scroll. History retains Review History Answers and its separate explicit
 confirmation. The keyboard must leave the action visible. Cancel never submits.
 The section menu jumps directly to Dose review for current check-ins, including
 when an unlogged dose puts the review at the top. The menu also reaches Sleep
-quality, Night context, Morning functioning, Symptoms and Notes. History answers
+quality, Day/night context, Morning functioning, Symptoms and Notes. History answers
 omit the Dose review shortcut. Accessibility sizes use a scrollable list of links
 in place of a compact menu. The pinned reminder at these sizes uses
 short text and the full explanation stays in the form and VoiceOver label.
@@ -24,6 +24,12 @@ alarm-only retry/change. An active/unlocked Dose 1 deep link opens this review;
 Flic directs the user to review in the app. Neither external action records a dose.
 
 ## Quick Links
+
+**Weekly work context (DOSETAP-135).** Settings > Weekly Schedule > Set working days enables a recurring week. Use in Morning Check-In is a separate opt-in. A workday is the wake date on which the shift starts. Shift hours may cross midnight. The weekly editor previews the first shift after time off, subsequent shifts, the first day or night off and later time off. Turning off transitions reduces these to Work Day/Night and Off Day/Night. With no working days selected, an explicitly enabled week means off every day. With work tracking disabled there is no suggested answer.
+
+The morning draft uses the treatment date plus one calendar day in the saved schedule time zone. A date-specific exception takes priority on either side of a block boundary. The current clock, submission date, required wake toggle and 6 PM rollover do not choose the workday. A manual plan for a single check-in affects only that draft. The existing check-in Save commits it. Cancel leaves the saved week and check-in alone.
+
+A new morning and the verified current missed check-in can show the saved plan. The older incomplete-session banner starts with an empty work answer. Editing an existing record reads its snapshot. Filling a blank past morning in History starts without a schedule. The check-in stores planned context separately from reported night type, confirmed work shifts and safety answers. Weekly planning cannot mark attendance, record or change a dose, set an alarm, or link a Dashboard work roster. Existing work warning preferences remain in effect. The separate work timing warnings control appears for known workdays or dated exceptions. It starts off for a new schedule without exceptions. At accessibility text sizes the calendar opens a scrollable list of all seven days.
 
 The nightly alarm indicator is labeled “Dose 2 alarm” to distinguish it from the morning “Wake by” time. Scheduling errors and retry remain visible; internal reconciliation metadata does not occupy the main nightly flow.
 
@@ -133,7 +139,7 @@ Early and expired-window reviews open directly from Tonight. Both keep the warni
 
 ## Dose controls and alarm screen (DOSETAP-90, DOSETAP-91, DOSETAP-93)
 
-- The dose button's spoken label always contains its visible text; status is its accessibility value. Before the window opens, the button reads "Waiting for Dose 2 window" with "Tap to review an early Dose 2"; a tap starts the existing early-dose warning and records nothing without confirmation.
+- The dose button's spoken label contains its visible text. Status is its accessibility value. Before and after the window, the same orange “Review Dose 2” button identifies Early or Late and reminds the person to log only a dose already taken. Tapping it opens the warning without recording anything.
 - Snooze controls name the configured snooze length (1–30 minutes), not a fixed 10 minutes.
 - The open-window status shows the alarm target and the window closing time. In the last 15 minutes, one countdown shows the closing time and minutes left in plain wording.
 - The in-app alarm screen offers Record Dose 2…, Snooze and Stop Alarm. Record Dose 2… stops the sound and starts the same Record Dose 2 review as the Tonight button; nothing is recorded until the user confirms. Snooze uses the notification snooze policy. Stop Alarm leaves Dose 2 unrecorded. The alarm screen is presented from an observer of the alarm service, so it appears as soon as ringing starts. A Record Dose 2 request from the alarm screen is used once and expires after 10 seconds.

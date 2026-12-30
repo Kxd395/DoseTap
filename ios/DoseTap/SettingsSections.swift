@@ -98,16 +98,16 @@ extension SettingsView {
                     Toggle(isOn: $settings.fiveMinWarning) {
                         Label("5 Min Warning", systemImage: "exclamationmark.circle")
                     }
+                }
 
-                    Divider()
+                Divider()
 
-                    Toggle(isOn: $settings.soundEnabled) {
-                        Label("In-App & Notification Sound", systemImage: "speaker.wave.2.fill")
-                    }
+                Toggle(isOn: $settings.soundEnabled) {
+                    Label("In-App & Notification Sound", systemImage: "speaker.wave.2.fill")
+                }
 
-                    Toggle(isOn: $settings.hapticsEnabled) {
-                        Label("Haptics", systemImage: "waveform")
-                    }
+                Toggle(isOn: $settings.hapticsEnabled) {
+                    Label("Haptics", systemImage: "waveform")
                 }
             } header: {
                 Label("Dose Notifications & Alerts", systemImage: "bell.badge.fill")
@@ -120,12 +120,13 @@ extension SettingsView {
                 NavigationLink {
                     SleepPlanDetailView()
                 } label: {
-                    HStack {
-                        Label("Weekly Schedule", systemImage: "calendar.badge.clock")
-                        Spacer()
-                        Text("Configure")
-                            .foregroundColor(.secondary)
-                    }
+                    Label {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Weekly Schedule")
+                            Text("Workdays, shift times and Morning Check-In")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    } icon: { Image(systemName: "calendar.badge.clock") }
                 }
 
                 SleepPlanSettingsRow(
@@ -174,19 +175,13 @@ extension SettingsView {
                 }
                 .accessibilityIdentifier("settings-theme")
 
-                appearancePicker
-
-                Toggle(isOn: $settings.highContrastMode) {
-                    Label("High Contrast", systemImage: "circle.lefthalf.striped.horizontal")
-                }
-
                 Toggle(isOn: $settings.reducedMotion) {
                     Label("Reduce Motion", systemImage: "figure.walk")
                 }
             } header: {
                 Label("Appearance", systemImage: "paintbrush.fill")
             } footer: {
-                Text("Night Mode uses red/amber tones to reduce blue light exposure and protect your sleep cycle.")
+                Text("Choose Light, Dark or Night Mode in Theme. For Increase Contrast, open iPhone Settings → Accessibility → Display & Text Size.")
             }
 
             Section {
@@ -337,17 +332,33 @@ extension SettingsView {
             } message: {
                 Text(exportErrorMessage)
             }
-            .sheet(item: $exportArchive) { archive in
+            .sheet(item: Binding(
+                get: { exportArchive },
+                set: { next in
+                    let dismissed = exportArchive
+                    exportArchive = next
+                    if let dismissed, dismissed.url != next?.url {
+                        cleanupStagedExportArchive(dismissed)
+                    }
+                }
+            )) { archive in
                 ActivityViewController(activityItems: [archive.url])
                     .nightModePresentation()
             }
+            .task {
+                cleanupStaleStagedExportsIfIdle()
+            }
             .onChange(of: settings.notificationsEnabled) { enabled in
-                guard enabled else { return }
                 Task {
-                    await validateNotificationAuthorization()
+                    if enabled {
+                        await validateNotificationAuthorization()
+                    } else if await AlarmService.shared.disableDoseNotifications() == .unverified {
+                        notificationPermissionMessage = "Dose notifications are off, but a reminder may still sound. Check notification permissions in iOS Settings."
+                        showingNotificationPermissionAlert = true
+                    }
                 }
             }
-            .alert("Notifications Disabled in iOS", isPresented: $showingNotificationPermissionAlert) {
+            .alert("Dose Notifications", isPresented: $showingNotificationPermissionAlert) {
                 Button("Open Settings") {
                     openSystemNotificationSettings()
                 }
@@ -359,9 +370,11 @@ extension SettingsView {
 
     private var dataManagementSection: some View {
         Section {
+            #if !DOSETAP_IPHONE_ONLY
             NavigationLink(destination: DashboardTransferView()) {
                 Label("Connect iPad Dashboard", systemImage: "ipad.and.iphone")
             }.accessibilityIdentifier("settings.dashboardConnection")
+            #endif
             Button {
                 requestedExportFormat = .excelWorkbook
                 showingFullExportReview = true
@@ -492,36 +505,6 @@ extension SettingsView {
         return AppFormatters.shortTime.string(from: cutoff)
     }
 
-    var appearancePicker: some View {
-        HStack {
-            Label("Theme", systemImage: settings.appearanceMode.icon)
-            Spacer()
-            Menu {
-                ForEach(AppearanceMode.allCases, id: \.self) { mode in
-                    Button {
-                        settings.appearanceMode = mode
-                    } label: {
-                        HStack {
-                            Image(systemName: mode.icon)
-                            Text(mode.rawValue)
-                            if settings.appearanceMode == mode {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-            } label: {
-                HStack {
-                    Text(settings.appearanceMode.rawValue)
-                        .foregroundColor(.secondary)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-            }
-        }
-    }
-
     var targetIntervalPicker: some View {
         HStack {
             Label("Target Interval", systemImage: "target")
@@ -581,7 +564,7 @@ extension SettingsView {
     }
 
     var medicationSummary: String {
-        let medications = settings.userMedications
+        let medications = settings.userMedications.filter(QuickLogMedications.contains)
         if medications.isEmpty {
             return "None"
         }
@@ -598,7 +581,7 @@ extension SettingsView {
         case "adderall_xr":
             return "Adderall XR"
         default:
-            return id
+            return MedicationConfig.type(for: id)?.displayName ?? "Previous medication"
         }
     }
 
@@ -633,10 +616,12 @@ enum SettingsPrivacyCopy {
     static func privacyAndDiagnosticsFooter() -> String {
         #if DOSETAP_IPHONE_ONLY
         let watchNotice = ""
+        let shares = "Exports, physician reports and encrypted backups"
         #else
+        let shares = "Exports, physician reports, encrypted backups, and Nearby iPad snapshots"
         let watchNotice = " Paired Apple Watch snapshots transfer directly between your paired devices while the Watch app is installed (remove the Watch app to stop)."
         #endif
-        return "On-Device Usage Diagnostics (off by default) stores up to 1,000 local app, dose, and sleep timing events in analytics_events.json on this device. Turning it off stops new entries immediately. Diagnostic Logging is controlled and deleted separately above. DoseTap does not upload health data to DoseTap servers.\(watchNotice) Exports, physician reports, encrypted backups, and Nearby iPad snapshots are shared only when you initiate them, and Clear All Data retains existing diagnostic files and exports."
+        return "On-Device Usage Diagnostics (off by default) stores up to 1,000 local app, dose, and sleep timing events in analytics_events.json on this device. Turning it off stops new entries immediately. Diagnostic Logging is controlled and deleted separately above. DoseTap does not upload health data to DoseTap servers.\(watchNotice) \(shares) are shared only when you initiate them, and Clear All Data retains existing diagnostic files and exports."
     }
 }
 

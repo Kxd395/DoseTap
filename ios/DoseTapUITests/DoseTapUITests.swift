@@ -12,6 +12,19 @@ final class DoseTapUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         app = XCUIApplication()
         app.launchArguments = ["--uitesting"]
+        if name.contains("testMissedMorning") {
+            app.launchArguments += ["--uitesting-missed-morning", "-setup_completed_v2", "YES",
+                                    "-healthkit_enabled", "NO", "-whoop_enabled", "NO"]
+            app.launchEnvironment["DOSETAP_DAYTIME_TEST_ID"] = UUID().uuidString
+            if name.contains("LargeText") {
+                app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+            }
+        }
+        if name.contains("testMissingDiaryRecovery") {
+            app.launchArguments += ["-missingDiaryAfterDeviceSetup", "YES", "-setup_completed_v2", "YES",
+                                    "-healthkit_enabled", "NO", "-whoop_enabled", "NO"]
+            app.launchEnvironment["DOSETAP_DAYTIME_TEST_ID"] = UUID().uuidString
+        }
         if name.contains("testResetCleanupWarning") {
             app.launchArguments += ["--uitesting-auto-night-reset", "--uitesting-reset-cleanup-warning",
                 "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
@@ -24,7 +37,15 @@ final class DoseTapUITests: XCTestCase {
         }
         if name.contains("testSupplyTracked") {
             app.launchArguments += ["--uitesting-auto-night-reset", "-UIPreferredContentSizeCategoryName",
-                name.contains("LargeText") ? "UICTContentSizeCategoryAccessibilityXXXL" : "UICTContentSizeCategoryL"]
+                name.contains("LargeText") ? "UICTContentSizeCategoryAccessibilityXXXL" :
+                    name.contains("XXXL") ? "UICTContentSizeCategoryXXXL" : "UICTContentSizeCategoryL"]
+        }
+        if name.contains("testFirstRunSupplyAndAlarm") || name.contains("testFirstRunReminder") {
+            app.launchArguments += ["-setup_completed_v2", "NO", "-healthkit_enabled", "NO", "-whoop_enabled", "NO"]
+            app.launchEnvironment["DOSETAP_DAYTIME_TEST_ID"] = UUID().uuidString
+            if name.contains("LargeText") {
+                app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+            }
         }
         if name.contains("testMedicationQuickLog") {
             app.launchArguments += ["--uitesting-auto-night-reset", "-setup_completed_v2", "YES", "-healthkit_enabled", "NO", "-whoop_enabled", "NO"]
@@ -40,7 +61,7 @@ final class DoseTapUITests: XCTestCase {
         if name.contains("testExcelWorkbookExport") || name.contains("testNearbyDashboardPublisher") || name.contains("testDiaryBackupChoices") {
             app.launchArguments += ["-setup_completed_v2", "YES", "-healthkit_enabled", "NO", "-whoop_enabled", "NO"]
         }
-        if name.contains("testPreSleepPrescribed") || name.contains("testDiaryBackupChoices") {
+        if name.contains("testPreSleep") || name.contains("testDiaryBackupChoices") {
             app.launchEnvironment["DOSETAP_DAYTIME_TEST_ID"] = UUID().uuidString
         }
         if name.contains("testPreSleepZeroPainEntry") {
@@ -77,6 +98,11 @@ final class DoseTapUITests: XCTestCase {
             app.launchArguments += ["--uitesting-dashboard", "-setup_completed_v2", "YES",
                 "-selectedTheme", "Dark", "-automaticNightModeEnabled", "NO"]
         }
+        if name.contains("testWeeklySchedule") || name.contains("testWorkWarning") {
+            // These journeys need separate saved plans. Toggling work off and back on
+            // restores the draft, and a restart within a journey must keep its SQLite file.
+            app.launchEnvironment["DOSETAP_DAYTIME_TEST_ID"] = UUID().uuidString
+        }
         if name.contains("testWeeklySchedule") {
             app.launchArguments += ["-setup_completed_v2", "YES", "-healthkit_enabled", "NO", "-whoop_enabled", "NO"]
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", name.contains("LargeText") ? "UICTContentSizeCategoryAccessibilityXXXL" : "UICTContentSizeCategoryL"]
@@ -93,7 +119,8 @@ final class DoseTapUITests: XCTestCase {
             app.launchArguments += ["--uitesting-dose2-confirmation", "-selectedTheme", "Night Mode", "-automaticNightModeEnabled", "NO"]
             if name.contains("Late") { app.launchArguments.append("--uitesting-late-dose2") }
             if name.contains("Handoff") { app.launchArguments.append("--uitesting-just-open-dose2") }
-            if name.contains("Early") { app.launchArguments.append("--uitesting-early-dose2") }
+            if name.contains("NearEarly") { app.launchArguments.append("--uitesting-near-early-dose2") }
+            else if name.contains("Early") { app.launchArguments.append("--uitesting-early-dose2") }
             if name.contains("LargeText") { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
         }
         if name.contains("FromAlarmScreen") { app.launchArguments.append("--uitesting-alarm-ringing") }
@@ -113,7 +140,7 @@ final class DoseTapUITests: XCTestCase {
         if name.contains("testExpiredSessionLaunch") { app.launchArguments.append("--uitesting-expired-session") }
         if name.contains("testMorningCorrectDoseOrder") || name.contains("testMorningDefaultDoseIntent")
             || name.contains("testMorningPhysicalSymptomsWithoutPain") || name.contains("testMorningSleepingLargeText")
-            || name.contains("testMorningSectionMenuJumps") {
+            || name.contains("testMorningSectionMenuJumps") || name.contains("testMorningRested") {
             app.launchArguments += ["--uitesting-expired-session", "-morningCheckIn.rememberSettings", "NO"]
         }
         if name.contains("testHistoryManual") { app.launchArguments += ["--uitesting-history", "--uitesting-history-reset", "-setup_completed_v2", "YES"] }
@@ -154,12 +181,14 @@ final class DoseTapUITests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        if (name.contains("testSupplyTracked") && name.contains("LargeText")) || name.contains("testDose1ReviewLargeText") || name.contains("testMorningRecordedDoseInWindowLargeText") {
+        let usedLargeSchedule = name.contains("LargeText") &&
+            (name.contains("testWeeklySchedule") || name.contains("testMissedMorning"))
+        if usedLargeSchedule || (name.contains("testSupplyTracked") && (name.contains("LargeText") || name.contains("XXXL"))) || name.contains("testDose1ReviewLargeText") || name.contains("testMorningRecordedDoseInWindowLargeText") {
             app.terminate()
             app.launchArguments = ["--uitesting", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
             launchApp()
         }
-        if name.contains("testPreSleepPainPatternsLargeText") || name.contains("testPreSleepAutomaticSetupLargeText") || name.contains("testReviewedDoseSleepMetricsLargeText") || name.contains("testMorningSavedPainLargeText") || name.contains("testPreSleepRoomSetupLargeText") || name.contains("testMorningSleepingLargeText") {
+        if name.contains("testMorningRestedLargeText") || name.contains("testPreSleepPainPatternsLargeText") || name.contains("testPreSleepAutomaticSetupLargeText") || name.contains("testReviewedDoseSleepMetricsLargeText") || name.contains("testMorningSavedPainLargeText") || name.contains("testPreSleepRoomSetupLargeText") || name.contains("testMorningSleepingLargeText") {
             app.terminate()
             app.launchArguments.removeAll { $0 == "-UIPreferredContentSizeCategoryName" || $0.hasPrefix("UICTContentSizeCategory") }
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
@@ -305,10 +334,18 @@ final class DoseTapUITests: XCTestCase {
             "-UIPreferredContentSizeCategoryName", largeText ? "UICTContentSizeCategoryAccessibilityXXXL" : "UICTContentSizeCategoryL"]
         launchApp(); app.buttons["Dashboard"].tap()
         XCTAssertTrue(app.staticTexts["Dose timing"].waitForExistence(timeout: 10))
-        app.buttons["dashboard-timing-mode"].tap(); app.buttons["Sleep vs spacing"].tap()
+        let timingMode = app.buttons["dashboard-timing-mode"]
+        // At maximum text XCTest can auto-scroll the picker underneath the tab bar.
+        revealDashboardElement(timingMode, title: "Dose timing mode", scrollAtEdge: true,
+                               fullyVisibleIn: app.scrollViews.firstMatch)
+        timingMode.tap()
+        let spacing = app.buttons["Sleep vs spacing"]
+        XCTAssertTrue(spacing.waitForExistence(timeout: 5))
+        spacing.tap()
         let filter = app.buttons["dashboard-reported-night-filter"]
         func openFilter() {
-            revealDashboardElement(filter, title: "Night types", scrollAtEdge: true)
+            revealDashboardElement(filter, title: "Night types", scrollAtEdge: true,
+                                   fullyVisibleIn: app.scrollViews.firstMatch)
             filter.tap()
             XCTAssertTrue(app.buttons["dashboard-night-types-clear"].waitForExistence(timeout: 5))
         }
@@ -330,7 +367,7 @@ final class DoseTapUITests: XCTestCase {
         app.buttons["dashboard-night-types-done"].tap()
         XCTAssertTrue(points("Into Work Block").firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(points("Out Of Work Block").firstMatch.exists)
-        XCTAssertEqual(points("Work Night").count, 0)
+        XCTAssertEqual(points("Work Day/Night").count, 0)
         openFilter()
         app.buttons["dashboard-night-type-transition_into_work_block"].tap()
         app.buttons["dashboard-night-types-done"].tap()
@@ -354,31 +391,44 @@ final class DoseTapUITests: XCTestCase {
         launchApp()
         let start = Date()
         app.buttons["Dashboard"].tap()
-        let heading = app.staticTexts["Dose timing"]
-        let visible = heading.waitForExistence(timeout: 5) && heading.isHittable
+        // The redesigned Overview opens with the status and sleep summary.
+        // Dose timing follows the summary and provider cards in this scroll view.
+        let summary = app.descendants(matching: .any).matching(identifier: "dashboard-hero-sleep").firstMatch
+        let visible = summary.waitForExistence(timeout: 10) && summary.isHittable
         captureDashboard("Recovery landing " + size)
         let timing = XCTAttachment(string: "Dashboard tap to summary probe: \(Date().timeIntervalSince(start)) seconds; visible=\(visible)")
         timing.name = "Recovery landing timing"; timing.lifetime = .keepAlways; add(timing)
         XCTAssertTrue(visible, "The initial dashboard must show recorded-night information without menu navigation or scrolling")
-        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "dashboard-timing-count").firstMatch.isHittable,
-            "A summary value, not just a heading, must fit on the initial screen")
+        XCTAssertTrue(summary.label.contains("Avg Sleep"))
+        XCTAssertTrue(summary.label.contains(where: { $0.isNumber }), "The initial sleep summary must expose its recorded value")
         let controls = app.buttons["dashboard-view-picker"]
         XCTAssertTrue(controls.isHittable)
         XCTAssertLessThan(controls.frame.height, app.frame.height * 0.18, "Navigation must leave room for data at large text sizes")
+        let heading = app.staticTexts["Dose timing"]
+        let metric = app.descendants(matching: .any).matching(identifier: "dashboard-timing-count").firstMatch
+        revealDashboardElement(heading, title: "Dose timing", scrollAtEdge: true)
+        revealDashboardElement(metric, title: "Plotted nights", scrollAtEdge: true)
+        XCTAssertTrue(metric.label.contains("nights"))
         if size == "UICTContentSizeCategoryL" {
-            XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "dashboard-interval-points").firstMatch.isHittable,
-                "The default text layout must show the trend without scrolling")
+            let chart = app.descendants(matching: .any).matching(identifier: "dashboard-interval-points").firstMatch
+            revealDashboardElement(chart, title: "Timing trend", scrollAtEdge: true)
+            XCTAssertTrue(chart.isHittable)
         }
-        XCUIDevice.shared.orientation = .landscapeLeft
+        XCUIDevice.shared.orientation = .landscapeRight
         defer { XCUIDevice.shared.orientation = .portrait }
-        let rotated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in self.app.frame.width > self.app.frame.height }, object: app)
+        let window = app.windows.firstMatch
+        let rotated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let bounds = window.frame
+            return bounds.height > 0 && bounds.width > bounds.height
+        }, object: window)
         wait(for: [rotated], timeout: 10)
         XCTAssertTrue(controls.isHittable)
-        XCTAssertLessThan(controls.frame.height, app.frame.height * 0.30)
-        let metric = app.descendants(matching: .any).matching(identifier: "dashboard-timing-count").firstMatch
+        XCTAssertLessThan(controls.frame.height, window.frame.height * 0.30)
+        let overview = app.scrollViews["dashboard-overview"]
+        revealDashboardElement(metric, title: "Landscape plotted nights", scrollAtEdge: true, fullyVisibleIn: overview)
         let fits = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            let viewport = self.app.scrollViews["dashboard-overview"].frame.intersection(self.app.frame)
-            return metric.exists && metric.frame.minY >= viewport.minY && metric.frame.maxY <= viewport.maxY
+            let viewport = overview.frame.intersection(window.frame)
+            return metric.exists && metric.isHittable && metric.frame.minY >= viewport.minY && metric.frame.maxY <= viewport.maxY
         }, object: app)
         wait(for: [fits], timeout: 5)
         captureDashboard("Recovery landscape " + size)
@@ -387,6 +437,63 @@ final class DoseTapUITests: XCTestCase {
 
     func testSupplyTrackedQuantity() { quantityJourney() }
     func testSupplyTrackedQuantityLargeText() { quantityJourney() }
+
+    func testSupplyTrackedPartialOpeningXXXL() {
+        func reveal(_ element: XCUIElement) {
+            for _ in 0..<10 {
+                if element.exists && element.isHittable { return }
+                // A menu dismissal or a large-text Form reflow can leave a row above the viewport.
+                if element.exists && !element.frame.isEmpty && element.frame.midY < app.frame.midY {
+                    app.swipeDown(velocity: .slow)
+                } else {
+                    app.swipeUp(velocity: .slow)
+                }
+            }
+            XCTFail("Could not reach \(element)")
+        }
+        func choose(_ id: String, label: String) {
+            let button = app.buttons[id]
+            reveal(button)
+            XCTAssertEqual(button.label, label)
+            button.tap()
+            XCTAssertTrue(button.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        }
+        let supply = app.buttons["manage-bottle-supply"]
+        XCTAssertTrue(supply.waitForExistence(timeout: 15))
+        reveal(supply)
+        supply.tap()
+        let start = app.buttons["bottle-start"]
+        XCTAssertTrue(start.waitForExistence(timeout: 8))
+        reveal(start)
+        start.tap()
+        XCTAssertTrue(app.navigationBars["Start a bottle"].waitForExistence(timeout: 8))
+        choose("bottle-when-choice-2", label: "Earlier…")
+        let clear = app.buttons["bottle-full-choice-0"]
+        reveal(clear)
+        XCTAssertFalse(clear.isSelected)
+        XCTAssertFalse(clear.isEnabled)
+        choose("bottle-full-choice-2", label: "Partly used")
+        let partial = app.buttons["bottle-partial-level"]
+        reveal(partial)
+        partial.tap()
+        let exact = app.buttons["Exact g"]
+        XCTAssertTrue(exact.waitForExistence(timeout: 5))
+        XCTAssertTrue(exact.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        exact.tap()
+        let grams = app.textFields["bottle-partial-exact-grams"]
+        // Wait for the selection to take effect before scrolling the newly inserted field.
+        // SwiftUI exposes Picker selections in the label on newer systems and the value on others.
+        let selected = NSPredicate(format: "value == %@ OR label ENDSWITH %@", "Exact g", "Exact g")
+        let applied = XCTNSPredicateExpectation(predicate: selected, object: partial)
+        XCTAssertEqual(XCTWaiter.wait(for: [applied], timeout: 5), .completed)
+        reveal(grams)
+        XCTAssertTrue(grams.exists && grams.isHittable)
+        choose("bottle-previous-state-1", label: "Some left")
+        let save = app.buttons["bottle-entry-save"]
+        reveal(save)
+        XCTAssertFalse(save.isEnabled, "An exact amount requires an explicit number.")
+        app.navigationBars["Start a bottle"].buttons["Cancel"].tap()
+    }
 
     func testSupplyTrackedUnlinkedFullBottleAndConfirmedBalance() {
         func tap(_ id: String) {
@@ -398,7 +505,7 @@ final class DoseTapUITests: XCTestCase {
             XCTAssertTrue(button.isHittable); button.tap()
         }
         XCTAssertTrue(app.buttons["manage-bottle-supply"].waitForExistence(timeout: 15))
-        tap("manage-bottle-supply"); tap("bottle-start"); tap("bottle-entry-save")
+        tap("manage-bottle-supply"); tap("bottle-start"); chooseFullBottle(); tap("bottle-entry-save")
         XCTAssertTrue(app.staticTexts["bottle-summary-remaining-grams"].waitForExistence(timeout: 8))
         XCTAssertEqual(app.staticTexts["bottle-summary-remaining-grams"].label, "Estimated in bottle: 90 g")
         tap("bottle-quantities"); tap("quantity-baseline")
@@ -421,20 +528,64 @@ final class DoseTapUITests: XCTestCase {
         captureDashboard("Confirmed balance survives restart without inventing unopened stock")
     }
 
+    private func chooseFullBottle() {
+        let full = app.buttons["Yes, 90 g"]
+        XCTAssertTrue(app.navigationBars["Start a bottle"].waitForExistence(timeout: 6))
+        for _ in 0..<8 {
+            if full.exists && full.isHittable { break }
+            app.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(full.waitForExistence(timeout: 3))
+        if app.buttons["bottle-entry-save"].exists { XCTAssertFalse(app.buttons["bottle-entry-save"].isEnabled) }
+        full.tap()
+        XCTAssertTrue(full.wait(for: \.isSelected, toEqual: true, timeout: 5), "Confirm the selection before scrolling away.")
+    }
+
+    private func enterThreeReceivedBottles() {
+        let add = app.buttons["bottle-receipt-count-Increment"]
+        XCTAssertTrue(add.waitForExistence(timeout: 6))
+        if !name.contains("LargeText") { XCTAssertFalse(app.buttons["bottle-entry-save"].isEnabled) }
+        for _ in 0..<3 { add.tap() }
+    }
+
     private func quantityJourney() {
         func reveal(_ element: XCUIElement, down: Bool = false) {
-            let interior = app.frame.insetBy(dx: 0, dy: app.frame.height * 0.18)
-            var previousFrame: CGRect?
-            for _ in 0..<14 {
-                if element.exists && element.isHittable && (interior.contains(CGPoint(x: element.frame.midX, y: element.frame.midY)) || previousFrame == element.frame) { break }
-                // At a form's scroll limit, a reachable final row need not reach its center.
-                previousFrame = element.exists ? element.frame : nil
-                let towardTop = element.exists && !element.frame.isEmpty ? element.frame.midY < interior.minY : down
-                if towardTop { app.swipeDown() } else { app.swipeUp() }
+            var towardTop = down
+            for _ in 0..<16 {
+                if element.exists && element.isHittable { break }
+                if element.exists && !element.frame.isEmpty {
+                    towardTop = element.frame.midY < app.frame.midY
+                } else if towardTop && app.staticTexts["Current supply"].exists && app.staticTexts["Current supply"].isHittable {
+                    towardTop = false
+                }
+                if towardTop { app.swipeDown(velocity: .slow) } else { app.swipeUp(velocity: .slow) }
             }
             XCTAssertTrue(element.exists); XCTAssertTrue(element.isHittable)
         }
-        func tap(_ id: String, down: Bool = false) { let e = app.buttons[id]; reveal(e, down: down); e.tap() }
+        func tap(_ id: String, down: Bool = false) {
+            let button = app.buttons[id]
+            reveal(button, down: down)
+            guard id == "bottle-quantities" else { button.tap(); return }
+            // XCTest can report the link as hittable with only a sliver below
+            // the home indicator. Scroll until the label has a clear tap target.
+            let screen = app.frame
+            let top = app.navigationBars["Bottles & supply"].frame.maxY
+            let content = CGRect(x: screen.minX, y: top, width: screen.width, height: screen.maxY - top - 48)
+            for _ in 0..<5 {
+                let row = button.frame
+                let visible = row.intersection(content)
+                if !visible.isEmpty, visible.height >= min(44, row.height), button.isHittable {
+                    app.coordinate(withNormalizedOffset: .zero)
+                        .withOffset(CGVector(dx: visible.midX - screen.minX, dy: visible.midY - screen.minY)).tap()
+                    return
+                }
+                let towardTop = row.midY < content.midY
+                let start = app.coordinate(withNormalizedOffset: .init(dx: 0.08, dy: towardTop ? 0.35 : 0.65))
+                let end = app.coordinate(withNormalizedOffset: .init(dx: 0.08, dy: towardTop ? 0.65 : 0.35))
+                start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.15)
+            }
+            XCTFail("Amounts row is obscured after scrolling")
+        }
         func save(_ title: String) {
             tap("quantity-save")
             XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 8))
@@ -454,18 +605,29 @@ final class DoseTapUITests: XCTestCase {
         reveal(unopened); XCTAssertEqual(unopened.label, "Unopened bottles: not recorded")
         captureDashboard("Tonight explains missing quantity and bottle stock")
         tap("manage-bottle-supply", down: true)
-        tap("bottle-receive"); tap("bottle-entry-save")
+        tap("bottle-receive"); enterThreeReceivedBottles(); tap("bottle-entry-save")
         XCTAssertTrue(app.navigationBars["Bottles & supply"].waitForExistence(timeout: 8))
-        tap("bottle-start"); tap("bottle-entry-save")
+        tap("bottle-start"); chooseFullBottle(); tap("bottle-entry-save")
         XCTAssertTrue(app.navigationBars["Bottles & supply"].waitForExistence(timeout: 8))
         let initial = app.staticTexts["bottle-summary-remaining-grams"]
         reveal(initial, down: true); XCTAssertEqual(initial.label, "Estimated in bottle: 90 g")
         tap("bottle-quantities")
+        XCTAssertTrue(app.navigationBars["Amounts & preparations"].waitForExistence(timeout: 8))
         tap("quantity-prepare")
+        let two = app.buttons["quantity-count-2"]
+        reveal(two)
+        XCTAssertFalse(two.isSelected)
+        two.tap()
+        XCTAssertTrue(two.isSelected)
         let grams = app.textFields["quantity-grams"]
-        XCTAssertTrue(grams.waitForExistence(timeout: 5)); XCTAssertEqual(grams.value as? String, "4.5")
-        let increment = app.buttons["quantity-count-Increment"]
-        reveal(increment); increment.tap()
+        reveal(grams)
+        XCTAssertEqual(grams.value as? String, "Grams per prepared dose")
+        if !name.contains("LargeText") { XCTAssertFalse(app.buttons["quantity-save"].isEnabled) }
+        grams.tap()
+        grams.typeText("4.5")
+        let total = app.staticTexts["quantity-prepared-total"]
+        reveal(total)
+        XCTAssertEqual(total.label, "Total removed from bottle: 9 g")
         save("Amounts & preparations")
         let balance = app.staticTexts["bottle-remaining-grams"]
         reveal(balance, down: true); XCTAssertEqual(balance.label, "Estimated in bottle: 81 g")
@@ -486,7 +648,7 @@ final class DoseTapUITests: XCTestCase {
         let cardBalance = app.staticTexts["bottle-card-remaining-grams"]
         reveal(cardBalance); XCTAssertEqual(cardBalance.label, "Estimated in bottle: 81 g")
         reveal(unopened); XCTAssertEqual(unopened.label, "Unopened bottles: 2")
-        captureDashboard("Tonight shows grams dose equivalents and unopened bottles")
+        captureDashboard("Tonight shows remaining grams and unopened bottles")
         tap("bottle-card-amounts")
         XCTAssertTrue(app.navigationBars["Amounts & preparations"].waitForExistence(timeout: 8))
         app.navigationBars.buttons["Done"].tap()
@@ -501,20 +663,15 @@ final class DoseTapUITests: XCTestCase {
 
     func testSupplyTrackedReceiptStartRelaunchAndUndo() {
         func reveal(_ element: XCUIElement, down: Bool = false) {
-            let interior = app.frame.insetBy(dx: 0, dy: app.frame.height * 0.18)
-            var previousFrame: CGRect?
-            var searchTowardTop = down
-            for _ in 0..<40 {
-                if element.exists && element.isHittable && (interior.contains(CGPoint(x: element.frame.midX, y: element.frame.midY)) || previousFrame == element.frame) { break }
-                // At a form's scroll limit, a reachable final row need not reach its center.
-                previousFrame = element.exists ? element.frame : nil
-                // Form rows outside the viewport may not exist in the AX tree.
-                // Once the first section is visible, search downward instead of
-                // repeatedly pulling beyond the top for an offscreen later row.
-                let firstSection = app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "Current supply")).firstMatch
-                if searchTowardTop && firstSection.exists && firstSection.isHittable { searchTowardTop = false }
-                let towardTop = element.exists && !element.frame.isEmpty ? element.frame.midY < interior.minY : searchTowardTop
-                if towardTop { app.swipeDown() } else { app.swipeUp() }
+            var towardTop = down
+            for _ in 0..<16 {
+                if element.exists && element.isHittable { break }
+                if element.exists && !element.frame.isEmpty {
+                    towardTop = element.frame.midY < app.frame.midY
+                } else if towardTop && app.staticTexts["Current supply"].exists && app.staticTexts["Current supply"].isHittable {
+                    towardTop = false
+                }
+                if towardTop { app.swipeDown(velocity: .slow) } else { app.swipeUp(velocity: .slow) }
             }
             XCTAssertTrue(element.exists); XCTAssertTrue(element.isHittable)
         }
@@ -531,7 +688,8 @@ final class DoseTapUITests: XCTestCase {
         func startBottle() {
             let start = app.buttons["bottle-start"]; reveal(start); start.tap()
             let save = app.buttons["bottle-entry-save"]
-            XCTAssertTrue(app.navigationBars["Start a bottle"].waitForExistence(timeout: 5)); reveal(save); save.tap()
+            XCTAssertTrue(app.navigationBars["Start a bottle"].waitForExistence(timeout: 5))
+            chooseFullBottle(); reveal(save); save.tap()
             XCTAssertTrue(app.navigationBars["Bottles & supply"].waitForExistence(timeout: 5))
         }
         XCTAssertTrue(app.buttons["dose-primary-action"].waitForExistence(timeout: 15))
@@ -539,7 +697,9 @@ final class DoseTapUITests: XCTestCase {
         openSupply()
         let receive = app.buttons["bottle-receive"]; reveal(receive); receive.tap()
         let save = app.buttons["bottle-entry-save"]
-        XCTAssertTrue(app.navigationBars["Received bottles"].waitForExistence(timeout: 5)); reveal(save); save.tap()
+        XCTAssertTrue(app.navigationBars["Received bottles"].waitForExistence(timeout: 5))
+        enterThreeReceivedBottles()
+        reveal(save); save.tap()
         count(3)
         startBottle(); count(2)
         reveal(app.staticTexts["bottle-night-count"], down: true)
@@ -602,6 +762,20 @@ final class DoseTapUITests: XCTestCase {
                 .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)))
         }
         return row.exists && visibleInterior.contains(row.frame) && row.isHittable
+    }
+
+    func testMissingDiaryRecoveryReviewKeepsNoticeWhenClosed() {
+        let review = app.buttons["review-missing-diary"]
+        XCTAssertTrue(review.waitForExistence(timeout: 12))
+        XCTAssertTrue(review.isHittable)
+        review.tap()
+        let history = app.navigationBars["Manage History"]
+        XCTAssertTrue(history.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["keep-new-diary"].isHittable)
+        XCTAssertTrue(app.buttons["Restore From Encrypted Backup…"].isHittable)
+        history.buttons["Close"].tap()
+        XCTAssertTrue(history.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(review.isHittable)
     }
 
     func testDiaryBackupChoicesKeepDeviceSettingsSeparateFromEncryptedCopy() {
@@ -754,12 +928,111 @@ final class DoseTapUITests: XCTestCase {
         captureDashboard("Timeline Live quick log has its own visible wait")
     }
 
+    func testFirstRunReminderLargeText() {
+        exerciseFirstRunReminder()
+    }
+
+    func testFirstRunReminderLandscape() {
+        XCUIDevice.shared.orientation = .landscapeRight
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let window = app.windows.firstMatch
+        let rotated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let bounds = window.frame
+            return bounds.height > 0 && bounds.width > bounds.height
+        }, object: window)
+        wait(for: [rotated], timeout: 10)
+        exerciseFirstRunReminder()
+    }
+
+    private func exerciseFirstRunReminder() {
+        let next = app.buttons["Continue"]
+        // After rotation XCTest can report a button as hittable even when
+        // its center lies below the short landscape viewport.
+        func isVisible(_ element: XCUIElement) -> Bool {
+            guard element.exists, element.isHittable else { return false }
+            let frame = element.frame
+            return app.windows.firstMatch.frame.contains(CGPoint(x: frame.midX, y: frame.midY))
+        }
+        func reveal(_ element: XCUIElement) {
+            for _ in 0..<16 {
+                if isVisible(element) { return }
+                app.scrollViews.firstMatch.swipeUp()
+            }
+            XCTAssertTrue(isVisible(element), "Setup controls must be reachable by scrolling")
+        }
+        for title in ["Sleep Schedule", "Medication & Supply", "Dose Timing"] {
+            XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 8))
+            reveal(next)
+            next.tap()
+        }
+        XCTAssertTrue(app.staticTexts["Notifications"].waitForExistence(timeout: 8))
+        let warning = "Grant notifications or acknowledge the no-reminder risk to continue"
+        let scroll = app.scrollViews.firstMatch
+        XCTAssertTrue(scroll.staticTexts[warning].waitForExistence(timeout: 5),
+                      "The warning must scroll instead of being clipped inside a fixed footer")
+        let risk = app.switches["I understand reminders may not fire without notifications"]
+        reveal(risk)
+        XCTAssertFalse(next.isEnabled)
+        risk.tap()
+        XCTAssertTrue(app.staticTexts[warning].waitForNonExistence(timeout: 5))
+        reveal(next)
+        XCTAssertTrue(next.isEnabled)
+        next.tap()
+        let privacy = app.staticTexts["Privacy & Data"]
+        XCTAssertTrue(privacy.waitForExistence(timeout: 8))
+        XCTAssertTrue(isVisible(privacy), "A new step must start at its heading")
+        reveal(app.buttons["Complete Setup"])
+    }
+
+    func testFirstRunSupplyAndAlarm() throws {
+        let next = app.buttons["Continue"]
+        XCTAssertTrue(next.waitForExistence(timeout: 10))
+        next.tap()
+        let supply = app.buttons["wizard-setup-supply"]
+        XCTAssertTrue(supply.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.textFields["XYWAV"].exists)
+        XCTAssertFalse(app.staticTexts["Medication Name"].exists)
+        supply.tap()
+        XCTAssertTrue(app.staticTexts["supply-check-product-scope"].waitForExistence(timeout: 5))
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["wizard-supply-later"].waitForExistence(timeout: 5))
+        app.buttons["wizard-supply-later"].tap()
+        XCTAssertTrue(app.staticTexts["wizard-supply-deferred"].waitForExistence(timeout: 5))
+        next.tap()
+        XCTAssertTrue(supply.waitForNonExistence(timeout: 5))
+        next.tap()
+        if #available(iOS 26, *) {
+            let alarm = app.buttons["wizard-locked-alarm"]
+            XCTAssertTrue(alarm.waitForExistence(timeout: 5))
+            alarm.tap()
+            XCTAssertTrue(app.buttons["testLockedAlarm"].waitForExistence(timeout: 5))
+        }
+    }
+
+    private func chooseTestMedicationInSettings() {
+        let link = app.buttons["Choose medications in Settings"]
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.tap()
+        let settings = app.navigationBars["Medications"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        let option = app.buttons["medication-choice-adderall_ir"]
+        XCTAssertTrue(option.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["medication-choice-xywav"].exists)
+        XCTAssertFalse(app.buttons["medication-choice-wakix"].exists)
+        if !option.isSelected { option.tap() }
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: option)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 5), .completed)
+        settings.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["Stimulant"].waitForExistence(timeout: 5))
+    }
+
     func testMedicationQuickLogHistoryLargeText() { testMedicationQuickLogRequiresExplicitAmountAndTime() }
 
     func testMedicationQuickLogRequiresExplicitAmountAndTime() {
         let entry = app.buttons["tonight-log-medication"]
         XCTAssertTrue(entry.waitForExistence(timeout: 10)); entry.tap()
         XCTAssertTrue(app.navigationBars["Log Medication"].waitForExistence(timeout: 10))
+        chooseTestMedicationInSettings()
         app.buttons["Stimulant"].tap(); app.buttons["Adderall"].tap()
         XCTAssertFalse(app.buttons["Add"].isEnabled)
         app.buttons["10 mg"].tap()
@@ -797,6 +1070,7 @@ final class DoseTapUITests: XCTestCase {
 
     func testDurableLogMedicationBatchFailureAndConfirmedDuplicateRetry() {
         XCTAssertTrue(app.navigationBars["Log Medication"].waitForExistence(timeout: 15))
+        chooseTestMedicationInSettings()
         app.buttons["Stimulant"].tap()
         for index in 0..<2 {
             app.buttons["Adderall"].tap()
@@ -1198,8 +1472,10 @@ final class DoseTapUITests: XCTestCase {
         let foodEditor = app.textViews["pre-last-food-notes"].firstMatch
         let foodInput = foodNotes.exists ? foodNotes : foodEditor
         reveal(foodInput)
-        app.buttons["pre-last-food-kind"].tap()
-        app.buttons["Meal"].tap()
+        let foodKind = app.buttons["pre-last-food-kind"]
+        foodKind.tap()
+        app.tapVisibleMenuRow("Meal")
+        XCTAssertTrue("\(foodKind.label) \(foodKind.value ?? "")".contains("Meal"))
         app.segmentedControls["pre-last-food-fat"].buttons["Yes"].tap()
         foodInput.tap(); foodInput.typeText("Fried chicken and fries")
         captureDashboard("Last food with high-fat answer in pre-sleep history")
@@ -1245,7 +1521,6 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertEqual(app.buttons["pre-sleeping-arrangement"].value as? String, "Partner in the same bed", "Morning correction must not change the plan")
         reveal(foodInput)
         XCTAssertEqual(foodInput.value as? String, "Fried chicken and fries")
-        let foodKind = app.buttons["pre-last-food-kind"]
         XCTAssertTrue("\(foodKind.label) \(foodKind.value ?? "")".contains("Meal"))
         XCTAssertTrue(app.segmentedControls["pre-last-food-fat"].buttons["Yes"].isSelected)
         captureDashboard("Last food restored after restart in History")
@@ -1538,9 +1813,27 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["dose1-saved-result"].waitForExistence(timeout: 10))
         captureDashboard("Dose 1 saved with separate alarm status")
         let retry = app.buttons["dose1-retry-alarm"]
-        revealDose1(retry); retry.tap()
+        // The fixture rejects the first diary write. Notification permissions
+        // determine whether the successful retry also needs an alarm retry.
+        if retry.exists || !app.staticTexts["dose1-alarm-result"].exists {
+            revealDose1(retry); retry.tap()
+        } else {
+            XCTAssertTrue(app.staticTexts["dose1-alarm-result"].label.contains("alarm set"))
+        }
         XCTAssertTrue(app.staticTexts["dose1-saved-result"].exists)
+        let change = app.buttons["dose1-change-alarm"]
+        revealDose1(change); change.tap()
+        let noAlarm = app.buttons["dose1-no-alarm"]
+        for _ in 0..<4 where !noAlarm.isHittable { app.swipeDown() }
+        XCTAssertTrue(noAlarm.waitForExistence(timeout: 5))
+        noAlarm.tap()
+        revealDose1(retry); retry.tap()
+        XCTAssertTrue(app.staticTexts["dose1-no-alarm-result"].waitForExistence(timeout: 10))
         app.buttons["dose1-close-review"].tap()
+        let receipt = app.descendants(matching: .any)["tonight-record-feedback"].firstMatch
+        XCTAssertTrue(receipt.waitForExistence(timeout: 4))
+        XCTAssertTrue(receipt.label.contains("No Dose 2 alarm"), "Use the updated reminder result on Tonight")
+        XCTAssertFalse(receipt.label.contains("alarm needs attention"))
         app.terminate()
         app.launchArguments.removeAll { $0.hasPrefix("--uitesting-dose1-review") || $0 == "--uitesting-auto-night-reset" }
         app.launchArguments.append("--uitesting-layout"); launchApp()
@@ -1580,9 +1873,12 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(review.waitForExistence(timeout: 4))
         XCTAssertFalse(app.buttons["dose2-confirm-record"].isEnabled)
         app.buttons["Now"].tap()
+        XCTAssertTrue(ten.waitForNonExistence(timeout: 4))
         XCTAssertTrue(app.buttons["dose2-confirm-record"].isEnabled)
         app.buttons["Earlier tonight"].tap()
+        XCTAssertTrue(ten.waitForExistence(timeout: 4))
         ten.tap()
+        XCTAssertTrue(review.waitForExistence(timeout: 4))
         review.tap()
         let hold = app.buttons["dose2-hold-record"]
         XCTAssertTrue(hold.waitForExistence(timeout: 6))
@@ -1605,6 +1901,7 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertEqual(app.buttons["dose2-wake-natural"].value as? String, "Not selected")
         hold.press(forDuration: 2.5)
         XCTAssertTrue(hold.isHittable, "Releasing before three seconds must not record a dose")
+        XCTAssertTrue(app.staticTexts["dose2-hold-interrupted"].waitForExistence(timeout: 2))
         hold.press(forDuration: 3.4)
         XCTAssertTrue(hold.waitForNonExistence(timeout: 5))
         XCTAssertFalse(app.buttons["dose-primary-action"].exists)
@@ -1663,6 +1960,89 @@ final class DoseTapUITests: XCTestCase {
 
     }
 
+    func testBedtimeInWindowReceiptAndExtraHoldCancellation() {
+        let action = app.buttons["dose-primary-action"]
+        XCTAssertTrue(action.waitForExistence(timeout: 15))
+        for _ in 0..<6 where !action.isHittable { app.swipeUp() }
+        action.tap()
+        let confirm = app.buttons["dose2-confirm-record"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        let receipt = app.descendants(matching: .any)["tonight-record-feedback"].firstMatch
+        XCTAssertTrue(receipt.waitForExistence(timeout: 4))
+        XCTAssertTrue(receipt.label.contains("Dose 2"))
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+
+        let extra = app.buttons["tonight-record-extra-dose"]
+        for _ in 0..<6 where !extra.isHittable { app.swipeUp() }
+        XCTAssertTrue(extra.isHittable)
+        extra.tap()
+        let hold = app.buttons["extra-dose-hold-record"]
+        XCTAssertTrue(hold.waitForExistence(timeout: 5))
+        hold.press(forDuration: 0.3, thenDragTo: app.navigationBars.firstMatch, withVelocity: .fast, thenHoldForDuration: 3.2)
+        XCTAssertTrue(app.staticTexts["extra-dose-hold-interrupted"].waitForExistence(timeout: 3))
+        XCTAssertTrue(hold.isHittable)
+        captureDashboard("Extra entry stays open after dragging off the hold")
+        hold.press(forDuration: 3.35)
+        XCTAssertTrue(receipt.waitForExistence(timeout: 4))
+        XCTAssertTrue(receipt.label.contains("Extra dose logged"))
+        XCTAssertTrue(hold.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(receipt.frame), "The receipt must be visible without scrolling")
+        captureDashboard("Extra entry receipt stays in view below the navigation bar")
+    }
+
+    // XCTest can deliver a requested 3.0s press just short of three seconds.
+    // Allow dispatch jitter in the UI journeys. DoseControlCopyTests checks
+    // the exact 2.999 / 3.000 boundary against the production hold logic.
+    private func finishEarlyRecordHold(_ hold: XCUIElement) {
+        hold.press(forDuration: 3.35)
+    }
+
+    func testBedtimeNearEarlyNowWithoutWakeAnswer() {
+        let hold = openBedtimeReview()
+        XCTAssertTrue(hold.label.contains("Early"))
+        captureDashboard("Early Dose 2 warning before the hold")
+        finishEarlyRecordHold(hold)
+        let receipt = app.descendants(matching: .any)["tonight-record-feedback"].firstMatch
+        XCTAssertTrue(receipt.waitForExistence(timeout: 4))
+        XCTAssertTrue(receipt.label.contains("Early"))
+        XCTAssertTrue(hold.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["night-outcome-open"].waitForExistence(timeout: 5))
+    }
+
+    func testBedtimeNearEarlyHoldPersistsAfterRelaunch() {
+        let hold = openBedtimeReview()
+        let notice = app.staticTexts["dose2-window-notice"]
+        XCTAssertTrue(notice.label.contains("Early"))
+        XCTAssertTrue(hold.label.contains("Early"))
+        XCTAssertTrue(hold.label.contains("Now"))
+        app.buttons["dose2-wake-alarm"].tap()
+        XCUIDevice.shared.orientation = .landscapeRight
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let landscape = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            self.app.frame.width > self.app.frame.height && hold.exists
+        }, object: app)
+        wait(for: [landscape], timeout: 10)
+        XCUIDevice.shared.orientation = .portrait
+        let portrait = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            self.app.frame.width < self.app.frame.height && hold.isHittable
+        }, object: app)
+        wait(for: [portrait], timeout: 10)
+        XCTAssertEqual(app.buttons["dose2-wake-alarm"].value as? String, "Selected")
+        hold.press(forDuration: 2.5)
+        XCTAssertTrue(hold.isHittable)
+        XCTAssertTrue(app.staticTexts["dose2-hold-interrupted"].waitForExistence(timeout: 2))
+        captureDashboard("Early Dose 2 interrupted without saving")
+        finishEarlyRecordHold(hold)
+        XCTAssertTrue(hold.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["night-outcome-open"].waitForExistence(timeout: 5))
+        app.terminate()
+        app.launchArguments.removeAll { $0 == "--uitesting-dose2-confirmation" || $0 == "--uitesting-near-early-dose2" }
+        launchApp()
+        XCTAssertTrue(app.buttons["night-outcome-open"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["dose-primary-action"].exists)
+    }
+
     func testBedtimeEarlyHoldAndBackgroundCancellation() {
         let hold = openBedtimeReview()
         XCTAssertTrue(hold.label.contains("Early"))
@@ -1698,6 +2078,7 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(missed.waitForExistence(timeout: 4))
         XCTAssertFalse(app.textViews.firstMatch.exists)
         XCTAssertFalse(app.buttons["dose2-hold-record"].exists)
+        captureDashboard("Night Mode skip confirmation")
         app.buttons["dose2-exception-cancel"].tap()
         XCTAssertTrue(skip.waitForExistence(timeout: 4))
         skip.tap()
@@ -1720,6 +2101,7 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(action.waitForExistence(timeout: 15))
         for _ in 0..<6 where !action.isHittable { app.swipeUp() }
         XCTAssertTrue(action.isHittable)
+        let primaryWidth = action.frame.width
         action.tap()
         let confirm = app.buttons["dose2-confirm-record"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "The first tap must only open confirmation")
@@ -1739,10 +2121,18 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertEqual(natural.value as? String, "Not selected", "Cancelled choices must not be saved or reused")
         XCUIDevice.shared.press(.home)
         app.activate()
-        XCTAssertTrue(action.waitForExistence(timeout: 5))
-        XCTAssertFalse(confirm.exists, "Backgrounding must dismiss stale confirmation")
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5), "Backgrounding must dismiss stale confirmation")
 
-        action.tap()
+        // During foreground animation XCTest can target a scaled app snapshot.
+        // Require the restored portrait layout, then use the live button center.
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            action.exists && action.isHittable && abs(action.frame.width - primaryWidth) < 1
+        }, object: nil)
+        guard XCTWaiter.wait(for: [restored], timeout: 10) == .completed else {
+            return XCTFail("Dose 2 did not return at its full width after foregrounding")
+        }
+        action.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         natural.tap()
         captureDashboard("Natural wake selected on Dose 2 confirmation before saving")
@@ -1810,7 +2200,7 @@ final class DoseTapUITests: XCTestCase {
         let morningWake = app.buttons["morning-dose2-wake-review"]
         let editor = app.navigationBars["Wake & Next Day"]
         let footer = app.buttons["morning-check-in-submit"]
-        app.jumpToMorningSection("Night context")
+        app.jumpToMorningSection("Day/night context")
         XCTAssertTrue(footer.waitForExistence(timeout: 5))
         // XCTest can report the row as hittable behind the pinned review button.
         // Keep the entire row clear of both bars and correct any overscroll.
@@ -2467,17 +2857,20 @@ final class DoseTapUITests: XCTestCase {
         let element = app.staticTexts.matching(NSPredicate(format: prefix ? "label BEGINSWITH %@" : "label == %@", title)).firstMatch
         revealDashboardElement(element, title: title)
     }
-    private func revealDashboardElement(_ element: XCUIElement, title: String, scrollAtEdge: Bool = false) {
+    private func revealDashboardElement(_ element: XCUIElement, title: String, scrollAtEdge: Bool = false,
+                                        fullyVisibleIn container: XCUIElement? = nil) {
         for _ in 0..<60 {
-            if element.exists && element.isHittable { return }
+            if container == nil && element.exists && element.isHittable { return }
             let data = app.scrollViews["dashboard-data-review"]
-            let viewport = data.exists ? data : app.scrollViews.firstMatch
+            let viewport = container ?? (data.exists ? data : app.scrollViews.firstMatch)
             guard viewport.exists else { break }
             let bounds = viewport.frame.intersection(app.frame)
             let tab = app.buttons["Dashboard"]
             let bottom = tab.exists ? min(bounds.maxY, tab.frame.minY) : bounds.maxY
             let height = bottom - bounds.minY
             guard height > 40 else { break }
+            if container != nil, element.exists, element.isHittable,
+               element.frame.minY >= bounds.minY, element.frame.maxY <= bottom { return }
             let downward = element.exists && element.frame.midY < bounds.minY + height / 2
             let origin = app.coordinate(withNormalizedOffset: .zero)
             let center = bounds.minY + height / 2
@@ -2577,6 +2970,56 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(action.label.contains("Dose 2"), "Saving a wake exception must not record the dose")
     }
 
+    private func goToWeeklyDay(_ title: String) {
+        app.buttons["weekly-day-menu"].tap()
+        let days = app.collectionViews["weekly-day-list"]
+        if name.contains("LargeText") {
+            XCTAssertTrue(days.waitForExistence(timeout: 5))
+            let button = days.buttons[title]
+            for _ in 0..<5 where !button.isHittable { days.swipeUp(velocity: .slow) }
+            XCTAssertTrue(button.isHittable)
+            button.tap()
+            XCTAssertTrue(days.waitForNonExistence(timeout: 5))
+        } else {
+            app.tapVisibleMenuRow(title)
+        }
+    }
+
+    // SwiftUI exposes the whole List row as a switch. Its midpoint hits the
+    // label. The thumb in this English fixture is inset from the right edge
+    // by the same number of points across screen widths and text sizes.
+    private func setWeeklySwitch(_ control: XCUIElement, to on: Bool,
+                                 file: StaticString = #filePath, line: UInt = #line) {
+        let expected = on ? "1" : "0"
+        let current = control.value as? String
+        guard current != expected else { return }
+        XCTAssertEqual(current, on ? "0" : "1", file: file, line: line)
+        XCTAssertTrue(control.isEnabled, file: file, line: line)
+        let row = control.frame
+        let window = app.frame
+        let thumb = CGPoint(x: row.maxX - (on ? 56 : 30), y: row.midY)
+        guard row.contains(thumb), window.contains(thumb), control.isHittable else {
+            XCTFail("Cannot reach \(control.identifier)", file: file, line: line)
+            return
+        }
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(.init(dx: thumb.x - window.minX, dy: thumb.y - window.minY))
+            .press(forDuration: 0.18)
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: control)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed,
+                       "Expected \(control.identifier) to change to \(expected)", file: file, line: line)
+    }
+
+    private func saveWeeklySchedule(file: StaticString = #filePath, line: UInt = #line) {
+        let save = app.buttons["weekly-save"]
+        XCTAssertTrue(save.isEnabled, file: file, line: line)
+        XCTAssertTrue(save.isHittable, file: file, line: line)
+        save.press(forDuration: 0.18)
+        let receipt = app.alerts["Schedule saved"]
+        XCTAssertTrue(receipt.waitForExistence(timeout: 10), "No schedule save confirmation", file: file, line: line)
+        receipt.buttons["OK"].tap()
+    }
+
     func testWeeklyScheduleSaveReopen() { weeklyScheduleJourney() }
     func testWeeklyScheduleLargeText() { weeklyScheduleJourney() }
     private func weeklyScheduleJourney() {
@@ -2612,47 +3055,41 @@ final class DoseTapUITests: XCTestCase {
             }
             XCTAssertTrue(link.isHittable); link.tap()
         }
-        func goToDay(_ title: String) {
-            app.buttons["weekly-day-menu"].tap()
-            app.buttons[title].tap()
-        }
         func set(_ id: String, _ on: Bool, down: Bool = false) {
             let control = app.switches[id]; reveal(control, down: down)
-            if (control.value as? String == "1") != on { control.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
-            XCTAssertEqual(control.value as? String, on ? "1" : "0")
+            setWeeklySwitch(control, to: on)
         }
         open()
         set("weekly-work-known", false); set("weekly-work-known", true)
         if !app.buttons["weekly-save"].isEnabled { set("weekly-review-legacy", true) }
         captureDashboard("Weekly schedule header and legacy review")
-        goToDay("Monday")
+        goToWeeklyDay("Monday")
         set("weekly-required-2", false)
-        goToDay("Tuesday")
+        goToWeeklyDay("Tuesday")
         set("weekly-work-3", true)
-        goToDay("Thursday")
+        goToWeeklyDay("Thursday")
         set("weekly-work-5", true)
         captureDashboard("Weekly schedule independent work and wake controls")
-        let save = app.buttons["weekly-save"]
-        XCTAssertTrue(save.isEnabled); XCTAssertTrue(save.isHittable); save.tap()
-        XCTAssertTrue(app.alerts["Schedule saved"].waitForExistence(timeout: 5)); app.alerts.buttons["OK"].tap()
+        saveWeeklySchedule()
         app.terminate(); launchApp(); open()
-        goToDay("Monday")
+        goToWeeklyDay("Monday")
         let monday = app.switches["weekly-required-2"]; reveal(monday)
         XCTAssertEqual(monday.value as? String, "0")
         XCTAssertTrue(app.staticTexts["No required wake time"].exists)
-        goToDay("Tuesday")
+        goToWeeklyDay("Tuesday")
         let tuesday = app.switches["weekly-work-3"]; reveal(tuesday)
         XCTAssertEqual(tuesday.value as? String, "1")
-        goToDay("Wednesday")
+        goToWeeklyDay("Wednesday")
         let wednesday = app.switches["weekly-work-4"]; reveal(wednesday)
         XCTAssertEqual(wednesday.value as? String, "0")
-        goToDay("Thursday")
+        goToWeeklyDay("Thursday")
         let thursday = app.switches["weekly-work-5"]; reveal(thursday)
         XCTAssertEqual(thursday.value as? String, "1")
         captureDashboard("Weekly schedule after restart")
         // An unsaved edit must not leak into next opening.
-        thursday.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap(); app.terminate(); launchApp(); open()
-        goToDay("Thursday")
+        setWeeklySwitch(thursday, to: false)
+        app.terminate(); launchApp(); open()
+        goToWeeklyDay("Thursday")
         reveal(thursday); XCTAssertEqual(thursday.value as? String, "1")
         XCTAssertFalse(app.staticTexts["Quick Weekly Setup"].exists)
     }
@@ -2666,7 +3103,12 @@ final class DoseTapUITests: XCTestCase {
         schedule.tap()
         let legacy = app.switches["weekly-review-legacy"]
         if !app.buttons["weekly-save"].isEnabled {
-            for _ in 0..<10 where !legacy.exists || !legacy.isHittable { app.swipeUp() }
+            // A partially visible row can report as hittable under the pinned Save bar.
+            for _ in 0..<10 {
+                if legacy.exists && legacy.isHittable && legacy.frame.midY < app.buttons["weekly-save"].frame.minY - 12 { break }
+                app.swipeUp(velocity: .slow)
+            }
+            XCTAssertTrue(legacy.isHittable)
             if legacy.value as? String != "1" {
                 legacy.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
             }
@@ -2752,6 +3194,7 @@ final class DoseTapUITests: XCTestCase {
 
     private func confirmFullBottleFromPreSleep() {
         XCTAssertTrue(app.navigationBars["Start a bottle"].waitForExistence(timeout: 5))
+        chooseFullBottle()
         let save = app.buttons["bottle-entry-save"]
         XCTAssertTrue(save.waitForExistence(timeout: 5))
         for _ in 0..<8 where !save.isHittable { app.swipeUp() }
@@ -2858,8 +3301,14 @@ final class DoseTapUITests: XCTestCase {
         reveal(location); location.tap(); app.buttons["Usual bed at home"].tap()
         let automatic = app.buttons["pre-auto-usual-sleeping"]
         reveal(automatic)
-        if automatic.value as? String == "On" { automatic.tap() }
-        automatic.tap(); XCTAssertEqual(automatic.value as? String, "On")
+        func toggleSetup(to value: String) {
+            XCTAssertTrue(automatic.isEnabled)
+            automatic.tap()
+            let state = NSPredicate(format: "value == %@", value)
+            wait(for: [XCTNSPredicateExpectation(predicate: state, object: automatic)], timeout: 5)
+        }
+        if automatic.value as? String == "On" { toggleSetup(to: "Off") }
+        toggleSetup(to: "On")
         captureDashboard("Automatic sleeping setup enabled")
         app.terminate(); launchApp()
         openSetup()
@@ -2873,7 +3322,7 @@ final class DoseTapUITests: XCTestCase {
         // This launch creates another unsaved draft; preferences must retain Alone.
         app.terminate(); launchApp(); openSetup(); reveal(arrangement)
         XCTAssertEqual(arrangement.value as? String, "Alone in the room")
-        reveal(automatic); automatic.tap(); XCTAssertEqual(automatic.value as? String, "Off")
+        reveal(automatic); toggleSetup(to: "Off")
         app.terminate(); launchApp(); openSetup(); reveal(arrangement)
         XCTAssertEqual(arrangement.value as? String, "Not recorded")
         captureDashboard("Automatic reuse off leaves new draft unanswered")
@@ -3222,6 +3671,10 @@ final class DoseTapUITests: XCTestCase {
             link.tap()
         }
         openSupply()
+        let mode = app.descendants(matching: .any)["supply-reminder-mode"].firstMatch
+        XCTAssertTrue(mode.waitForExistence(timeout: 6))
+        mode.tap()
+        app.buttons["Last received + 21 days"].tap()
         let save = app.buttons["saveSupplyReminder"]
         XCTAssertTrue(save.waitForExistence(timeout: 5))
         save.tap()
@@ -3372,12 +3825,32 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertFalse(app.navigationBars["Morning Check-In"].exists)
     }
 
+    func testMorningRestedLargeText() { testMorningRested() }
+
+    func testMorningRested() {
+        let finish = app.buttons["Finish"].firstMatch
+        XCTAssertTrue(finish.waitForExistence(timeout: 15))
+        finish.tap()
+        app.jumpToMorningSection("Sleep quality")
+        for choice in ["Not at all", "Slightly", "Moderately", "Well", "Very well"] {
+            let button = app.buttons["morning-rested-\(choice)"]
+            for _ in 0..<7 where !button.isHittable { app.swipeUp() }
+            XCTAssertTrue(button.isHittable)
+            XCTAssertEqual(button.label, choice)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+            button.tap()
+            wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Selected"),
+                                                  object: button)], timeout: 5)
+        }
+        captureDashboard("Full rest scale after selecting Very well")
+    }
+
     func testMorningSectionMenuJumps() {
         let finish = app.buttons["Finish"].firstMatch
         XCTAssertTrue(finish.waitForExistence(timeout: 15))
         finish.tap()
         // Alternate distant destinations. Closing the menu alone cannot pass this test.
-        for title in ["Notes", "Dose review", "Symptoms", "Sleep quality", "Morning functioning", "Night context"] {
+        for title in ["Notes", "Dose review", "Symptoms", "Sleep quality", "Morning functioning", "Day/night context"] {
             app.jumpToMorningSection(title)
         }
     }
@@ -4010,6 +4483,157 @@ final class DoseTapDiaryHistoryUITests: XCTestCase {
 }
 
 extension DoseTapUITests {
+    func testMissedMorningRestoresTonightWithoutNewDose() { missedMorningJourney() }
+    func testMissedMorningRestoresTonightLargeText() { missedMorningJourney() }
+
+    func testMissedMorningWorkPlan() { morningWorkJourney() }
+    func testMissedMorningWorkPlanLargeText() { morningWorkJourney() }
+    func testMissedMorningWorkShiftHours() { morningWorkJourney(working: true) }
+    func testMissedMorningWorkShiftHoursLargeText() { morningWorkJourney(working: true) }
+
+    private func morningWorkJourney(working: Bool = false) {
+        func reveal(_ element: XCUIElement) {
+            let screen = app.frame
+            // The pinned bar stays in place as the list scrolls. Read its bounds
+            // once per field so large-text journeys don't repeatedly query both forms.
+            let top = screen.minY + screen.height * 0.19
+            var bottom = screen.maxY - screen.height * 0.19
+            for id in ["weekly-save", "morning-check-in-submit"] {
+                let footer = app.buttons[id]
+                if footer.exists {
+                    let bounds = footer.frame
+                    if !bounds.isEmpty { bottom = min(bottom, bounds.minY - 14) }
+                }
+            }
+            for _ in 0..<28 {
+                let frame = element.exists ? element.frame : .zero
+                if !frame.isEmpty && frame.midY > top && frame.midY < bottom && element.isHittable { return }
+                let back = !frame.isEmpty && frame.midY <= top
+                // Stay in the card margin. A drag starting on Change hours can
+                // reopen the sheet on compact screens with maximum Dynamic Type.
+                let from = app.coordinate(withNormalizedOffset: .init(dx: 0.065, dy: back ? 0.35 : 0.66))
+                let to = app.coordinate(withNormalizedOffset: .init(dx: 0.065, dy: back ? 0.66 : 0.35))
+                from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.15)
+            }
+            XCTFail("Unreachable schedule field: \(element)")
+        }
+        func enable(_ identifier: String) {
+            let toggle = app.switches[identifier]
+            reveal(toggle)
+            setWeeklySwitch(toggle, to: true)
+        }
+        func press(_ identifier: String) {
+            let button = app.buttons[identifier].firstMatch
+            reveal(button)
+            button.tap()
+        }
+        let finish = app.buttons["tonight-finish-morning"]
+        XCTAssertTrue(finish.waitForExistence(timeout: 12))
+        app.buttons["Settings"].firstMatch.tap()
+        let link = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Weekly Schedule")).firstMatch
+        reveal(link)
+        link.tap()
+        enable("weekly-work-known")
+        enable("weekly-morning-plan")
+        XCTAssertEqual(app.switches["weekly-transitions"].value as? String, "1")
+        if working {
+            let calendar = Calendar.current
+            let weekday = calendar.component(.weekday, from: Date())
+            enable("weekly-phase-\(weekday)")
+            XCTAssertTrue(app.switches["weekly-phase-\(weekday)"].label.contains("Into Work Block"))
+            let next = weekday % 7 + 1
+            if !name.contains("LargeText") {
+                goToWeeklyDay(calendar.weekdaySymbols[next - 1])
+                enable("weekly-work-\(next)")
+                let copied = app.switches["weekly-hours-\(next)"]
+                reveal(copied)
+                XCTAssertEqual(copied.value as? String, "0")
+            }
+            goToWeeklyDay(calendar.weekdaySymbols[weekday - 1])
+            enable("weekly-hours-\(weekday)")
+            if !name.contains("LargeText") {
+                press("weekly-copy-\(weekday)")
+                goToWeeklyDay(calendar.weekdaySymbols[next - 1])
+                let copied = app.switches["weekly-hours-\(next)"]
+                reveal(copied)
+                XCTAssertEqual(copied.value as? String, "1")
+            }
+        }
+        captureDashboard("Morning work schedule opt-in")
+        saveWeeklySchedule()
+        app.terminate()
+        launchApp()
+        XCTAssertTrue(finish.waitForExistence(timeout: 12))
+        finish.tap()
+        app.jumpToMorningSection("Day/night context")
+        let type = app.staticTexts["morning-work-type"]
+        let expected = working ? "Into Work Block" : "Off Day/Night"
+        XCTAssertEqual(type.label, expected)
+        if working { XCTAssertTrue(app.staticTexts["morning-work-hours"].exists) }
+        XCTAssertFalse(app.buttons["questionnaire-option-NightType-work_night"].exists)
+        captureDashboard("Saved work plan at check-in")
+        press("morning-edit-work-plan")
+        if working {
+            press("morning-edit-work-hours")
+            XCTAssertTrue(app.navigationBars["Planned shift"].waitForExistence(timeout: 5))
+            captureDashboard("Planned shift hours for this check-in")
+            app.buttons["Apply"].tap()
+            XCTAssertTrue(app.navigationBars["Planned shift"].waitForNonExistence(timeout: 5))
+            press("morning-restore-work-plan")
+        }
+        let work = app.buttons["questionnaire-option-NightType-work_night"]
+        reveal(work)
+        XCTAssertEqual(work.label, "Work Day/Night")
+        work.tap()
+        XCTAssertTrue(work.isSelected)
+        if !working && !name.contains("LargeText") {
+            XCTAssertFalse(app.staticTexts["morning-work-hours"].exists)
+            press("morning-edit-work-hours")
+            XCTAssertTrue(app.navigationBars["Planned shift"].waitForExistence(timeout: 5))
+            app.buttons["Apply"].tap()
+            XCTAssertTrue(app.navigationBars["Planned shift"].waitForNonExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["morning-work-hours"].waitForExistence(timeout: 4))
+        }
+        captureDashboard("One-time work day or night")
+        press("morning-restore-work-plan")
+        XCTAssertEqual(type.label, expected)
+        if !working { XCTAssertFalse(app.staticTexts["morning-work-hours"].exists) }
+        press("morning-skip-work-plan")
+        XCTAssertEqual(type.label, "No work details")
+        press("morning-restore-work-plan")
+        app.buttons["morning-check-in-submit"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["tonight-verified-closed-night"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["dose-primary-action"].exists)
+    }
+
+    private func missedMorningJourney() {
+        let finish = app.buttons["tonight-finish-morning"]
+        let completed = app.descendants(matching: .any)["tonight-verified-closed-night"].firstMatch
+        XCTAssertTrue(finish.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["tonight-retry-evidence"].exists)
+        XCTAssertFalse(app.buttons["dose-primary-action"].exists)
+        XCTAssertFalse(app.buttons["tonight-record-extra-dose"].exists)
+        captureDashboard("Missed morning keeps the correct night available")
+        finish.tap()
+        XCTAssertTrue(app.navigationBars["Morning Check-In"].waitForExistence(timeout: 8))
+        let submit = app.buttons["morning-check-in-submit"]
+        XCTAssertTrue(submit.waitForExistence(timeout: 8))
+        submit.tap()
+        XCTAssertTrue(completed.waitForExistence(timeout: 8))
+        XCTAssertFalse(finish.exists)
+        app.terminate()
+        launchApp()
+        XCTAssertTrue(completed.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["dose-primary-action"].exists)
+        XCTAssertFalse(app.buttons["tonight-record-extra-dose"].exists)
+        captureDashboard("Saved morning after restart")
+        for id in ["tonight-review-closed", "manage-bottle-supply", "tonight-daytime-record"] {
+            let item = app.buttons[id]
+            revealDashboardElement(item, title: id)
+            XCTAssertTrue(item.isHittable, id)
+        }
+    }
+
     func testDaytimeIndependentCheckInPersists() throws {
         func reveal(_ element: XCUIElement, down: Bool = false) {
             let interior = app.frame.insetBy(dx: 0, dy: app.frame.height * 0.18)

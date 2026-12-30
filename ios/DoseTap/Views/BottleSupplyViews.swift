@@ -158,7 +158,7 @@ struct BottleSupplyCard: View {
                     .foregroundStyle(est.isCallDueToday ? .orange : .accentColor)
                     .accessibilityIdentifier("bottle-card-call-by")
                 let d2Part = est.planDose2Mg > 0 ? " + \(supplyGrams(est.planDose2Mg))" : ""
-                Text("\(supplyGrams(est.nightlyPlanMg)) a night (\(supplyGrams(est.planDose1Mg))\(d2Part))\(est.usesDefaultPlan ? " · default plan" : "")")
+                Text("\(supplyGrams(est.nightlyPlanMg)) a night (\(supplyGrams(est.planDose1Mg))\(d2Part))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if est.isStale {
@@ -190,14 +190,10 @@ struct BottleSupplyCard: View {
 
             if let est = model.estimate, est.status == .available, est.openBottleShouldBeEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("This bottle should be empty by now. Did you open another?")
+                    Text("Your estimate has reached zero. Did you open another bottle?")
                         .font(.caption.bold())
                         .accessibilityIdentifier("bottle-card-should-be-empty")
-                    HStack(spacing: 6) {
-                        Button("Last night") { quickRecordBottleOpened(daysAgo: 1) }
-                        Button("2 nights ago") { quickRecordBottleOpened(daysAgo: 2) }
-                        Button("Pick date") { showingStartBottle = true }
-                    }
+                    Button("Review new bottle") { showingStartBottle = true }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                     .disabled(service.isBusy)
@@ -213,7 +209,7 @@ struct BottleSupplyCard: View {
                 } else {
                     Text("Amount remaining: not recorded").font(.subheadline.bold())
                         .accessibilityIdentifier("bottle-card-quantity-missing")
-                    Text("Set a confirmed bottle amount to see grams and 4.5 g dose equivalents. Nights since opening cannot establish the amount left.")
+                    Text("Enter the amount in your bottle to see the remaining grams. Nights since opening cannot establish the amount left.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Text(supply.effectiveSealedBottleCount.map { "Unopened bottles: \($0)" } ?? "Unopened bottles: not recorded")
@@ -328,29 +324,6 @@ struct BottleSupplyCard: View {
         }
     }
 
-    private func quickRecordBottleOpened(daysAgo: Int) {
-        let now = Date()
-        let opened = Calendar.current.date(byAdding: .day, value: -daysAgo, to: now) ?? now
-        let id = UUID()
-        Task {
-            let ok = await service.change { value in
-                let availableReceipt = (value.receipts ?? []).first { item in
-                    item.voidedAt == nil &&
-                    value.bottleStarts.filter { $0.receiptID == item.id && $0.voidedAt == nil }.count < item.count
-                }
-                try value.startBottleV4(
-                    id: id,
-                    receiptID: availableReceipt?.id,
-                    openedAt: opened,
-                    recordedAt: now,
-                    startingLevel: .full,
-                    previousBottleState: "empty",
-                    now: now
-                )
-            }
-            if ok { model.refresh() }
-        }
-    }
 }
 
 private struct BottleSupplySummary: View {
@@ -385,7 +358,7 @@ private struct BottleSupplySummary: View {
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("bottle-last-shelf-check")
             }
-            if let plan = value.currentDosePlan {
+            if let plan = value.activeDosePlan(on: SupplyCivilDay.dosingNightDay(for: Date())) {
                 let d2 = plan.dose2Mg > 0 ? " + \(supplyGrams(plan.dose2Mg))" : " (single dose)"
                 Text("Plan: \(supplyGrams(plan.nightlyTotalMg))/night (\(supplyGrams(plan.dose1Mg))\(d2))")
                     .font(.caption)
@@ -402,6 +375,16 @@ private struct BottleSupplySummary: View {
     }
 }
 
+/// The ten-second shortcut expires without removing a row under the user's finger.
+struct RecentBottleOpening {
+    let id: UUID
+    let savedAt: ContinuousClock.Instant
+
+    func allowsQuickUndo(at now: ContinuousClock.Instant) -> Bool {
+        now >= savedAt && savedAt.duration(to: now) < .seconds(10)
+    }
+}
+
 struct BottleSupplyManagementView: View {
     @StateObject private var model = BottleSupplyModel()
     @ObservedObject private var service = SupplyReminderService.shared
@@ -410,8 +393,7 @@ struct BottleSupplyManagementView: View {
     @State private var showingCheck = false
     @State private var showingLoss = false
     @State private var bottleToCorrect: SupplyBottleStart?
-    @State private var recentOpeningID: UUID?
-    @State private var undoBannerToken = UUID()
+    @State private var recentOpening: RecentBottleOpening?
     @State private var undoOpening: UUID?
     @State private var undoReceipt: UUID?
     @State private var undoLoss: UUID?
@@ -420,23 +402,29 @@ struct BottleSupplyManagementView: View {
     @State private var message: String?
     var body: some View {
         Form {
-            if let recentID = recentOpeningID {
+            if let recent = recentOpening, recent.id == model.supply?.activeBottleStart?.id {
                 Section {
                     HStack {
                         Text("Bottle opening saved")
                             .font(.subheadline.bold())
                         Spacer()
                         Button("Undo") {
+                            guard recent.allowsQuickUndo(at: .now) else {
+                                undoOpening = recent.id
+                                undoReceipt = nil
+                                undoLoss = nil
+                                confirmingUndo = true
+                                return
+                            }
                             let time = Date()
-                            recentOpeningID = nil
                             Task {
-                                let ok = await service.change { try $0.voidBottleStart(id: recentID, at: time, now: time) }
+                                let ok = await service.change { try $0.voidBottleStart(id: recent.id, at: time, now: time) }
                                 message = ok ? "Opening undone. Medication records were unchanged." : service.status
                                 model.refresh()
                             }
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .disabled(service.isBusy)
                         .accessibilityIdentifier("bottle-recent-undo")
                     }
                 }
@@ -446,7 +434,7 @@ struct BottleSupplyManagementView: View {
                 Button("Check my supply") { showingCheck = true }
                     .accessibilityIdentifier("supply-check-open")
                 Button("Add unopened bottles") { receive = true }.accessibilityIdentifier("bottle-receive")
-                Button("Start a full bottle") { start = true }.accessibilityIdentifier("bottle-start")
+                Button("Start a bottle") { start = true }.accessibilityIdentifier("bottle-start")
                 Button("Report a loss") { showingLoss = true }
                     .accessibilityIdentifier("supply-report-loss")
                 NavigationLink("Amounts & prepared doses") { BottleQuantityView() }
@@ -540,7 +528,7 @@ struct BottleSupplyManagementView: View {
             }
             .sheet(isPresented: $start, onDismiss: { model.refresh() }) {
                 BottleTrackingEntrySheet(receiving: false, onSavedOpening: { savedID in
-                    showUndoBanner(for: savedID)
+                    recentOpening = RecentBottleOpening(id: savedID, savedAt: .now)
                 }).nightModePresentation()
             }
             .confirmationDialog("Undo the selected supply record?", isPresented: $confirmingUndo, titleVisibility: .visible) {
@@ -588,15 +576,6 @@ struct BottleSupplyManagementView: View {
         return parts.joined(separator: " · ")
     }
 
-    private func showUndoBanner(for id: UUID) {
-        recentOpeningID = id
-        let token = UUID()
-        undoBannerToken = token
-        Task {
-            try? await Task.sleep(nanoseconds: 10_000_000_000)
-            if undoBannerToken == token { recentOpeningID = nil }
-        }
-    }
 }
 
 private enum OpeningWhenChoice: String, CaseIterable, Identifiable {
@@ -630,18 +609,19 @@ struct BottleTrackingEntrySheet: View {
     let receiving: Bool
     var onSavedOpening: ((UUID) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var textSize
     @ObservedObject private var service = SupplyReminderService.shared
     @State private var source: SupplyBackup?
-    @State private var count = 3
+    @State private var count = 0
     @State private var occurredAt = Date()
     @State private var whenChoice: OpeningWhenChoice = .tonight
-    @State private var isFullBottle = true
-    @State private var partialChoice: PartialStartChoice = .half
+    @State private var isFullBottle: Bool?
+    @State private var partialChoice: PartialStartChoice = .notSure
     @State private var exactGramsText = ""
-    @State private var previousBottleState = "empty"
+    @State private var previousBottleState = "not_sure"
     @State private var receiptID: UUID?
     @State private var includeDelivery = false
-    @State private var deliveryCount = 3
+    @State private var deliveryCount = 0
     @State private var deliveryID = UUID()
     @State private var actionID = UUID()
     @State private var recordedAt: Date?
@@ -651,13 +631,24 @@ struct BottleTrackingEntrySheet: View {
         (source?.receipts ?? []).filter { item in item.voidedAt == nil &&
             (source?.bottleStarts.filter { $0.receiptID == item.id && $0.voidedAt == nil }.count ?? 0) < item.count }
     }
-    private var currentBottleHasMoreThanTwoNights: Bool {
+    private var needsDeliveryCount: Bool {
+        !receiving && includeDelivery && available.isEmpty &&
+            (source?.effectiveSealedBottleCount == 0 || source?.trackedUnopenedBottleCount == 0)
+    }
+    private var validCounts: Bool {
+        if receiving { return (1...100).contains(count) }
+        return !needsDeliveryCount || (1...100).contains(deliveryCount)
+    }
+    private var previousBottleNotice: String? {
         guard !receiving, let source, let active = source.activeBottleStart,
-              let rem = source.remainingBottleMg(active.id) else { return false }
-        let nightly = source.currentDosePlan?.nightlyTotalMg ?? (SupplyQuantity.referenceDoseMg * 2)
-        return nightly > 0 && rem > nightly * 2
+              let rem = source.remainingBottleMg(active.id), rem > 0 else { return nil }
+        if let nightly = source.activeDosePlan(on: SupplyCivilDay.dosingNightDay(for: Date()))?.nightlyTotalMg, nightly > 0, nightly >= (rem + 1) / 2 {
+            return nil
+        }
+        return "Your current bottle has an estimated \(supplyGrams(rem)) remaining. Check the previous opening before starting another bottle."
     }
     private var selectedStartingLevel: SupplyOpenBottleLevel? {
+        guard let isFullBottle else { return nil }
         if isFullBottle { return .full }
         switch partialChoice {
         case .threeQuarters: return .threeQuarters
@@ -676,21 +667,56 @@ struct BottleTrackingEntrySheet: View {
         case .earlier: return min(occurredAt, now)
         }
     }
+
+    // A segmented control compresses its labels instead of wrapping them.
+    @ViewBuilder private func choices<Value: Hashable>(
+        _ label: String, selection: Binding<Value>, options: [(String, Value)], id: String,
+        firstIsPrompt: Bool = false
+    ) -> some View {
+        if textSize >= .xLarge {
+            ForEach(options.indices, id: \.self) { index in
+                let (title, value) = options[index]
+                let isPrompt = firstIsPrompt && index == 0
+                let selected = !isPrompt && value == selection.wrappedValue
+                Button {
+                    selection.wrappedValue = value
+                } label: {
+                    HStack {
+                        Text(isPrompt ? "Clear choice" : title).fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .disabled(isPrompt && value == selection.wrappedValue)
+                .accessibilityIdentifier("\(id)-\(index)")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        } else {
+            Picker(label, selection: selection) {
+                ForEach(options, id: \.1) { title, value in Text(title).tag(value) }
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier(id)
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 if receiving {
-                    Stepper("Unopened bottles: \(count)", value: $count, in: 1...100).accessibilityIdentifier("bottle-receipt-count")
+                    Stepper(count == 0 ? "Choose unopened bottle count" : "Unopened bottles: \(count)", value: $count, in: 0...100).accessibilityIdentifier("bottle-receipt-count")
                     Text("Include only bottles still unopened, even if the delivery contained more. Use their actual received date. Already-open bottles stay unlinked and do not get stock-based notices.")
                     DatePicker("Received on", selection: $occurredAt, in: ...Date(), displayedComponents: .date)
                 } else {
-                    if currentBottleHasMoreThanTwoNights, let active = source?.activeBottleStart {
+                    if let previousBottleNotice {
                         Section {
                             Text("Another bottle, or fix the last one?")
                                 .font(.subheadline.bold())
                                 .foregroundStyle(.orange)
                                 .accessibilityIdentifier("bottle-duplicate-guard")
-                            Text("Your current bottle (opened \(active.openedAt.formatted(date: .abbreviated, time: .omitted))) still has more than 2 nights left.")
+                            Text(previousBottleNotice)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Button("Fix last opening date") { showingFixLastDate = true }
@@ -698,52 +724,38 @@ struct BottleTrackingEntrySheet: View {
                         }
                     }
                     Section("When") {
-                        Picker("When", selection: $whenChoice) {
-                            ForEach(OpeningWhenChoice.allCases) { item in
-                                Text(item.title).tag(item)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .accessibilityIdentifier("bottle-when-choice")
+                        choices("When", selection: $whenChoice, options: OpeningWhenChoice.allCases.map { ($0.title, $0) },
+                                id: "bottle-when-choice")
                         if whenChoice == .earlier {
                             DatePicker("Opened on", selection: $occurredAt, in: ...Date())
                         }
                     }
                     Section("Was it sealed and full?") {
-                        Picker("Condition", selection: $isFullBottle) {
-                            Text("Yes, 90 g").tag(true)
-                            Text("Partly used").tag(false)
-                        }
-                        .pickerStyle(.segmented)
-                        .accessibilityIdentifier("bottle-full-choice")
-                        if !isFullBottle {
+                        choices("Condition", selection: $isFullBottle,
+                                options: [("Choose", nil), ("Yes, 90 g", true), ("Partly used", false)],
+                                id: "bottle-full-choice", firstIsPrompt: true)
+                        if isFullBottle == false {
                             Picker("Amount in bottle", selection: $partialChoice) {
                                 ForEach(PartialStartChoice.allCases) { item in
                                     Text(item.title).tag(item)
                                 }
                             }
+                            .accessibilityIdentifier("bottle-partial-level")
                             if partialChoice == .exact {
                                 TextField("Grams (0–90)", text: $exactGramsText)
                                     .keyboardType(.decimalPad)
                                     .accessibilityIdentifier("bottle-partial-exact-grams")
                             }
                         }
-                        Text("Start a full XYWAV bottle · 180 mL at 0.5 g/mL")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text("Confirming a full bottle starts at 90 g (180 mL). Opening a bottle does not record a dose.")
+                        Text("Only select full for a sealed 180 mL bottle of XYWAV at 0.5 g/mL. Opening a bottle does not record a dose.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("bottle-full-start-explanation")
                     }
                     Section("The bottle before it") {
-                        Picker("Previous bottle", selection: $previousBottleState) {
-                            Text("Empty").tag("empty")
-                            Text("Some left").tag("some_left")
-                            Text("Not sure").tag("not_sure")
-                        }
-                        .pickerStyle(.segmented)
-                        .accessibilityIdentifier("bottle-previous-state")
+                        choices("Previous bottle", selection: $previousBottleState,
+                                options: [("Empty", "empty"), ("Some left", "some_left"), ("Not sure", "not_sure")],
+                                id: "bottle-previous-state")
                     }
                     if !available.isEmpty {
                         Picker("Use a bottle from", selection: $receiptID) {
@@ -759,7 +771,7 @@ struct BottleTrackingEntrySheet: View {
                             Toggle("Log a delivery with this opening", isOn: $includeDelivery)
                                 .accessibilityIdentifier("bottle-inline-delivery-toggle")
                             if includeDelivery {
-                                Stepper("Bottles delivered: \(deliveryCount)", value: $deliveryCount, in: 1...100)
+                                Stepper(deliveryCount == 0 ? "Choose delivered bottle count" : "Bottles delivered: \(deliveryCount)", value: $deliveryCount, in: 0...100)
                                     .accessibilityIdentifier("bottle-inline-delivery-count")
                             } else {
                                 Text("You can still record opening this bottle without logging a delivery.")
@@ -769,9 +781,9 @@ struct BottleTrackingEntrySheet: View {
                         }
                     }
                 }
-                Button(receiving ? "Save received bottles" : (currentBottleHasMoreThanTwoNights ? "Confirm another bottle" : "Confirm opening")) { save() }
+                Button(receiving ? "Save received bottles" : (previousBottleNotice != nil ? "Confirm another bottle" : "Confirm opening")) { save() }
                     .accessibilityIdentifier("bottle-entry-save")
-                    .disabled(service.isBusy || source == nil || (!receiving && !available.isEmpty && receiptID == nil) || (!receiving && selectedStartingLevel == nil))
+                    .disabled(service.isBusy || source == nil || !validCounts || (!receiving && !available.isEmpty && receiptID == nil) || (!receiving && selectedStartingLevel == nil))
                 if let error { Text(error).foregroundStyle(.secondary) }
             }.disabled(service.isBusy)
                 .navigationTitle(receiving ? "Received bottles" : "Start a bottle")
@@ -789,6 +801,7 @@ struct BottleTrackingEntrySheet: View {
             .onChange(of: occurredAt) { _ in newAttempt() }
             .onChange(of: whenChoice) { _ in newAttempt() }
             .onChange(of: isFullBottle) { _ in newAttempt() }
+            .onChange(of: previousBottleState) { _ in newAttempt() }
             .onChange(of: partialChoice) { _ in newAttempt() }
             .onChange(of: exactGramsText) { _ in newAttempt() }
             .onChange(of: count) { _ in newAttempt() }
@@ -798,11 +811,12 @@ struct BottleTrackingEntrySheet: View {
     }
     private func newAttempt() { actionID = UUID(); deliveryID = UUID(); recordedAt = nil }
     private func save() {
+        guard source != nil, validCounts, receiving || selectedStartingLevel != nil else { return }
         let id = actionID, captured = recordedAt ?? Date(), quantity = count
         let receipt = receiptID, expected = source?.activeBottleStart?.id
-        let addDelivery = !receiving && available.isEmpty && (source?.effectiveSealedBottleCount == 0 || source?.trackedUnopenedBottleCount == 0) && includeDelivery
+        let addDelivery = needsDeliveryCount
         let newDeliveryID = deliveryID, newDeliveryCount = deliveryCount
-        let level = selectedStartingLevel ?? .full
+        let level = selectedStartingLevel ?? .notSure
         let prevState = previousBottleState
         let unknownDate = (whenChoice == .dontKnow)
         let occurred = receiving ? occurredAt : resolvedOpenedDate(now: captured)

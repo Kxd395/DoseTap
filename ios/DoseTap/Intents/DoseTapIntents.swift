@@ -197,6 +197,7 @@ enum DoseStatusIntentFormatter {
 // MARK: - Check Dose Status Intent
 
 struct CheckDoseStatusIntent: AppIntent {
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
     static var title: LocalizedStringResource = "Check Dose Status"
     static var description = IntentDescription("Check your current dosing status and remaining window time.")
     static var openAppWhenRun: Bool = false
@@ -233,6 +234,7 @@ enum SleepEventTypeEnum: String, AppEnum {
 // MARK: - Log Event Intent
 
 struct LogSleepEventIntent: AppIntent {
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
     static var title: LocalizedStringResource = "Log Sleep Event"
     static var description = IntentDescription("Log a sleep event like bathroom, anxiety, or brief wake.")
 
@@ -242,11 +244,54 @@ struct LogSleepEventIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let repo = SessionRepository.shared
-        guard repo.logSleepEvent(eventType: eventType.rawValue) else {
+        var cleanupWarning: String?
+        let saved = try await Self.record(eventType, in: repo, logger: .shared, finalWakeCommitted: { sessionId, wakeTime in
+            let cleanup = await AlarmService.shared.completeFinalWake(in: repo, sessionId: sessionId,
+                                                                      wakeTime: wakeTime, fromWakeLog: true)
+            if cleanup == .unverified { cleanupWarning = AlarmService.finalWakeWarning }
+        }) {
+            let prompt: IntentDialog = "Log your final wake and end this sleep session?"
+            if #available(iOS 18.0, *) {
+                try await requestConfirmation(dialog: prompt)
+            } else {
+                try await requestConfirmation(result: .result(dialog: prompt))
+            }
+        }
+        guard saved else {
             return .result(dialog: "Event not saved. Try again in DoseTap.")
         }
-        intentLog.info("Siri logged sleep event: \(eventType.rawValue, privacy: .private)")
-        return .result(dialog: "Logged \(eventType.rawValue) event.")
+        if let cleanupWarning {
+            return .result(dialog: IntentDialog(stringLiteral: cleanupWarning))
+        }
+        intentLog.info("Siri logged a sleep event")
+        return .result(dialog: "Logged \(EventType(eventType.rawValue).displayName).")
+    }
+
+    @MainActor
+    static func record(_ event: SleepEventTypeEnum, in repo: SessionRepository, logger: EventLogger,
+                       finalWakeCommitted: @MainActor (String?, Date?) async -> Void = { _, _ in },
+                       confirmFinalWake: () async throws -> Void) async throws -> Bool {
+        // A background shortcut can outlive the treatment day or a restore.
+        repo.refreshForTimeChange()
+        guard !repo.lastStorageReadFailed, !repo.hasUnprojectedMedicationEvidence else { return false }
+        let name = EventType(event.rawValue).displayName
+        guard !logger.isOnCooldown(name) else { return false }
+        if event == .wakeFinal {
+            let session = repo.currentSessionIdString(), revision = repo.dataResetGeneration
+            guard repo.wakeFinalTime == nil, !repo.checkInCompleted else { return false }
+            try await confirmFinalWake()
+            repo.refreshForTimeChange()
+            guard !repo.lastStorageReadFailed, !repo.hasUnprojectedMedicationEvidence,
+                  repo.currentSessionIdString() == session, repo.dataResetGeneration == revision,
+                  repo.wakeFinalTime == nil, !repo.checkInCompleted else { return false }
+        }
+        let interval = event == .wakeFinal ? EventLogger.finalWakeCooldown : UserSettingsManager.shared.cooldown(for: name)
+        let saved = logger.logEvent(name: name, color: .gray, cooldownSeconds: interval)
+        if saved, event == .wakeFinal {
+            // Bind cleanup to this commit before another actor turn can switch nights.
+            await finalWakeCommitted(repo.activeSessionId, repo.wakeFinalTime)
+        }
+        return saved
     }
 }
 

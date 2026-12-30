@@ -688,7 +688,7 @@ enum RestoreBoundary {
     case removeSnapshot, removeMarker
 }
 
-private struct RestoreFiles {
+struct RestoreFiles {
     let live: URL
     let backup: URL
     let marker: URL
@@ -716,6 +716,122 @@ private struct RestoreFiles {
 
     func sidecars(_ file: URL) -> [URL] {
         ["-wal", "-shm", "-journal"].map { URL(fileURLWithPath: file.path + $0) }
+    }
+
+    private static let stagePrefix = "dosetap-backup-stage-"
+
+    static func isBackupStageName(_ name: String) -> Bool {
+        guard name.hasPrefix(stagePrefix) else { return false }
+        let rest = name.dropFirst(stagePrefix.count)
+        let id = String(rest.prefix(36))
+        guard id.utf8.count == 36, UUID(uuidString: id) != nil else { return false }
+        switch rest.dropFirst(36) {
+        case ".sqlite", ".sqlite-wal", ".sqlite-shm", ".sqlite-journal": return true
+        default: return false
+        }
+    }
+
+    // Unlink one regular child of the pinned temp directory. Never recurse or
+    // follow a symlink, even if a directory replaces the item during cleanup.
+    @discardableResult
+    static func removeBackupStage(_ name: String, in directory: URL) -> Bool {
+        guard isBackupStageName(name), directory.isFileURL else { return false }
+        let fd = Darwin.open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+        var info = stat()
+        guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
+              info.st_mode & S_IFMT == S_IFREG else { return false }
+        return unlinkat(fd, name, 0) == 0
+    }
+
+    // Main-actor backup creation is synchronous. No other snapshot is active
+    // during this sweep, but an encrypted share sheet may still be open.
+    @MainActor
+    func withBackupStage<T>(in directory: URL = FileManager.default.temporaryDirectory,
+                            _ read: (URL) throws -> T) throws -> T {
+        var root = stat()
+        guard directory.isFileURL, lstat(directory.path, &root) == 0,
+              root.st_mode & S_IFMT == S_IFDIR else { throw EncryptedBackupError.databaseUnavailable }
+        for name in try FileManager.default.contentsOfDirectory(atPath: directory.path) {
+            Self.removeBackupStage(name, in: directory)
+        }
+        let stage = directory.appendingPathComponent(Self.stagePrefix + UUID().uuidString + ".sqlite")
+        defer {
+            for file in sidecars(stage) + [stage] {
+                Self.removeBackupStage(file.lastPathComponent, in: directory)
+            }
+        }
+        try createTemporary(stage)
+        return try read(stage)
+    }
+
+    // Never turn an inaccessible file into a missing file. Re-read URL keys after writes
+    // because replacement and SQLite sidecar creation can invalidate previous metadata.
+    func protect(_ file: URL, protection: FileProtectionType = .complete, excluding: Bool? = true,
+                 requirePrimary: Bool = true, fault: ((URL) throws -> Void)? = nil) throws {
+        let fm = FileManager.default
+        for item in [file] + sidecars(file) {
+            guard try exists(item) else {
+                if requirePrimary && item == file { throw EncryptedBackupError.databaseUnavailable }
+                continue
+            }
+            try fault?(item)
+            if try fm.attributesOfItem(atPath: item.path)[.protectionKey] as? FileProtectionType != protection {
+                try fm.setAttributes([.protectionKey: protection], ofItemAtPath: item.path)
+                #if !targetEnvironment(simulator)
+                guard try fm.attributesOfItem(atPath: item.path)[.protectionKey] as? FileProtectionType == protection else {
+                    throw EncryptedBackupError.databaseUnavailable
+                }
+                #endif
+            }
+            guard let excluding else { continue }
+            func excluded() throws -> Bool? {
+                try URL(fileURLWithPath: item.path).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup
+            }
+            if try excluded() != excluding {
+                var values = URLResourceValues(), url = URL(fileURLWithPath: item.path)
+                values.isExcludedFromBackup = excluding
+                try url.setResourceValues(values)
+                guard try excluded() == excluding else { throw EncryptedBackupError.databaseUnavailable }
+            }
+        }
+    }
+
+    // Apply both attributes while still empty, before writing any plaintext.
+    func createTemporary(_ file: URL, contents: Data? = nil) throws {
+        try Data().write(to: file, options: [.withoutOverwriting, .completeFileProtection])
+        try protect(file)
+        if let contents {
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.write(contentsOf: contents)
+            try handle.close()
+            try protect(file)
+        }
+    }
+
+    func protectRecoveryFiles() throws {
+        for file in [backup, marker, candidate, scratch] { try protect(file, requirePrimary: false) }
+    }
+
+    func copySnapshotForRollback() throws {
+        try createTemporary(scratch)
+        let reader = try FileHandle(forReadingFrom: backup)
+        defer { try? reader.close() }
+        let writer = try FileHandle(forWritingTo: scratch)
+        while let bytes = try reader.read(upToCount: 1 << 20), !bytes.isEmpty {
+            try writer.write(contentsOf: bytes)
+        }
+        try writer.close()
+        try protect(scratch)
+    }
+
+    func identity(_ file: URL) throws -> ino_t {
+        var info = stat()
+        guard lstat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+            throw EncryptedBackupError.databaseUnavailable
+        }
+        return info.st_ino
     }
 
     func requireStandalone(_ file: URL) throws {
@@ -747,6 +863,7 @@ private struct RestoreFiles {
 
     func writeMarker(_ state: Data) throws {
         try state.write(to: marker, options: [.atomic, .completeFileProtection])
+        try protect(marker)
         try sync(marker)
         try sync(live.deletingLastPathComponent())
     }
@@ -760,7 +877,11 @@ private struct RestoreFiles {
         return Data(hash.finalize())
     }
 
-    static let verified = Data("verified-v1".utf8)
+    // A pending digest covers the rollback snapshot. After commit, remember which
+    // live file passed readback so a different SQLite file cannot inherit that result.
+    static let legacyVerified = Data("verified-v1".utf8)
+    static let verifiedPrefix = Data("verified-v2:".utf8)
+    static func verified(_ identity: ino_t) -> Data { verifiedPrefix + Data(String(identity).utf8) }
 }
 
 public enum EncryptedBackupError: LocalizedError, Equatable {
@@ -885,16 +1006,16 @@ extension EventStorage {
             throw EncryptedBackupError.databaseUnavailable
         }
 
-        let stagingURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("dosetap-backup-stage-\(UUID().uuidString).sqlite")
-        defer {
-            try? FileManager.default.removeItem(at: stagingURL)
-            try? FileManager.default.removeItem(atPath: stagingURL.path + "-wal")
-            try? FileManager.default.removeItem(atPath: stagingURL.path + "-shm")
+        let files = RestoreFiles(dbPath)
+        let plaintext = try files.withBackupStage { stagingURL in
+            try readBackupSnapshot(from: srcDB, at: stagingURL, files: files)
         }
+        return try encryptBackup(plaintext, passphrase: trimmed, to: destinationURL)
+    }
 
+    private func readBackupSnapshot(from srcDB: OpaquePointer, at stagingURL: URL, files: RestoreFiles) throws -> Data {
         var destDB: OpaquePointer?
-        let openFlags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FILEPROTECTION_COMPLETE
+        let openFlags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_FILEPROTECTION_COMPLETE
         let openRC = sqlite3_open_v2(stagingURL.path, &destDB, openFlags, nil)
         guard openRC == SQLITE_OK, let destDB else {
             if let destDB { sqlite3_close(destDB) }
@@ -918,6 +1039,7 @@ extension EventStorage {
             sqlite3_finalize(modeStmt)
         }
         sqlite3_close(destDB)
+        try files.protect(stagingURL)
         guard stepRC == SQLITE_DONE, finishRC == SQLITE_OK else {
             throw EncryptedBackupError.sqliteBackupFailed(finishRC != SQLITE_OK ? finishRC : stepRC)
         }
@@ -929,7 +1051,10 @@ extension EventStorage {
             throw EncryptedBackupError.backupTooLarge
         }
 
-        let plaintext = try Data(contentsOf: stagingURL)
+        return try Data(contentsOf: stagingURL)
+    }
+
+    private func encryptBackup(_ plaintext: Data, passphrase trimmed: String, to destinationURL: URL) throws -> EncryptedBackupMetadata {
         let digest = EncryptedBackupCrypto.sha256Hex(plaintext)
         let salt = try EncryptedBackupCrypto.randomSalt()
         let key = try EncryptedBackupCrypto.deriveKey(
@@ -998,15 +1123,21 @@ extension EventStorage {
         self.db = nil
     }
 
-    // True means recovery owns initialization, including a failed recovery. Never fall through to CREATE.
-    func recoverInterruptedRestoreIfNeeded() -> Bool {
-        guard !dbPath.isEmpty, dbPath != ":memory:" else { return false }
+    // Recovery owns both verified rollback and failed recovery. Neither can
+    // fall through to CREATE or be mistaken for a missing transferred diary.
+    enum DiaryOpening { case existing, missing, handledByRecovery }
+
+    func recoverInterruptedRestoreIfNeeded() -> DiaryOpening {
+        guard !dbPath.isEmpty, dbPath != ":memory:" else { return .existing }
         let files = RestoreFiles(dbPath)
         do {
             let marked = try files.exists(files.marker), saved = try files.exists(files.backup)
+            try applyDatabaseFileProtection(requirePrimary: false, replacing: marked || saved)
+            try files.protectRecoveryFiles()
             try files.requireStandalone(files.backup)
             if !marked && !saved {
-                if try !files.exists(files.live) {
+                let exists = try files.exists(files.live)
+                if !exists {
                     try files.requireStandalone(files.live)
                     try files.requireStandalone(files.candidate)
                     try files.requireStandalone(files.scratch)
@@ -1015,19 +1146,25 @@ extension EventStorage {
                     }
                 }
                 try files.discardScratch()
-                return false
+                return exists ? .existing : .missing
             }
             if marked {
-                if try Data(contentsOf: files.marker) == RestoreFiles.verified {
-                    try openRestoredDatabase(rollback: false)
-                    try finishRecovery(files)
-                    return true
+                let state = try Data(contentsOf: files.marker)
+                if state == RestoreFiles.legacyVerified || state.starts(with: RestoreFiles.verifiedPrefix) {
+                    let verified = try files.identity(files.live)
+                    guard state == RestoreFiles.legacyVerified || state == RestoreFiles.verified(verified) else {
+                        throw EncryptedBackupError.recoveryRequired
+                    }
+                    try openRestoredDatabase(rollback: false, installed: verified)
+                    try finishRecovery(files, verified: verified)
+                    return .handledByRecovery
                 }
             } else {
                 // Legacy unmarked backups may also be left after a successful restore. Prefer a fully
                 // validated live DB. A corrupt or incompatible live file still needs verified rollback.
                 if try files.exists(files.live) {
-                    do { try openRestoredDatabase(rollback: false) }
+                    let original = try files.identity(files.live)
+                    do { try openRestoredDatabase(rollback: false, installed: original) }
                     catch EncryptedBackupError.databaseUnavailable { throw EncryptedBackupError.recoveryRequired }
                     catch {
                         let code = (db.map(sqlite3_errcode) ?? databaseInitializationFailure?.sqliteCode ?? SQLITE_OK) & 0xff
@@ -1038,8 +1175,8 @@ extension EventStorage {
                         db = nil
                     }
                     if db != nil {
-                        try finishRecovery(files)
-                        return true
+                        try finishRecovery(files, verified: original)
+                        return .handledByRecovery
                     }
                 }
                 try files.writeMarker(files.digest(files.backup))
@@ -1048,7 +1185,7 @@ extension EventStorage {
         } catch {
             _ = requireRecovery()
         }
-        return true
+        return .handledByRecovery
     }
 
     private func requireRecovery() -> EncryptedBackupError {
@@ -1061,8 +1198,10 @@ extension EventStorage {
         return .recoveryRequired
     }
 
-    private func openRestoredDatabase(rollback: Bool) throws {
+    private func openRestoredDatabase(rollback: Bool, installed expected: ino_t) throws {
+        let files = RestoreFiles(dbPath)
         try restoreFaultInjector?(rollback ? .rollbackOpen : .reopen)
+        guard try files.identity(files.live) == expected else { throw EncryptedBackupError.databaseUnavailable }
         guard openDatabase(allowCreate: false) else { throw EncryptedBackupError.databaseUnavailable }
         databaseInitializationFailure = nil
         try checkRestoreSource()
@@ -1075,6 +1214,12 @@ extension EventStorage {
         try restoreFaultInjector?(rollback ? .rollbackReadback : .readback)
         try validateRestoredDatabase()
         try restoreFaultInjector?(rollback ? .rollbackCommit : .commit)
+        try verifyLivePolicy(files, expected: expected)
+    }
+
+    private func verifyLivePolicy(_ files: RestoreFiles, expected: ino_t) throws {
+        guard try files.identity(files.live) == expected else { throw EncryptedBackupError.databaseUnavailable }
+        try applyDatabaseFileProtection(replacing: true)
     }
 
     private func rollbackRestore(_ files: RestoreFiles) throws {
@@ -1084,12 +1229,12 @@ extension EventStorage {
         let expected = try Data(contentsOf: files.marker)
         guard try files.digest(files.backup) == expected else { throw EncryptedBackupError.recoveryRequired }
         try files.discardScratch()
-        try FileManager.default.copyItem(at: files.backup, to: files.scratch)
-        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: files.scratch.path)
+        try files.copySnapshotForRollback()
         guard try files.digest(files.scratch) == expected else {
             throw EncryptedBackupError.recoveryRequired
         }
         try verifyStagedBackupDatabase(at: files.scratch.path)
+        let original = try files.identity(files.scratch)
         // Only SQLite may drain a live WAL. Never unlink sidecars or rename a new DB over them.
         if db == nil, try files.sidecars(files.live).contains(where: files.exists) {
             guard try files.exists(files.live), openDatabase(allowCreate: false) else {
@@ -1098,20 +1243,25 @@ extension EventStorage {
         }
         try closeForRestore()
         try restoreFaultInjector?(.rollbackReplace)
+        guard try files.identity(files.scratch) == original else { throw EncryptedBackupError.recoveryRequired }
         try files.install(files.scratch, at: files.live)
-        try openRestoredDatabase(rollback: true)
-        try finishRecovery(files)
+        try verifyLivePolicy(files, expected: original)
+        try openRestoredDatabase(rollback: true, installed: original)
+        try finishRecovery(files, verified: original)
     }
 
-    private func finishRecovery(_ files: RestoreFiles) throws {
+    private func finishRecovery(_ files: RestoreFiles, verified: ino_t) throws {
         // Persist the outcome first. A crash during cleanup must revalidate the chosen database,
         // never replay an older snapshot over it or allow creation if the live file vanished.
-        try files.writeMarker(RestoreFiles.verified)
+        try verifyLivePolicy(files, expected: verified)
+        try files.writeMarker(RestoreFiles.verified(verified))
         try files.discardScratch()
         try restoreFaultInjector?(.removeSnapshot)
+        try verifyLivePolicy(files, expected: verified)
         if try files.exists(files.backup) { try FileManager.default.removeItem(at: files.backup) }
         try files.sync(files.live.deletingLastPathComponent())
         try restoreFaultInjector?(.removeMarker)
+        try verifyLivePolicy(files, expected: verified)
         try FileManager.default.removeItem(at: files.marker)
         try files.sync(files.live.deletingLastPathComponent())
     }
@@ -1185,6 +1335,7 @@ extension EventStorage {
         let files = RestoreFiles(dbPath)
         guard try files.exists(files.live) else { throw EncryptedBackupError.databaseUnavailable }
         do {
+            try files.protectRecoveryFiles()
             guard try !files.exists(files.marker), try !files.exists(files.backup) else {
                 throw EncryptedBackupError.recoveryRequired
             }
@@ -1192,8 +1343,10 @@ extension EventStorage {
             try files.discardScratch()
         } catch { throw requireRecovery() }
 
+        let candidate: ino_t
         do {
-            try plaintext.write(to: files.candidate, options: [.atomic, .completeFileProtection])
+            try files.createTemporary(files.candidate, contents: plaintext)
+            candidate = try files.identity(files.candidate)
             try verifyStagedBackupDatabase(at: files.candidate.path, version: envelope.schemaVersion, inspect: inspectCandidate)
             try restoreFaultInjector?(.snapshot)
             try snapshotDatabase(from: active, to: files.scratch)
@@ -1209,21 +1362,24 @@ extension EventStorage {
         do {
             prior = try files.digest(files.scratch)
             try files.install(files.scratch, at: files.backup)
+            try files.protect(files.backup)
             try restoreFaultInjector?(.publish)
             try files.writeMarker(prior)
         } catch { throw requireRecovery() }
         do {
             try restoreFaultInjector?(.replace)
-            guard try files.digest(files.backup) == prior, try Data(contentsOf: files.marker) == prior else {
+            guard try files.identity(files.candidate) == candidate, try files.digest(files.backup) == prior,
+                  try Data(contentsOf: files.marker) == prior else {
                 throw EncryptedBackupError.recoveryRequired
             }
             try files.install(files.candidate, at: files.live)
-            try openRestoredDatabase(rollback: false)
+            try verifyLivePolicy(files, expected: candidate)
+            try openRestoredDatabase(rollback: false, installed: candidate)
         } catch {
             do { try rollbackRestore(files) } catch { throw requireRecovery() }
             throw EncryptedBackupError.restoreReopenFailed
         }
-        do { try finishRecovery(files) } catch { throw requireRecovery() }
+        do { try finishRecovery(files, verified: candidate) } catch { throw requireRecovery() }
         return EncryptedBackupMetadata(
             formatVersion: envelope.formatVersion,
             schemaVersion: envelope.schemaVersion,
@@ -1234,8 +1390,10 @@ extension EventStorage {
     }
 
     private func snapshotDatabase(from sourceDB: OpaquePointer, to destinationURL: URL) throws {
+        let files = RestoreFiles(dbPath)
+        try files.createTemporary(destinationURL)
         var destDB: OpaquePointer?
-        let openFlags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FILEPROTECTION_COMPLETE
+        let openFlags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_FILEPROTECTION_COMPLETE
         let openRC = sqlite3_open_v2(destinationURL.path, &destDB, openFlags, nil)
         guard openRC == SQLITE_OK, let destDB else {
             if let destDB { sqlite3_close(destDB) }
@@ -1250,6 +1408,7 @@ extension EventStorage {
         let stepRC = sqlite3_backup_step(handle, -1)
         let finishRC = sqlite3_backup_finish(handle)
         let closeRC = sqlite3_close(destDB)
+        try files.protect(destinationURL)
         guard stepRC == SQLITE_DONE, finishRC == SQLITE_OK, closeRC == SQLITE_OK else {
             throw EncryptedBackupError.sqliteBackupFailed(finishRC != SQLITE_OK ? finishRC : (closeRC != SQLITE_OK ? closeRC : stepRC))
         }
@@ -1265,6 +1424,7 @@ extension EventStorage {
                   sqlite3_exec(stage.db, "PRAGMA foreign_keys=ON", nil, nil, nil) == SQLITE_OK else {
                 throw EncryptedBackupError.integrityCheckFailed
             }
+            try stage.applyDatabaseFileProtection()
             try stage.checkRestoreSource(version: version)
             guard !migrate || stage.createTables() else { throw EncryptedBackupError.integrityCheckFailed }
             try stage.validateRestoredDatabase()
@@ -1275,6 +1435,7 @@ extension EventStorage {
         do {
             guard sqlite3_close(stage.db) == SQLITE_OK else { throw EncryptedBackupError.integrityCheckFailed }
             stage.db = nil
+            try stage.applyDatabaseFileProtection()
             // On iOS, switching a disposable WAL copy to DELETE may leave its
             // shared-memory index behind. Only discard this copy's index after a
             // successful close and proof that neither journal can carry records.

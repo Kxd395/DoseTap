@@ -188,6 +188,179 @@ final class ExcelExportTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("insights_bundle.json").path))
     }
 
+    func testInterruptedReportAndBackupCleanupOnlyAtLaunchOrReset() throws {
+        let temp = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let fm = FileManager.default
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+        let report = temp.appendingPathComponent("PhysicianReview-" + UUID().uuidString, isDirectory: true)
+        let backup = temp.appendingPathComponent("DoseTap-backup-2026-12-22T12-01-09Z.dosetapbackup")
+        let unrelated = temp.appendingPathComponent("DoseTap-backup-keep.dosetapbackup")
+        let wrongType = temp.appendingPathComponent("PhysicianReview-" + UUID().uuidString)
+        let link = temp.appendingPathComponent("DoseTap-backup-2026-12-23T12-01-09Z.dosetapbackup")
+        try fm.createDirectory(at: report, withIntermediateDirectories: false)
+        for url in [backup, unrelated, wrongType, report.appendingPathComponent("DoseTap-physician-review.pdf")] {
+            try Data("fictional".utf8).write(to: url)
+        }
+        try fm.createSymbolicLink(at: link, withDestinationURL: unrelated)
+        XCTAssertEqual(SettingsStagedExportStorage.cleanupStaleStagedExports(in: temp), 0)
+        XCTAssertEqual(SettingsStagedExportStorage.cleanupStaleStagedExports(
+            in: temp, excluding: [backup], includeInterruptedShares: true), 1)
+        XCTAssertFalse(fm.fileExists(atPath: report.path))
+        XCTAssertTrue(fm.fileExists(atPath: backup.path))
+        XCTAssertEqual(SettingsStagedExportStorage.cleanupStaleStagedExports(
+            in: temp, includeInterruptedShares: true), 1)
+        XCTAssertFalse(fm.fileExists(atPath: backup.path))
+        for url in [unrelated, wrongType, link] { XCTAssertTrue(fm.fileExists(atPath: url.path)) }
+    }
+
+    func testInterruptedSQLiteStagesAreRemovedOnlyWithinTemporaryRoot() throws {
+        let fm = FileManager.default
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let temp = root.appendingPathComponent("staging", isDirectory: true)
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let prefix = "dosetap-backup-stage-"
+        let name = prefix + UUID().uuidString + ".sqlite"
+        let orphans = ["", "-wal", "-shm", "-journal"].map { temp.appendingPathComponent(name + $0) }
+            + [temp.appendingPathComponent(prefix + UUID().uuidString.lowercased() + ".sqlite-wal")]
+        let folder = temp.appendingPathComponent(prefix + UUID().uuidString + ".sqlite", isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        let kept = [
+            root.appendingPathComponent(name), folder.appendingPathComponent(name),
+            temp.appendingPathComponent(prefix + String(repeating: "-", count: 36) + ".sqlite"),
+            temp.appendingPathComponent(name + "-journal.bak"), temp.appendingPathComponent(name + "-wal\n"),
+            temp.appendingPathComponent("dosetap_events.sqlite-wal"), temp.appendingPathComponent("live.pre-restore.bak")
+        ]
+        for url in orphans + kept { try Data("synthetic".utf8).write(to: url) }
+        let link = temp.appendingPathComponent(prefix + UUID().uuidString + ".sqlite-shm")
+        try fm.createSymbolicLink(at: link, withDestinationURL: kept[0])
+        let linkedRoot = root.appendingPathComponent("linked")
+        try fm.createSymbolicLink(at: linkedRoot, withDestinationURL: temp)
+        XCTAssertEqual(SettingsStagedExportStorage.cleanupStaleStagedExports(in: temp), 0)
+        let files = RestoreFiles(root.appendingPathComponent("live.sqlite").path)
+        XCTAssertThrowsError(try files.withBackupStage(in: linkedRoot) { _ in XCTFail("Followed linked root") })
+        XCTAssertEqual(SettingsStagedExportStorage.cleanupStaleStagedExports(
+            in: linkedRoot, includeInterruptedShares: true), 0)
+        XCTAssertEqual(SettingsStagedExportStorage.cleanupStaleStagedExports(
+            in: temp, includeInterruptedShares: true), orphans.count)
+        for url in orphans { XCTAssertFalse(fm.fileExists(atPath: url.path)) }
+        for url in kept + [link] { XCTAssertEqual(try Data(contentsOf: url), Data("synthetic".utf8)) }
+    }
+
+    func testBackupStageSweepsPriorOrphansAndRemovesSidecarsOnSuccessAndFailure() throws {
+        let fm = FileManager.default
+        let temp = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: temp, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: temp) }
+        let share = temp.appendingPathComponent("DoseTap-backup-2026-12-22T12-01-09Z.dosetapbackup")
+        let orphan = temp.appendingPathComponent("dosetap-backup-stage-\(UUID().uuidString).sqlite-journal")
+        for file in [share, orphan] { try Data("synthetic".utf8).write(to: file) }
+        let files = RestoreFiles(temp.appendingPathComponent("live.sqlite").path)
+        for fail in [false, true] {
+            do {
+                try files.withBackupStage(in: temp) { stage in
+                    XCTAssertFalse(fm.fileExists(atPath: orphan.path))
+                    XCTAssertTrue(try files.exists(stage))
+                    for sidecar in files.sidecars(stage) { try Data("synthetic".utf8).write(to: sidecar) }
+                    if fail { throw EncryptedBackupError.cryptoFailure }
+                }
+                XCTAssertFalse(fail)
+            } catch EncryptedBackupError.cryptoFailure { XCTAssertTrue(fail) }
+            XCTAssertEqual(try fm.contentsOfDirectory(atPath: temp.path), [share.lastPathComponent])
+        }
+    }
+
+    func testStagedExportProtectionAndScopedCleanupPreserveUserFiles() throws {
+        let fm = FileManager.default
+        let sandbox = fm.temporaryDirectory.appendingPathComponent("staged-export-test-\(UUID().uuidString)", isDirectory: true)
+        let tempDir = sandbox.appendingPathComponent("Temp", isDirectory: true)
+        let userDir = sandbox.appendingPathComponent("UserDocuments", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: userDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: sandbox) }
+
+        #if os(iOS)
+        XCTAssertTrue(SettingsStagedExportStorage.completeProtectionWriteOptions.contains(.completeFileProtection))
+        XCTAssertEqual(
+            SettingsStagedExportStorage.completeProtectionDirectoryAttributes?[.protectionKey] as? FileProtectionType,
+            .complete
+        )
+        #endif
+
+        let timestamp = SettingsStagedExportStorage.timestampString(
+            for: Date(timeIntervalSince1970: 1_700_000_000),
+            timeZone: TimeZone(secondsFromGMT: 0)!
+        )
+        XCTAssertEqual(timestamp, "2023-11-14_221320")
+
+        let repo = SessionRepository(storage: EventStorage.inMemory())
+        let stagingDir = SettingsStagedExportStorage.makeStudioStagingDirectoryURL(in: tempDir, timestamp: timestamp)
+        try SettingsStagedExportStorage.createProtectedStagingDirectory(at: stagingDir)
+        let exporter = StudioBundleExporter()
+        try exporter.writeLocalStudioExportBundle(using: repo, to: stagingDir)
+
+        let studioZip = try exporter.archiveExportDirectory(stagingDir)
+        let excelURL = SettingsStagedExportStorage.makeExcelArchiveURL(in: tempDir, timestamp: timestamp)
+        try ExcelWorkbookFileExporter.write(from: stagingDir, to: excelURL)
+        XCTAssertTrue(fm.fileExists(atPath: studioZip.path))
+        XCTAssertTrue(fm.fileExists(atPath: excelURL.path))
+
+        #if os(iOS) && !targetEnvironment(simulator)
+        for protectedFile in [
+            stagingDir.appendingPathComponent("events.csv"),
+            stagingDir.appendingPathComponent("inventory.csv"),
+            stagingDir.appendingPathComponent("sessions.csv"),
+            stagingDir.appendingPathComponent("collected_nights.csv"),
+            stagingDir.appendingPathComponent("insights_bundle.json"),
+            studioZip,
+            excelURL
+        ] {
+            let attrs = try fm.attributesOfItem(atPath: protectedFile.path)
+            let protection = (attrs[.protectionKey] as? FileProtectionType)?.rawValue
+                ?? (attrs[.protectionKey] as? String)
+            XCTAssertEqual(protection, FileProtectionType.complete.rawValue)
+        }
+        #endif
+
+        // Removing the dismissed Excel archive deletes only that file
+        XCTAssertTrue(SettingsStagedExportStorage.removeStagedExport(at: excelURL, in: tempDir))
+        XCTAssertFalse(fm.fileExists(atPath: excelURL.path))
+        XCTAssertTrue(fm.fileExists(atPath: studioZip.path))
+
+        // Must NEVER remove user-saved files outside temp dir even with an identical filename
+        let userSavedExcel = userDir.appendingPathComponent(excelURL.lastPathComponent)
+        try Data("user-copy".utf8).write(to: userSavedExcel)
+        XCTAssertFalse(SettingsStagedExportStorage.removeStagedExport(at: userSavedExcel, in: tempDir))
+        XCTAssertTrue(fm.fileExists(atPath: userSavedExcel.path))
+
+        // Must NEVER remove symlinks inside temp dir pointing to user data
+        let symlinkURL = SettingsStagedExportStorage.makeExcelArchiveURL(in: tempDir, timestamp: timestamp)
+        try fm.createSymbolicLink(at: symlinkURL, withDestinationURL: userSavedExcel)
+        XCTAssertFalse(SettingsStagedExportStorage.removeStagedExport(at: symlinkURL, in: tempDir))
+        XCTAssertTrue(fm.fileExists(atPath: userSavedExcel.path))
+
+        // Must NEVER remove unrelated or scheduled-export files in temp dir
+        let unrelated = tempDir.appendingPathComponent("DoseTapReview_custom.xlsx")
+        let autoExport = tempDir.appendingPathComponent("DoseTap_AutoExport_\(timestamp)_\(UUID().uuidString).zip")
+        try Data("keep".utf8).write(to: unrelated)
+        try Data("scheduled".utf8).write(to: autoExport)
+
+        // Sweep removes stale stagingDir, preserves active studioZip, unrelated, autoExport, and symlink target
+        let activeOnly: Set<URL> = [studioZip]
+        let removedCount = SettingsStagedExportStorage.cleanupStaleStagedExports(in: tempDir, excluding: activeOnly)
+        XCTAssertEqual(removedCount, 1)
+        XCTAssertFalse(fm.fileExists(atPath: stagingDir.path))
+        XCTAssertTrue(fm.fileExists(atPath: studioZip.path))
+        XCTAssertTrue(fm.fileExists(atPath: unrelated.path))
+        XCTAssertTrue(fm.fileExists(atPath: autoExport.path))
+        XCTAssertTrue(fm.fileExists(atPath: userSavedExcel.path))
+
+        // Final dismiss cleanup removes studioZip cleanly
+        XCTAssertTrue(SettingsStagedExportStorage.removeStagedExport(at: studioZip, in: tempDir))
+        XCTAssertFalse(fm.fileExists(atPath: studioZip.path))
+    }
+
     private func attach(_ data: Data, name: String, type: String) {
         let attachment = XCTAttachment(data: data, uniformTypeIdentifier: type)
         attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)

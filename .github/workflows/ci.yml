@@ -185,6 +185,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up repository validation tools
         uses: ./.github/actions/setup-repository-tools
@@ -194,6 +196,12 @@ jobs:
 
       - name: Validate app version and build settings
         run: bash tools/check_app_version.sh
+
+      - name: Check the version audit receipt
+        run: |
+          python3 -B tools/tests/iphone_release_test.py
+          python3 -B tools/tests/readiness_audit_test.py
+          bash tools/check_readiness_audit.sh
 
   release-pin-script-tests:
     name: Release pin script regression checks
@@ -245,6 +253,7 @@ jobs:
   xcode-tests:
     name: Xcode simulator tests
     runs-on: macos-latest
+    timeout-minutes: 90
     needs: [ssot-lint, app-version-check]
     steps:
       - name: Checkout
@@ -332,6 +341,9 @@ jobs:
               -destination "$DESTINATION" \
               -derivedDataPath "$DERIVED_DATA" \
               -parallel-testing-enabled NO \
+              -test-timeouts-enabled YES \
+              -default-test-execution-time-allowance 120 \
+              -maximum-test-execution-time-allowance 240 \
               CODE_SIGNING_ALLOWED=NO \
               CODE_SIGN_IDENTITY="" \
               DEVELOPMENT_TEAM="" \
@@ -414,6 +426,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up repository validation tools
         uses: ./.github/actions/setup-repository-tools

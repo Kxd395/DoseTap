@@ -45,9 +45,9 @@ The iPhone-only edition omits the companion and its transfers. When `DoseTapWatc
 - Medication actions (`Dose 1`, `Dose 2`, `Snooze`, `Skip`) require a live reachable iPhone and are never queued offline. Non-medication sleep events (`Bathroom`, `Water`, `Brief Wake`, `Lights Out`) may queue on the Watch until iPhone receives them.
 - To stop paired Watch transfers, remove DoseTap from your Apple Watch in the Apple Watch app. Removing the app removes its local Watch cache; any Apple Watch backup created by iOS when unpairing is managed separately by Apple.
 
-### Nearby iPad Dashboard (`Connect iPad Dashboard`)
+### Nearby iPad Dashboard in development builds (`Connect iPad Dashboard`)
 
-DoseTap includes an optional, user-initiated, foreground-only transfer over your local network to a separate read-only iPad dashboard app.
+The iPhone Store edition omits Nearby, local-network discovery and its permissions. Development editions include an optional, user-initiated, foreground-only transfer over your local network to a separate read-only iPad dashboard app.
 
 - Connection starts only when you open Settings > Connect iPad Dashboard, accept the connection request, and confirm a matching six-digit pairing code on both devices.
 - The iPad receives a read-only reporting snapshot and cannot modify phone records or alarms.
@@ -66,16 +66,26 @@ Both on-device diagnostic features are **off by default** and never upload data 
 
 ## Other Integrations
 
+- **Prescribing information.** If you tap the XYWAV label in Last food or Amounts & preparations, your browser opens DailyMed at the U.S. National Library of Medicine. The link includes only the public label identifier. DoseTap sends no diary entries with it. DailyMed's privacy policy applies when you visit.
+
 - **WHOOP:** WHOOP integration is disabled in shipping Release builds. No production WHOOP access or network transfer occurs in shipping builds. Integration code exists only in Debug development builds pending separate production review and token-brokering architecture.
 - **CloudKit Sync:** Automatic iCloud/CloudKit sync is disabled in the shipping local-first `DoseTap` target.
 
+## Recovery in the iPhone Store edition
+
+Starting with the 0.5.4 (122) candidate, DoseTap asks iOS to exclude the local SQLite diary and related database files, reusable health preferences, temporary recovery files and diagnostics from system backup. Apple controls actual backup behavior. Development builds keep the previous live diary backup policy. Older copies may remain in earlier backups. The iPhone edition has no app-managed cloud sync.
+
+For recovery, use Settings > Data Management > Manage History > Create Encrypted Local Backup. Save a recent file off the phone and keep its passphrase separately. DoseTap cannot recover that passphrase or confirm that the file was saved. Without both, losing your phone or deleting the app could mean losing your diary. Restore From Encrypted Backup replaces the diary. It does not recreate all preferences, permissions, the Apple Health library or device alarms. Recheck reminders after a restore.
+
 ## Exports, Backups, Retention, and Deletion
+
+- **Review captures** can be saved to Photos with add-only permission. Photos settings control syncing. Copy puts an image on the local clipboard for up to five minutes. Other apps and recipients can retain copies.
 
 - **Manual exports and encrypted backups:** Excel workbooks, Studio bundles, physician reports, diagnostic ZIPs, and passphrase-encrypted local backups are created only when you initiate them and shared only to destinations you choose through iOS.
 - **Scheduled local exports (development builds only):** If you turn on Scheduled Export (off by default), iOS background processing writes local Studio ZIP subsets to `Documents/DoseTap Exports` on your device without external uploads or provider fetches.
 - **Retention and manual deletion:** Your diary and medication logs stay on your device until you delete them (individual nights, Clear Tonight's Events, Clear Data Older Than 30 Days, Clear All Event History, or Clear All Data in Settings) or uninstall the app. Finalized Watch command receipts prune after 14 days (capped at 1,000 entries), usage diagnostics cap at 1,000 entries, and diagnostic session folders prune after 14 days on launch.
 - **Scope of Clear All Data:** Clear All Data deletes local SQLite diary history and resets app preferences, while retaining existing diagnostic session files, local usage diagnostic files, exported files, and Apple Health records.
-- **Uninstalling and OS backups:** Deleting DoseTap removes its local app sandbox. iOS system device backups, Apple Watch unpairing backups, Apple Health records, and files you save to external destinations (such as Files, Mail, or iCloud Drive) are managed separately by iOS and your device settings.
+- **Uninstalling and OS backups:** Deleting DoseTap removes its local app sandbox. Apple controls system backups and any earlier Watch backups. Apple Health records and files you save to external destinations (such as Files, Mail, or iCloud Drive) are managed separately by iOS and your device settings.
 
 ## No Third-Party Tracking or Data Sales
 

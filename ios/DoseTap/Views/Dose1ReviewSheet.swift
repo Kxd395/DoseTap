@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct Dose1ReviewSheet: View {
+    @EnvironmentObject private var theme: ThemeManager
     let review: DoseActionCoordinator.Dose1Review
     let coordinator: DoseActionCoordinator
     let onCommitted: (DoseActionCoordinator.ActionResult) -> Void
@@ -65,8 +66,8 @@ struct Dose1ReviewSheet: View {
                                     }.frame(maxWidth: .infinity, minHeight: 44)
                                 }
                                 .buttonStyle(.bordered)
-                                .tint(!noAlarm && interval == value ? .accentColor : .secondary)
-                                .foregroundStyle(!noAlarm && interval == value ? Color.accentColor : Color.primary)
+                                .tint(!noAlarm && interval == value ? theme.currentTheme.reviewControlColor : .secondary)
+                                .foregroundStyle(!noAlarm && interval == value ? theme.currentTheme.reviewControlColor : Color.primary)
                                 .accessibilityIdentifier("dose1-interval-\(value)")
                                 .accessibilityValue(!noAlarm && interval == value ? "Selected" : "Not selected")
                             }
@@ -77,8 +78,8 @@ struct Dose1ReviewSheet: View {
                                 }.frame(maxWidth: .infinity, minHeight: 44)
                             }
                             .buttonStyle(.bordered)
-                            .tint(noAlarm ? .accentColor : .secondary)
-                            .foregroundStyle(noAlarm ? Color.accentColor : Color.primary)
+                            .tint(noAlarm ? theme.currentTheme.reviewControlColor : .secondary)
+                            .foregroundStyle(noAlarm ? theme.currentTheme.reviewControlColor : Color.primary)
                             .accessibilityIdentifier("dose1-no-alarm")
                             .accessibilityValue(noAlarm ? "Selected" : "Not selected")
                         }.disabled(!committed && attemptedTime != nil)
@@ -160,9 +161,10 @@ struct Dose1ReviewSheet: View {
                     if let message { Text(message).font(.footnote).accessibilityIdentifier("dose1-review-message") }
                     Button(action: save) {
                         Text(retrySave ? "Retry saving Dose 1" : (noAlarm ? "Confirm Dose 1 taken · No alarm" : "Confirm Dose 1 taken & set alarm"))
+                            .foregroundStyle(.black)
                             .multilineTextAlignment(.center).frame(maxWidth: .infinity, minHeight: 44)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .modifier(DoseReviewPrimaryAction())
                     .accessibilityIdentifier("dose1-confirm-record")
                     .disabled(busy || (attemptedTime != nil && !retrySave))
                     }
@@ -178,14 +180,23 @@ struct Dose1ReviewSheet: View {
                 }
             }
         }
+        .tint(theme.currentTheme.reviewControlColor)
         .interactiveDismissDisabled(busy)
+        .onAppear {
+            // A URL may have queued the sheet before the phone locked.
+            if !committed && !busy && message == nil && !coordinator.isDose1ReviewActive(review) {
+                dismiss()
+            }
+        }
         .onDisappear {
             coordinator.cancelDose1Review(review)
         }
         .onChange(of: scenePhase) { phase in
             if phase != .active {
                 coordinator.cancelDose1Review()
-                if !committed && !busy { dismiss() }
+                if !committed && DoseReviewLifecycle.dismissOnInactivity(saving: busy, error: message) {
+                    dismiss()
+                }
             }
         }
     }
@@ -283,6 +294,16 @@ struct Dose1ReviewSheet: View {
                 if noAlarm || !alarmVerified { appliedNoAlarm = noAlarm; appliedInterval = interval }
             case .blocked(let detail): message = detail; alarmVerified = false
             case .needsConfirm: message = "Review tonight before changing the alarm."
+            }
+            // Replace the queued receipt with the latest alarm outcome. A retry
+            // here never writes Dose 1 again, even if scheduling was unsuccessful.
+            switch result {
+            case .success, .attentionRequired, .blocked:
+                onCommitted(result)
+            case .retryRequired(let detail):
+                onCommitted(.attentionRequired(message: detail))
+            case .needsConfirm:
+                onCommitted(.blocked(reason: "Review tonight before changing the alarm."))
             }
         }
     }

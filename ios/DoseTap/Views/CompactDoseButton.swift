@@ -13,10 +13,9 @@ struct CompactDoseButton: View {
     /// Optional binding to open Morning Check-In sheet when user taps primary
     /// button in `.finalizing` state.
     var showMorningCheckIn: Binding<Bool>? = nil
-    @State private var dose1Review: DoseActionCoordinator.Dose1Review?
-    @State private var dose2Confirmation: DoseActionCoordinator.Dose2Confirmation?
-    @State private var bedtimeReview: DoseActionCoordinator.BedtimeDose2Review?
-    @State private var deferredBedtimeReview: DoseActionCoordinator.BedtimeDose2Review?
+    @Binding var dose1Review: DoseActionCoordinator.Dose1Review?
+    @Binding var dose2Confirmation: DoseActionCoordinator.Dose2Confirmation?
+    @Binding var bedtimeReview: DoseActionCoordinator.BedtimeDose2Review?
     @State private var actionFeedback: DoseActionFeedback?
     @State private var clearFeedbackTask: Task<Void, Never>?
     
@@ -32,7 +31,7 @@ struct CompactDoseButton: View {
                 HStack(spacing: 8) {
                     Image(systemName: "bell.badge.fill")
                         .font(.caption)
-                        .foregroundColor(.orange)
+                        .foregroundColor(themeManager.currentTheme.reviewWarningColor)
                     Text(prepareMinutes <= 1
                          ? "Dose 2 window opens in under a minute"
                          : "Dose 2 window opens in \(prepareMinutes) min")
@@ -64,7 +63,7 @@ struct CompactDoseButton: View {
                             .font(.caption.weight(.medium))
                     }
                 }
-                .foregroundColor(primaryButtonTextColor)
+                .foregroundStyle(primaryButtonTextColor)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
                 // Grows with Dynamic Type; never shorter than the 44pt HIG minimum.
@@ -81,34 +80,6 @@ struct CompactDoseButton: View {
             .accessibilityHint(copy.accessibilityHint)
             // Closed timing phases remain actionable so the record can be resolved.
             .padding(.horizontal)
-            .sheet(item: $dose1Review) { review in
-                Dose1ReviewSheet(review: review, coordinator: coordinator, onCommitted: handleActionResult)
-                    .nightModePresentation()
-            }
-            .sheet(item: $dose2Confirmation, onDismiss: {
-                if let pending = deferredBedtimeReview {
-                    deferredBedtimeReview = nil
-                    bedtimeReview = pending
-                }
-            }) { confirmation in
-                Dose2RecordConfirmationSheet(
-                    confirmation: confirmation,
-                    coordinator: coordinator,
-                    onCommitted: handleActionResult,
-                    onSwitchToOutsideWindow: { selectedDate, wake in
-                        if let review = coordinator.transitionToOutsideWindowReview(from: confirmation, occurrence: selectedDate, wakeMethod: wake) {
-                            deferredBedtimeReview = review
-                        } else {
-                            handleActionResult(.blocked(reason: "The session changed. Reopen Record Dose 2 to review it."))
-                        }
-                    }
-                )
-                .nightModePresentation()
-            }
-            .sheet(item: $bedtimeReview) { review in
-                BedtimeDose2Sheet(review: review, coordinator: coordinator, onCommitted: handleActionResult)
-                    .nightModePresentation()
-            }
 
             if let actionFeedback {
                 DoseActionFeedbackBanner(feedback: actionFeedback)
@@ -139,6 +110,7 @@ struct CompactDoseButton: View {
                     .disabled(!skipEnabled)
                     .accessibilityIdentifier("dose2-skip")
                 }
+                .tint(themeManager.currentTheme.reviewControlColor)
             }
         }
         .onDisappear {
@@ -277,9 +249,9 @@ struct CompactDoseButton: View {
 
     private var primaryButtonTextColor: Color {
         switch core.currentStatus {
-        case .active, .nearClose, .finalizing:
+        case .noDose1, .active, .nearClose, .finalizing, .beforeWindow, .closed:
             return .black
-        case .beforeWindow, .dose1TimeUnknown:
+        case .dose1TimeUnknown:
             // White on system gray is below 3:1; use the primary label color.
             return .primary
         default:
@@ -290,12 +262,11 @@ struct CompactDoseButton: View {
     private var primaryButtonColor: Color {
         let theme = themeManager.currentTheme
         switch core.currentStatus {
-        case .noDose1: return theme == .night ? theme.buttonBackground : .blue
+        case .noDose1: return theme.reviewActionColor
         case .dose1TimeUnknown: return Color(.systemGray4)
-        case .beforeWindow: return Color(.systemGray4)
+        case .beforeWindow, .closed: return .orange
         case .active: return theme == .night ? theme.successColor : .green
         case .nearClose: return theme == .night ? theme.warningColor : .orange
-        case .closed: return theme == .night ? theme.errorColor : .red
         case .completed: return theme == .night ? Color(red: 0.6, green: 0.3, blue: 0.2) : .purple
         case .finalizing: return theme == .night ? theme.warningColor : .yellow
         }
@@ -354,11 +325,15 @@ enum DoseControlCopy {
                            accessibilityLabel: "Dose 1 Time Unconfirmed. Use Edit tonight's doses to review or log Dose 2",
                            accessibilityValue: "Timing unconfirmed",
                            accessibilityHint: "Opens guidance to review or edit tonight's doses")
-        case .beforeWindow:
-            return Primary(title: "Waiting for Dose 2 window", subtitle: "Tap to review an early Dose 2",
-                           accessibilityLabel: "Waiting for Dose 2 window. Tap to review an early Dose 2",
-                           accessibilityValue: "Window not open",
-                           accessibilityHint: "Opens an early-dose warning. Nothing is recorded unless you confirm")
+        case .beforeWindow, .closed:
+            let early = status == .beforeWindow
+            let subtitle = early ? "Early · Only log a dose already taken" : "Late · Only log a dose already taken"
+            return Primary(title: "Review Dose 2", subtitle: subtitle,
+                           accessibilityLabel: "Review Dose 2. \(subtitle)",
+                           accessibilityValue: early ? "Window not open" : "The planned window has ended",
+                           accessibilityHint: early
+                               ? "Opens the early warning. Nothing is recorded unless you confirm"
+                               : "Opens the late warning. You can also mark Dose 2 missed")
         case .active:
             return Primary(title: "Record Dose 2", subtitle: nil,
                            accessibilityLabel: "Record Dose 2", accessibilityValue: "Window is open",
@@ -367,10 +342,6 @@ enum DoseControlCopy {
             return Primary(title: "Record Dose 2", subtitle: nil,
                            accessibilityLabel: "Record Dose 2", accessibilityValue: "Window closing soon",
                            accessibilityHint: "Opens the Dose 2 confirmation before the window closes")
-        case .closed:
-            return Primary(title: "Resolve Dose 2", subtitle: nil,
-                           accessibilityLabel: "Resolve Dose 2", accessibilityValue: "The planned window has ended",
-                           accessibilityHint: "Record a Dose 2 that already happened, or mark Dose 2 missed")
         case .completed:
             if isSkipped && !hasDose2 {
                 return Primary(title: "Correct Dose 2 Record", subtitle: nil,

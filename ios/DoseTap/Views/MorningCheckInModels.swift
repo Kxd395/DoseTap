@@ -1,4 +1,5 @@
 import Foundation
+import DoseCore
 
 enum RestedLevel: String, CaseIterable {
     case notAtAll = "Not at all"
@@ -77,13 +78,23 @@ enum NightType: String, CaseIterable, Codable {
     case recoveryNight = "recovery_night"
     case unsure = "unsure"
 
+    init(phase: WorkPhase) {
+        switch phase {
+        case .off: self = .offNight
+        case .between: self = .workNight
+        case .entering: self = .transitionIntoWorkBlock
+        case .after: self = .transitionOutOfWorkBlock
+        case .unknown: self = .unsure
+        }
+    }
+
     var displayText: String {
         switch self {
-        case .offNight: return "Off Night"
-        case .workNight: return "Work Night"
+        case .offNight: return "Off Day/Night"
+        case .workNight: return "Work Day/Night"
         case .transitionIntoWorkBlock: return "Into Work Block"
         case .transitionOutOfWorkBlock: return "Out Of Work Block"
-        case .recoveryNight: return "Recovery Night"
+        case .recoveryNight: return "Recovery Day/Night"
         case .unsure: return "Unsure"
         }
     }
@@ -109,25 +120,33 @@ enum WakeType: String, CaseIterable, Codable {
     }
 }
 
-enum NextDayDemand: String, CaseIterable, Codable {
-    case offDay = "off_day"
-    case normalDay = "normal_day"
-    case shift12h = "shift_12h"
-    case shift13h = "shift_13h"
-    case longDrive = "long_drive"
-    case travel = "travel"
-    case recoveryDay = "recovery_day"
-    case unsure = "unsure"
+extension NextDayDemand {
+    init(plan: MorningWorkPlan) {
+        if let demand = plan.demand {
+            self = demand
+            return
+        }
+        switch plan.phase {
+        case .off, .after: self = .offDay
+        case .between, .entering:
+            switch plan.hours?.durationMinutes {
+            case 720: self = .shift12h
+            case 780: self = .shift13h
+            default: self = .unsure
+            }
+        case .unknown: self = .unsure
+        }
+    }
 
     var displayText: String {
         switch self {
-        case .offDay: return "Off Day"
-        case .normalDay: return "Normal Day"
+        case .offDay: return "Off Day/Night"
+        case .normalDay: return "Usual Day/Night"
         case .shift12h: return "12h Shift"
         case .shift13h: return "13h Shift"
         case .longDrive: return "Long Drive"
         case .travel: return "Travel"
-        case .recoveryDay: return "Recovery Day"
+        case .recoveryDay: return "Recovery Day/Night"
         case .unsure: return "Unsure"
         }
     }

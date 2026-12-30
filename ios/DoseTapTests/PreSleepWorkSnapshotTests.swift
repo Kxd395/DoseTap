@@ -4,6 +4,16 @@ import DoseCore
 @testable import DoseTap
 
 @MainActor
+final class XYWAVLabelLinkTests: XCTestCase {
+    func testReferenceOpensOnlyThePublicLabel() {
+        XCTAssertEqual(
+            XYWAVLabelLink.labelURL.absoluteString,
+            "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=1e0ae43a-037f-42af-8e23-a0e51d75abe8"
+        )
+    }
+}
+
+@MainActor
 final class PreSleepWorkSnapshotTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_790_794_800)
     private func makeStorage() throws -> EventStorage {

@@ -17,11 +17,14 @@ private final class InMemoryAlarmNotificationCenter: AlarmNotificationCenterClie
     // This fake never delivers requests; expose that known empty store explicitly.
     func deliveredIdentifiers() async -> [String]? { [] }
     private var requestsByIdentifier: [String: UNNotificationRequest] = [:]
+    var pendingIDs: Set<String> { Set(requestsByIdentifier.keys) }
+    var requestPermission: () -> Bool = { true }
+    var status: UNAuthorizationStatus = .authorized
 
     func setDelegate(_ delegate: (any UNUserNotificationCenterDelegate)?) {}
     func setNotificationCategories(_ categories: Set<UNNotificationCategory>) {}
-    func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool { true }
-    func authorizationStatus() async -> UNAuthorizationStatus { .authorized }
+    func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool { requestPermission() }
+    func authorizationStatus() async -> UNAuthorizationStatus { status }
 
     func add(_ request: UNNotificationRequest) async throws {
         requestsByIdentifier[request.identifier] = request
@@ -38,6 +41,170 @@ private final class InMemoryAlarmNotificationCenter: AlarmNotificationCenterClie
     }
 
     func removeDeliveredNotifications(withIdentifiers identifiers: [String]) {}
+}
+
+@MainActor
+final class DoseNotificationSettingsTests: XCTestCase {
+    private final class DeniedSystemAlarm: SystemDoseAlarmScheduling {
+        var authorizationDescription: String { "Denied" }
+        func requestAuthorization() async throws { throw SystemDoseAlarmError.permission }
+        func schedule(at date: Date) async throws { XCTFail("Alarm permission denied") }
+        func deadline(includingAlerting: Bool) throws -> Date? { nil }
+        func cancel() throws {}
+    }
+
+    private let settings = UserSettingsManager.shared
+    private var notifications: InMemoryAlarmNotificationCenter!
+    private let domain = "DoseNotificationSettingsTests.\(UUID())"
+    private var previousEnabled = false
+    private var previousSchedule: (prep: Int, wake: Int, cutoff: Int)!
+    private var alarms: AlarmService!
+    private var repository: SessionRepository!
+    private var now: Date!
+
+    override func setUp() async throws {
+        previousEnabled = settings.notificationsEnabled
+        // Keep the fixed UTC night independent of a schedule left by UI tests.
+        previousSchedule = (settings.prepTimeMinutes, settings.wakeTimeMinutes, settings.missedCheckInCutoffHours)
+        settings.prepTimeMinutes = 18 * 60
+        settings.wakeTimeMinutes = 7 * 60
+        settings.missedCheckInCutoffHours = 4
+        settings.notificationsEnabled = true
+        notifications = InMemoryAlarmNotificationCenter()
+        let instant = try XCTUnwrap(ISO8601DateFormatter().date(from: "2099-08-04T03:00:00Z"))
+        now = instant
+        let utc = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        repository = SessionRepository(storage: .inMemory(), notificationScheduler: FakeNotificationScheduler(),
+                                       clock: { instant }, timeZoneProvider: { utc })
+        alarms = try makeAlarms()
+    }
+
+    private func makeAlarms(system: (any SystemDoseAlarmScheduling)? = nil) throws -> AlarmService {
+        let instant = try XCTUnwrap(now)
+        let utc = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        return AlarmService(notificationClient: notifications, defaults: try XCTUnwrap(UserDefaults(suiteName: domain)),
+            nowProvider: { instant }, timeZoneProvider: { utc }, configurationProvider: {
+                AlarmConfiguration(notificationsEnabled: UserSettingsManager.shared.notificationsEnabled,
+                    windowOpenAlert: true, fifteenMinWarning: true, fiveMinWarning: true, soundEnabled: false,
+                    criticalAlertsEnabled: false, snoozeDurationMinutes: 10, maxSnoozes: 3)
+            }, systemWakeAlarm: system)
+    }
+
+    override func tearDown() async throws {
+        settings.notificationsEnabled = previousEnabled
+        settings.prepTimeMinutes = previousSchedule.prep
+        settings.wakeTimeMinutes = previousSchedule.wake
+        settings.missedCheckInCutoffHours = previousSchedule.cutoff
+        UserDefaults.standard.removePersistentDomain(forName: domain)
+    }
+
+    private func recordFirstDose(elapsed: Int = 151, withAlarm: Bool = true) {
+        let choice = withAlarm ? #"{"dose2_reminder_enabled":true,"reminder_interval_minutes":180}"#
+                               : #"{"dose2_reminder_enabled":false}"#
+        XCTAssertTrue(repository.setDose1Time(now.addingTimeInterval(Double(-elapsed * 60)), metadata: choice,
+                                              reviewedAlarmChoice: true).isCommitted)
+    }
+
+    private func enable(_ status: UNAuthorizationStatus) async -> String? {
+        settings.notificationsEnabled = true
+        return await SettingsView.enableDoseNotifications(status: status, settings: settings,
+                                                          alarms: alarms, repository: repository)
+    }
+
+    func testReenableRestoresOnlyFutureRequestsAtTheReviewedDeadline() async throws {
+        recordFirstDose()
+        await alarms.reconcileSession(repository, reason: .test)
+        let target = try XCTUnwrap(alarms.targetWakeTime)
+        XCTAssertEqual(target, now.addingTimeInterval(29 * 60))
+        for status in [UNAuthorizationStatus.authorized, .provisional, .ephemeral, .notDetermined] {
+            settings.notificationsEnabled = false
+            let disabled = await alarms.disableDoseNotifications()
+            XCTAssertEqual(disabled, .cancelled)
+            XCTAssertTrue(notifications.pendingIDs.isEmpty)
+            var requested = false
+            notifications.requestPermission = {
+                requested = true
+                return true
+            }
+            let message = await enable(status)
+            XCTAssertNil(message)
+            XCTAssertEqual(requested, status == .notDetermined)
+            XCTAssertEqual(alarms.targetWakeTime, target)
+            XCTAssertTrue(alarms.alarmScheduled && alarms.reminderScheduled)
+            XCTAssertEqual(notifications.pendingIDs, Set(AlarmService.wakeNotificationIdentifiers +
+                [AlarmService.NotificationID.windowWarning15, AlarmService.NotificationID.windowWarning5]))
+        }
+    }
+
+    func testDenialAndSwitchingOffDuringThePromptDoNotReconcile() async {
+        recordFirstDose()
+        notifications.requestPermission = {
+            XCTFail("Already denied")
+            return true
+        }
+        let denied = await enable(.denied)
+        XCTAssertNotNil(denied)
+        XCTAssertFalse(settings.notificationsEnabled)
+        notifications.requestPermission = { false }
+        let declined = await enable(.notDetermined)
+        XCTAssertNotNil(declined)
+        XCTAssertFalse(settings.notificationsEnabled)
+        notifications.requestPermission = { [settings] in
+            settings.notificationsEnabled = false
+            return true
+        }
+        let superseded = await enable(.notDetermined)
+        XCTAssertNil(superseded)
+        XCTAssertFalse(settings.notificationsEnabled)
+        XCTAssertNil(alarms.targetWakeTime)
+        XCTAssertTrue(notifications.pendingIDs.isEmpty)
+    }
+
+    func testPermissionRevokedDuringReconciliationResetsTheSwitch() async {
+        recordFirstDose()
+        notifications.status = .denied
+        let message = await enable(.authorized)
+        XCTAssertNotNil(message)
+        XCTAssertFalse(settings.notificationsEnabled)
+        XCTAssertTrue(notifications.pendingIDs.isEmpty)
+    }
+
+    func testDeniedSystemAlarmDoesNotDisableAuthorizedWindowNotifications() async throws {
+        alarms = try makeAlarms(system: DeniedSystemAlarm())
+        recordFirstDose()
+        let message = await enable(.authorized)
+        XCTAssertNil(message)
+        XCTAssertTrue(settings.notificationsEnabled)
+        XCTAssertFalse(alarms.alarmScheduled)
+        XCTAssertNotNil(alarms.lastSchedulingError)
+        XCTAssertEqual(notifications.pendingIDs,
+                       [AlarmService.NotificationID.windowWarning15, AlarmService.NotificationID.windowWarning5])
+    }
+
+    func testReenableHonorsNoAlarm() async throws {
+        recordFirstDose(withAlarm: false)
+        let message = await enable(.authorized)
+        XCTAssertNil(message)
+        XCTAssertTrue(alarms.dose2RemindersDisabled(sessionId: try XCTUnwrap(repository.activeSessionId)))
+        XCTAssertTrue(notifications.pendingIDs.isEmpty)
+    }
+
+    func testReenableDoesNotRestartAnExpiredNight() async {
+        recordFirstDose(elapsed: 241)
+        let message = await enable(.authorized)
+        XCTAssertNil(message)
+        XCTAssertTrue(notifications.pendingIDs.isEmpty)
+        XCTAssertNil(repository.dose2Time)
+        XCTAssertFalse(repository.dose2Skipped)
+    }
+
+    func testReenableDoesNotRestartACompletedNight() async {
+        recordFirstDose()
+        XCTAssertTrue(repository.setDose2Time(now).isCommitted)
+        let message = await enable(.authorized)
+        XCTAssertNil(message)
+        XCTAssertTrue(notifications.pendingIDs.isEmpty)
+    }
 }
 
 // MARK: - E2E Integration Tests
@@ -380,14 +547,16 @@ final class AlarmAndSetupRegressionTests: XCTestCase {
         XCTAssertEqual(service.currentStep, 4)
     }
 
-    func test_setupMedicationStepAllowsDeferringSupply() async {
+    func test_setupMedicationStepAllowsDeferringSupply() async throws {
         let service = SetupWizardService()
         service.currentStep = 2
-        service.userConfig.medicationProfile.medicationName = "XYWAV"
-        // Dose amounts and bottle counts are no longer collected on this step.
-        service.userConfig.medicationProfile.doseMgDose1 = 0
-        service.userConfig.medicationProfile.doseMgDose2 = 0
-        service.userConfig.medicationProfile.dosesPerBottle = 0
+        XCTAssertTrue(service.userConfig.medicationProfile.medicationName.isEmpty)
+        let encoded = try JSONEncoder().encode(service.userConfig.medicationProfile)
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: encoded), ["medicationName": ""])
+        let legacy = Data(#"{"medicationName":"XYWAV","doseMgDose1":3125,"doseMgDose2":2250,"dosesPerBottle":32,"bottleMgTotal":90000}"#.utf8)
+        let saved = try JSONDecoder().decode(WizardMedicationConfig.self, from: legacy)
+        XCTAssertEqual(saved.medicationName, "XYWAV")
+        XCTAssertEqual([saved.doseMgDose1, saved.doseMgDose2, saved.dosesPerBottle, saved.bottleMgTotal], [3125, 2250, 32, 90000])
 
         XCTAssertTrue(service.validationErrors.isEmpty)
         XCTAssertTrue(service.validationWarnings.isEmpty)
@@ -398,15 +567,24 @@ final class AlarmAndSetupRegressionTests: XCTestCase {
 
     func test_setupErrors_stillBlockProceed() async {
         let service = SetupWizardService()
-        service.currentStep = 2
-        service.userConfig.medicationProfile.medicationName = ""
-
+        service.currentStep = 3
+        service.userConfig.doseWindow.maxSnoozes = 0
         service.validateCurrentStep()
 
-        XCTAssertEqual(service.validationErrors, ["Medication name is required"])
+        XCTAssertEqual(service.validationErrors, ["Max snoozes must be between 1 and 3"])
         XCTAssertFalse(service.canProceed, "Wizard must block continuation on blocking errors.")
         service.nextStep()
-        XCTAssertEqual(service.currentStep, 2)
+        XCTAssertEqual(service.currentStep, 3)
+    }
+
+    func testQuickLogOmitsWholeNightTotalsAndRoundedStrengthsButPreservesHistory() {
+        XCTAssertFalse(QuickLogMedications.available.isEmpty)
+        XCTAssertTrue(QuickLogMedications.contains("adderall_ir"))
+        for id in ["xywav", "xyrem", "lumryz", "wakix"] {
+            XCTAssertFalse(QuickLogMedications.contains(id))
+            XCTAssertNotNil(DoseCore.MedicationConfig.type(for: id))
+        }
+        XCTAssertFalse(QuickLogMedications.available.contains { $0.category == .sodiumOxybate })
     }
 
     func test_setupValidation_refreshesImmediately_whenUserEditsStepFields() async {
@@ -1387,8 +1565,8 @@ final class EncryptedRestoreRecoveryTests: XCTestCase {
     private let key = "synthetic-only"
     private let old = "2026-01-02", new = "2026-01-03"
 
-    private func seed(_ url: URL, _ date: String) -> EventStorage {
-        let store = EventStorage(dbPath: url.path)
+    private func seed(_ url: URL, _ date: String, excluded: Bool? = nil) -> EventStorage {
+        let store = EventStorage(dbPath: url.path, medicationFaultInjector: nil, excludeLiveDiaryFromBackup: excluded)
         let id = UUID().uuidString, time = Date(timeIntervalSince1970: 1_767_400_000)
         store.startSession(sessionId: id, sessionDate: date, start: time)
         store.insertDoseEvent(eventType: "dose1", timestamp: time, sessionDate: date, sessionId: id)
@@ -1497,6 +1675,183 @@ final class EncryptedRestoreRecoveryTests: XCTestCase {
 
 extension EncryptedRestoreRecoveryTests {
     private enum Fault: Error { case stop }
+
+    private func assertPolicy(_ file: URL, excluded: Bool = true, temporary: Bool = true) throws {
+        let url = URL(fileURLWithPath: file.path)
+        XCTAssertEqual(try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, excluded, file.lastPathComponent)
+        #if !targetEnvironment(simulator)
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        XCTAssertEqual(attributes[.protectionKey] as? FileProtectionType, temporary ? .complete : .completeUntilFirstUserAuthentication)
+        #endif
+    }
+
+    private func assertLivePolicy(_ store: EventStorage, excluded: Bool) throws {
+        XCTAssertEqual(store.appliedDatabaseFileProtection, .completeUntilFirstUserAuthentication)
+        for suffix in ["", "-wal", "-shm"] {
+            try assertPolicy(URL(fileURLWithPath: store.dbPath + suffix), excluded: excluded, temporary: false)
+        }
+    }
+
+    func testStoreOpeningRecognizesTransferredSetupBeforeCreatingDiary() throws {
+        let dir = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let setup = SetupWizardService.setupCompletedKey
+        for (prior, legacy, expected) in [(true, false, true), (nil, true, true),
+                                          (false, true, false), (nil, false, false)] as [(Bool?, Bool, Bool)] {
+            let suite = UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            if let prior { defaults.set(prior, forKey: setup) }
+            if legacy { defaults.set(Data("[]".utf8), forKey: "user_medications_json") }
+            let path = dir.appendingPathComponent(suite).path
+            let store = EventStorage(dbPath: path, medicationFaultInjector: nil, recoveryNoticeDefaults: defaults)
+            XCTAssertNotNil(store.db)
+            XCTAssertNil(store.databaseInitializationFailure)
+            XCTAssertEqual(defaults.bool(forKey: setup), expected)
+            XCTAssertEqual(defaults.bool(forKey: DiaryRecoveryNotice.key), expected)
+        }
+    }
+
+    func testStoreOpeningAfterInterruptedRollbackDoesNotReportMissingDiary() throws {
+        let dir = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: SetupWizardService.setupCompletedKey)
+        for marked in [true, false] {
+            let files = RestoreFiles(dir.appendingPathComponent(UUID().uuidString).path)
+            try seedSnapshot(files.backup, old)
+            if marked { try files.writeMarker(files.digest(files.backup)) }
+            XCTAssertFalse(try files.exists(files.live))
+            let store = EventStorage(dbPath: files.live.path, medicationFaultInjector: nil, recoveryNoticeDefaults: defaults)
+            try check(store, old)
+            XCTAssertFalse(try files.exists(files.backup))
+            XCTAssertFalse(try files.exists(files.marker))
+            XCTAssertFalse(defaults.bool(forKey: DiaryRecoveryNotice.key))
+        }
+    }
+
+    func testStorePolicyReappliesOnOpenAndCoversJournal() throws {
+        try fixture { dir, _ in
+            let live = dir.appendingPathComponent("live")
+            try assertLivePolicy(seed(live, old, excluded: false), excluded: false)
+            let store = EventStorage(dbPath: live.path, medicationFaultInjector: nil, excludeLiveDiaryFromBackup: true)
+            try check(store, old)
+            try assertLivePolicy(store, excluded: true)
+            let files = RestoreFiles(dir.appendingPathComponent("standalone").path)
+            let journal = URL(fileURLWithPath: files.live.path + "-journal")
+            try Data().write(to: journal)
+            try files.protect(files.live, protection: .completeUntilFirstUserAuthentication, requirePrimary: false)
+            try assertPolicy(journal, temporary: false)
+        }
+    }
+
+    func testDeniedWALPolicyBlocksInitializationWithoutReplacingDiary() throws {
+        try fixture { dir, _ in
+            let live = dir.appendingPathComponent("live")
+            let store = seed(live, old, excluded: true)
+            let files = RestoreFiles(live.path)
+            let original = try files.identity(live)
+            store.databaseFilePolicyFault = { if $0.path.hasSuffix("-wal") { throw Fault.stop } }
+            XCTAssertFalse(store.createTables())
+            XCTAssertNil(store.db)
+            XCTAssertEqual(store.databaseInitializationFailure?.sqliteCode, SQLITE_IOERR)
+            XCTAssertEqual(try files.identity(live), original)
+            let reopened = EventStorage(dbPath: live.path, medicationFaultInjector: nil, excludeLiveDiaryFromBackup: true)
+            try check(reopened, old)
+            try assertLivePolicy(reopened, excluded: true)
+        }
+    }
+
+    func testLiveAndTransientPolicyAcrossRestoreAndRollback() throws {
+        try fixture { dir, archive in
+            for excluded in [true, false] {
+                for rollback in [false, true] {
+                    let store = seed(dir.appendingPathComponent(UUID().uuidString), old, excluded: excluded)
+                    let files = RestoreFiles(store.dbPath)
+                    try assertLivePolicy(store, excluded: excluded)
+                    store.restoreFaultInjector = { point in
+                        if point == .checkpoint || point == .rollbackReplace { try self.assertPolicy(files.scratch) }
+                        if point == .replace {
+                            try self.assertPolicy(files.candidate)
+                            try self.assertPolicy(files.backup)
+                            try self.assertPolicy(files.marker)
+                        }
+                        if rollback && point == .readback { throw Fault.stop }
+                    }
+                    if rollback {
+                        XCTAssertThrowsError(try store.restoreEncryptedBackup(from: archive, passphrase: key)) {
+                            XCTAssertEqual($0 as? EncryptedBackupError, .restoreReopenFailed)
+                        }
+                    } else {
+                        try store.restoreEncryptedBackup(from: archive, passphrase: key)
+                    }
+                    try check(store, rollback ? old : new)
+                    try assertLivePolicy(store, excluded: excluded)
+                }
+            }
+        }
+    }
+
+    func testPolicyFailureAfterSwapRetainsEvidenceForRestart() throws {
+        try fixture { dir, archive in
+            for excluded in [true, false] {
+                let store = seed(dir.appendingPathComponent(UUID().uuidString), old, excluded: excluded)
+                let files = RestoreFiles(store.dbPath)
+                var deny = false
+                store.restoreFaultInjector = { if $0 == .commit { deny = true } }
+                store.databaseFilePolicyFault = { if deny && $0 == files.live { throw Fault.stop } }
+                XCTAssertThrowsError(try store.restoreEncryptedBackup(from: archive, passphrase: key)) {
+                    XCTAssertEqual($0 as? EncryptedBackupError, .recoveryRequired)
+                }
+                XCTAssertNil(store.db)
+                try assertPolicy(files.backup)
+                try assertPolicy(files.marker)
+                let restarted = EventStorage(dbPath: files.live.path, medicationFaultInjector: nil, excludeLiveDiaryFromBackup: excluded)
+                try check(restarted, old)
+                try assertLivePolicy(restarted, excluded: excluded)
+            }
+        }
+    }
+
+    func testReplacedLiveFileCannotInheritVerifiedCleanupOnRestart() throws {
+        try fixture { dir, archive in
+            let store = seed(dir.appendingPathComponent("live"), old, excluded: true)
+            let files = RestoreFiles(store.dbPath)
+            let moved = dir.appendingPathComponent("verified")
+            store.restoreFaultInjector = { point in
+                guard point == .removeSnapshot else { return }
+                try FileManager.default.moveItem(at: files.live, to: moved)
+                try FileManager.default.copyItem(at: files.backup, to: files.live)
+            }
+            XCTAssertThrowsError(try store.restoreEncryptedBackup(from: archive, passphrase: key)) {
+                XCTAssertEqual($0 as? EncryptedBackupError, .recoveryRequired)
+            }
+            XCTAssertNil(store.db)
+            XCTAssertTrue(try files.exists(moved))
+            let restart = EventStorage(dbPath: files.live.path, medicationFaultInjector: nil, excludeLiveDiaryFromBackup: true)
+            XCTAssertNil(restart.db)
+            XCTAssertTrue(restart.restoreRecoveryRequired)
+            try assertPolicy(files.marker)
+            try assertPolicy(files.backup)
+        }
+    }
+
+    func testLegacyVerifiedMarkerRechecksPolicyBeforeCleanup() throws {
+        try fixture { dir, _ in
+            let files = RestoreFiles(dir.appendingPathComponent("live").path)
+            try check(seed(files.live, old, excluded: false), old)
+            try Data("verified-v1".utf8).write(to: files.marker)
+            let reopened = EventStorage(dbPath: files.live.path, medicationFaultInjector: nil, excludeLiveDiaryFromBackup: true)
+            try check(reopened, old)
+            try assertLivePolicy(reopened, excluded: true)
+            XCTAssertFalse(try files.exists(files.marker))
+        }
+    }
+
     private func unavailable(_ path: String) -> EventStorage {
         EventStorage(dbPath: path, medicationFaultInjector: {
             $0 == .open ? MedicationStorageInjectedFailure(code: .databaseUnavailable, detail: "test") : nil

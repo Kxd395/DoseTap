@@ -30,6 +30,14 @@ private final class MutableDateProvider: DateProviding, @unchecked Sendable {
         defer { lock.unlock() }
         return readCountValue
     }
+
+    // Alarm reconciliation reads the same time without counting as another
+    // decision-time sample by the coordinator.
+    var alarmTime: Date {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentDate
+    }
 }
 
 @MainActor
@@ -56,9 +64,33 @@ final class DoseActionCoordinatorClockTests: XCTestCase {
     private var core: DoseTapCore!
     private var dateProvider: MutableDateProvider!
     private var coordinator: DoseActionCoordinator!
+    private let wakeAlarm = SystemDoseAlarmTests.Native()
     private var previousSoundEnabled = true
-    private var previousNotificationsEnabled = true
+    private var previousReminderEnabled = true
     private var previousSchedule: (prep: Int, wake: Int, cutoff: Int)!
+
+    private func makeCoordinator(for repo: SessionRepository, clock: MutableDateProvider) throws -> DoseActionCoordinator {
+        // AlarmKit can request permission even when local notifications are off.
+        // Keep both delivery paths and their persisted state local to this test.
+        let domain = "DoseActionCoordinatorClockTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: domain) }
+        let alarms = AlarmService(
+            notificationClient: SystemDoseAlarmTests.Notifications(),
+            defaults: defaults,
+            nowProvider: { clock.alarmTime },
+            timeZoneProvider: { TimeZone(secondsFromGMT: 0)! },
+            configurationProvider: {
+                var config = AlarmConfiguration.current
+                config.notificationsEnabled = false
+                return config
+            },
+            systemWakeAlarm: wakeAlarm,
+            activeSessionIDProvider: { repo.activeSessionId },
+            repositoryProvider: { repo }
+        )
+        return DoseActionCoordinator(core: core, alarmService: alarms, dateProvider: clock, sessionRepo: repo)
+    }
 
     override func setUp() async throws {
         let settings = UserSettingsManager.shared
@@ -81,28 +113,15 @@ final class DoseActionCoordinatorClockTests: XCTestCase {
         core = DoseTapCore()
         core.setSessionRepository(repository)
         dateProvider = MutableDateProvider(beforeWindow)
-        coordinator = DoseActionCoordinator(
-            core: core,
-            alarmService: .shared,
-            dateProvider: dateProvider,
-            sessionRepo: repository
-        )
-
-        // These tests exercise dose persistence and clocks, not system permission UI.
-        // Alarm scheduling/failures use injected clients in AlarmSchedulingTests.
-        previousNotificationsEnabled = settings.notificationsEnabled
-        settings.notificationsEnabled = false
-        previousSoundEnabled = UserSettingsManager.shared.soundEnabled
-        UserSettingsManager.shared.soundEnabled = false
-        AlarmService.shared.cancelAllAlarms()
-        AlarmService.shared.clearDose2AlarmState()
+        previousReminderEnabled = settings.dose2ReminderEnabled
+        previousSoundEnabled = settings.soundEnabled
+        settings.soundEnabled = false
+        coordinator = try makeCoordinator(for: repository, clock: dateProvider)
     }
 
     override func tearDown() async throws {
         UserSettingsManager.shared.soundEnabled = previousSoundEnabled
-        UserSettingsManager.shared.notificationsEnabled = previousNotificationsEnabled
-        AlarmService.shared.cancelAllAlarms()
-        AlarmService.shared.clearDose2AlarmState()
+        UserSettingsManager.shared.dose2ReminderEnabled = previousReminderEnabled
         repository?.clearTonight()
         let settings = UserSettingsManager.shared
         settings.prepTimeMinutes = previousSchedule.prep
@@ -245,6 +264,31 @@ final class DoseActionCoordinatorClockTests: XCTestCase {
         XCTAssertNotNil(metadata["work_warning_acknowledgement"])
     }
 
+    func testTwoMinutesEarlyUsesOneRetrospectiveRecordAfterHold() async throws {
+        dateProvider.advance(by: -90)
+        XCTAssertEqual(dateProvider.now().timeIntervalSince(dose1Time), 148 * 60)
+        guard case .needsConfirm(.earlyDose) = await coordinator.reviewDose2OnTonight() else {
+            return XCTFail("An early entry must show the warning before recording")
+        }
+        let review = try XCTUnwrap(coordinator.prepareBedtimeDose2Review())
+        XCTAssertNil(repository.dose2Time)
+        dateProvider.advance(by: 3)
+        let result = await coordinator.confirmBedtimeDose2(review, wakeMethod: .alarm)
+        guard case .success = result else { return XCTFail("Early entry failed: \(result)") }
+        XCTAssertEqual(repository.dose2Time, dateProvider.now())
+        guard case .blocked = await coordinator.confirmBedtimeDose2(review) else { return XCTFail("Replayed hold") }
+        let events = storage.fetchDoseEvents(sessionId: review.sessionId, sessionDate: review.sessionDate)
+        XCTAssertEqual(events.filter { $0.eventType == "dose2" }.count, 1)
+        XCTAssertFalse(events.contains { $0.eventType == "extra_dose" })
+        let event = try XCTUnwrap(events.first { $0.eventType == "dose2" })
+        let metadata = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try XCTUnwrap(event.metadata).utf8)) as? [String: Any])
+        XCTAssertEqual(metadata["entry_mode"] as? String, "retrospective")
+        XCTAssertEqual(metadata["is_early"] as? Bool, true)
+        XCTAssertNil(metadata["reason"])
+        XCTAssertNil(metadata["reason_notes"])
+        XCTAssertEqual(try storage.nightOutcomeSnapshot(sessionDate: review.sessionDate).record?.answers.wakeMethod, .alarm)
+    }
+
     func testLateBedtimeNowUsesEndOfHoldAndPreservesUnansweredContext() async throws {
         dateProvider.advance(by: 100 * 60)
         let review = try XCTUnwrap(coordinator.prepareBedtimeDose2Review())
@@ -298,7 +342,9 @@ final class DoseActionCoordinatorClockTests: XCTestCase {
             guard case .blocked = await coordinator.confirmBedtimeDose2(review, occurrence: invalid) else { return XCTFail("Invalid time") }
         }
         let review = try XCTUnwrap(coordinator.prepareBedtimeDose2Review())
+        XCTAssertTrue(coordinator.isBedtimeReviewActive(review))
         coordinator.cancelDose2Confirmation()
+        XCTAssertFalse(coordinator.isBedtimeReviewActive(review))
         guard case .blocked = await coordinator.confirmBedtimeDose2(review) else { return XCTFail("Backgrounded") }
         let crossed = try XCTUnwrap(coordinator.prepareBedtimeDose2Review())
         dateProvider.advance(by: 30)
@@ -587,7 +633,7 @@ final class DoseActionCoordinatorClockTests: XCTestCase {
             clock: { now }, timeZoneProvider: { TimeZone(secondsFromGMT: 0)! })
         core.setSessionRepository(repository)
         dateProvider = MutableDateProvider(now)
-        coordinator = DoseActionCoordinator(core: core, alarmService: .shared, dateProvider: dateProvider, sessionRepo: repository)
+        coordinator = try makeCoordinator(for: repository, clock: dateProvider)
         let token = try XCTUnwrap(coordinator.prepareDose1Review())
         let beforePrep = now.addingTimeInterval(-2 * 3600)
         guard case .blocked = await coordinator.confirmDose1(token, occurrence: beforePrep, targetMinutes: 180) else {
@@ -623,7 +669,9 @@ final class DoseActionCoordinatorClockTests: XCTestCase {
         let settings = UserSettingsManager.shared, previous = UserSettingsManager.shared.targetIntervalMinutes
         defer { settings.targetIntervalMinutes = previous }
         let token = try XCTUnwrap(coordinator.prepareDose1Review())
-        _ = await coordinator.confirmDose1(token, occurrence: dose1Time, targetMinutes: 195, remember: true)
+        let result = await coordinator.confirmDose1(token, occurrence: dose1Time, targetMinutes: 195, remember: true)
+        guard case .success = result else { return XCTFail("Expected a verified wake alarm: \(result)") }
+        XCTAssertEqual(wakeAlarm.target, dose1Time.addingTimeInterval(195 * 60))
         XCTAssertEqual(repository.dose1Time, dose1Time)
         XCTAssertEqual(settings.targetIntervalMinutes, 195)
         let event = try XCTUnwrap(storage.fetchDoseEvents(sessionId: repository.activeSessionId, sessionDate: repository.activeSessionDate!).first { $0.eventType == "dose1" })

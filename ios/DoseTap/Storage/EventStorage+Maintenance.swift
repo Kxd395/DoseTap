@@ -60,7 +60,7 @@ extension EventStorage {
         "dashboard_provider_associations", "work_wake_schedule", "work_block_context", "supply_state",
         "daytime_prompt_state", "watch_command_receipts"
     ]
-    /// Migration receipts and sync tombstones are owned by this schema and retained during reset.
+    /// Retain migration receipts. Only sync-capable editions retain pending remote deletions.
     static let nativeStorageTables = Set(resetTables + ["schema_migrations", "cloudkit_tombstones"])
 
     /// Reset source collections atomically; callers may publish only after true.
@@ -101,6 +101,10 @@ extension EventStorage {
                 throw DataResetFailure(stage: "unsupportedSchema", sqliteCode: SQLITE_SCHEMA, rollbackFailed: false)
             }
             for table in Self.resetTables { try execute("DELETE FROM \(table)", at: .delete) }
+            if !keepsCloudDeletionQueue {
+                // An earlier edition or an imported diary can have pending record names.
+                try execute("DELETE FROM cloudkit_tombstones", at: .delete)
+            }
             try execute("COMMIT", at: .commit)
             storageLog.info("Local clinical database reset committed")
             return true
@@ -163,17 +167,15 @@ extension EventStorage {
             storageLog.error("Failed to clear sleep events: database unavailable")
             return false
         }
-        let sql = "DELETE FROM sleep_events"
-        var errMsg: UnsafeMutablePointer<CChar>?
-        let rc = sqlite3_exec(db, sql, nil, nil, &errMsg)
-        if let errMsg {
-            let message = String(cString: errMsg)
-            sqlite3_free(errMsg)
-            storageLog.error("Failed to clear sleep events sqlite=\(rc, privacy: .public) detail=\(message, privacy: .private)")
-            return false
-        }
-        guard rc == SQLITE_OK else {
-            storageLog.error("Failed to clear sleep events sqlite=\(rc, privacy: .public)")
+        do {
+            try withSQLiteTransaction {
+                guard sqlite3_exec(db, "DELETE FROM sleep_events", nil, nil, nil) == SQLITE_OK else {
+                    throw StorageDeleteError.stepFailed("clear sleep events", "Delete failed")
+                }
+                try reconcileOpenWake()
+            }
+        } catch {
+            storageLog.error("Failed to clear sleep events")
             return false
         }
         storageLog.info("All sleep events cleared")
@@ -286,16 +288,52 @@ extension EventStorage {
     }
 
     /// Delete a specific sleep event by ID with optional outbound CloudKit tombstone.
-    public func deleteSleepEvent(id: String, recordCloudKitDeletion: Bool = true) {
+    @discardableResult
+    public func deleteSleepEvent(id: String, recordCloudKitDeletion: Bool) -> Bool {
         do {
-            try deleteRecordByIdOrThrow(
-                table: "sleep_events",
-                id: id,
-                tombstoneRecordType: recordCloudKitDeletion ? "DoseTapSleepEvent" : nil
-            )
+            try withSQLiteTransaction {
+                if recordCloudKitDeletion {
+                    try enqueueCloudKitTombstoneOrThrow(recordType: "DoseTapSleepEvent", recordName: id)
+                }
+                try deleteRecordByIdInCurrentTransactionOrThrow(table: "sleep_events", id: id)
+                guard sqlite3_changes(db) == 1 else {
+                    throw StorageDeleteError.stepFailed("delete sleep event", "Expected one deleted row")
+                }
+                try reconcileOpenWake()
+            }
             storageLog.debug("Sleep event deleted: \(id, privacy: .private)")
+            return true
         } catch {
             storageLog.error("Failed to delete sleep event \(id, privacy: .private): \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// Apply the surviving observations in the same transaction as the edit.
+    /// A deletion can only clear a wake. History edits can also add or move one.
+    func reconcileOpenWake(editedSessionID: String? = nil) throws {
+        let state = loadCurrentSessionState()
+        guard !state.readFailed else { throw ExportReadError.unreadable }
+        guard state.sessionEnd == nil, state.terminalState == nil || state.terminalState == "finalizing_wake",
+              let date = state.sessionDate, let id = state.sessionId ?? state.sessionDate,
+              editedSessionID.map({ $0 == id }) ?? (state.terminalState == "finalizing_wake") else { return }
+        let (wake, checkedIn) = try sessionPresentation(sessionID: id, date: date, since: state.dose1Time)
+        let ending = wake != nil
+        guard !checkedIn, ending != (state.terminalState == "finalizing_wake") else { return }
+        try executeMedicationStatement("""
+            UPDATE current_session SET terminal_state = CASE WHEN ?2 THEN 'finalizing_wake' END, updated_at = CURRENT_TIMESTAMP
+            WHERE id = 1 AND COALESCE(session_id, session_date) = ?1 AND session_end_utc IS NULL
+              AND (terminal_state IS NULL OR terminal_state = 'finalizing_wake')
+            """, at: .update, requireChanges: true) { stmt in
+            sqlite3_bind_text(stmt, 1, id, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_int(stmt, 2, ending ? 1 : 0)
+        }
+        try executeMedicationStatement("""
+            UPDATE sleep_sessions SET terminal_state = CASE WHEN ?2 THEN 'finalizing_wake' END, updated_at = CURRENT_TIMESTAMP
+            WHERE session_id = ?1 AND end_utc IS NULL AND (terminal_state IS NULL OR terminal_state = 'finalizing_wake')
+            """, at: .update, requireChanges: true) { stmt in
+            sqlite3_bind_text(stmt, 1, id, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_int(stmt, 2, ending ? 1 : 0)
         }
     }
 
@@ -409,6 +447,7 @@ extension EventStorage {
     }
 
     func enqueueCloudKitTombstoneOrThrow(recordType: String, recordName: String) throws {
+        guard keepsCloudDeletionQueue else { return }
         let key = "\(recordType):\(recordName)"
         let createdAt = isoFormatter.string(from: Date())
         let sql = """
@@ -428,6 +467,11 @@ extension EventStorage {
         sqlite3_bind_text(stmt, 4, createdAt, -1, SQLITE_TRANSIENT)
         guard sqlite3_step(stmt) == SQLITE_DONE else {
             throw CloudKitTombstoneStoreError.stepFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        // A trigger can ignore an INSERT without a SQLite error. Check this
+        // statement here, only when the product actually uses the queue.
+        guard sqlite3_changes(db) == 1 else {
+            throw CloudKitTombstoneStoreError.stepFailed("The deletion could not be queued.")
         }
     }
 
@@ -551,6 +595,7 @@ extension EventStorage {
                         throw StorageDeleteError.stepFailed("clear sleep event", "Expected one deleted row")
                     }
                 }
+                try reconcileOpenWake()
             }
             return true
         } catch {

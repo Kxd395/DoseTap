@@ -50,7 +50,7 @@ recovery, accessibility and owner acceptance remain distinct from automated test
 ## Bottle tracking extension (DOSETAP-77)
 
 See [local bottle tracking](bottle-tracking.md) for the complete contract.
-Reported receipts default to three unopened bottles, editable from 1–100. Receipt
+Reported receipts require an explicit count from 1 to 100. Receipt
 entry opens nothing. An explicit tracked opening reduces unopened stock and replaces
 the displayed active opening without claiming the previous bottle was empty.
 Undo retains source history and restores stock; legacy openings are never assigned
@@ -72,10 +72,20 @@ receipts, openings and void history. Export's `supplyStateJSON` uses
   and **Tomorrow** actions.
 - **Before running out mode & timezone pinning (D2):** `SupplyReminderDateMode.beforeRunningOut`
   computes the reminder date as `firstShortDay - leadDays` (default 7 days at 9:00 AM,
-  editable) from `SupplyEstimateEngine` and pins `timeZonePolicy = entered-time-zone-v1` so
+  editable). The preview uses the edited lead time. Without a forecast the user
+  can choose a calendar reminder. The calculation takes its first short day from
+  `SupplyEstimateEngine` and pins `timeZonePolicy = entered-time-zone-v1` so
   travel does not shift the call-by reminder. Manually entered dates are never moved later;
   when the current estimate suggests an earlier call-by date, Settings offers **Use earlier
   date**.
+- **Balance corrections and delivery updates.** A confirmed balance recorded after a shelf
+  check for the active bottle starts a new estimate from the time of that balance. The
+  shelf count still determines sealed stock, adjusted for later receipts, openings and
+  losses. Voided balances, preparations and other bottles cannot supersede a shelf check.
+  A delivery alone never creates a dose plan. Without an effective plan, save the stock
+  without creating a call-by date. If an update is requested with an effective plan and
+  dose history cannot be read, report the failure and save neither change. The user can
+  retry or save the delivery alone.
 - **Pharmacy call workflow & follow-up alerts (D3):** User-confirmed states progress explicitly
   (`Call due -> I called -> Delivery expected [date] -> Delivery arrived`) in
   `SupplyRefillWorkflow`. Tapping a notification opens supply management only and never
@@ -85,3 +95,8 @@ receipts, openings and void history. Export's `supplyStateJSON` uses
   not arrived; daytime UI shows **Delivery late · check with pharmacy** once past the
   expected date. Both supply notification identifiers are cleaned up on data reset and never
   touch medication alarm identifiers.
+- Show a follow-up date only after pending-request readback confirms its identifier,
+  purpose, generic message and one-time calendar trigger. Denial, scheduling errors
+  and missing or mismatched requests show **Needs attention** for the follow-up.
+  Preserve the saved workflow and any verified primary reminder or delivered due alert.
+  Pending-request confirmation does not establish delivery.

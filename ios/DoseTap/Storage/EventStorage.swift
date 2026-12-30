@@ -83,6 +83,15 @@ public class EventStorage {
     var databaseInitializationFailure: MedicationStorageInjectedFailure?
     public internal(set) var lastDataResetFailure: DataResetFailure?
     public internal(set) var appliedDatabaseFileProtection: FileProtectionType?
+    #if DOSETAP_IPHONE_ONLY
+    private(set) var excludeLiveDiaryFromBackup = true
+    private(set) var keepsCloudDeletionQueue = false
+    #else
+    private(set) var excludeLiveDiaryFromBackup = false
+    private(set) var keepsCloudDeletionQueue = true
+    #endif
+    private(set) var isRestoreStage = false
+    var databaseFilePolicyFault: ((URL) throws -> Void)?
     
     // ISO8601 formatter for date serialization — reuse shared instance
     var isoFormatter: ISO8601DateFormatter { AppFormatters.iso8601Fractional }
@@ -131,12 +140,31 @@ public class EventStorage {
 
     init(
         dbPath: String,
-        medicationFaultInjector: MedicationStorageFaultInjector?
+        medicationFaultInjector: MedicationStorageFaultInjector?,
+        excludeLiveDiaryFromBackup: Bool? = nil,
+        keepsCloudDeletionQueue: Bool? = nil,
+        recoveryNoticeDefaults: UserDefaults? = nil
     ) {
         self.dbPath = dbPath
         self.medicationFaultInjector = medicationFaultInjector
-        if recoverInterruptedRestoreIfNeeded() { return }
+        #if DEBUG
+        if let excludeLiveDiaryFromBackup { self.excludeLiveDiaryFromBackup = excludeLiveDiaryFromBackup }
+        if let keepsCloudDeletionQueue { self.keepsCloudDeletionQueue = keepsCloudDeletionQueue }
+        #endif
+        // The app delegate can open the Store diary before DoseTapApp.init runs.
+        if let defaults = recoveryNoticeDefaults {
+            DiaryRecoveryNotice.migrateSetupIfNeeded(defaults: defaults)
+        }
+        let completedSetup = recoveryNoticeDefaults?.bool(forKey: SetupWizardService.setupCompletedKey) == true
+        let opening = recoverInterruptedRestoreIfNeeded()
+        guard opening != .handledByRecovery else { return }
         if openDatabase(), createTables() {
+            if let defaults = recoveryNoticeDefaults {
+                DiaryRecoveryNotice.recordOpening(
+                    defaults: defaults, completedSetup: completedSetup, existed: opening == .existing,
+                    opened: databaseInitializationFailure == nil && db != nil
+                )
+            }
             storageLog.info("EventStorage initialized at: \(self.dbPath)")
         }
     }
@@ -144,6 +172,7 @@ public class EventStorage {
     // Validation must not recursively run startup recovery, create a database or lower file protection.
     init(unopenedRestorePath: String) {
         dbPath = unopenedRestorePath
+        isRestoreStage = true
     }
 
     public convenience init(dbPath: String) {
@@ -219,7 +248,12 @@ public class EventStorage {
         }
         #endif
         let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        self.init(dbPath: documentsPath.appendingPathComponent("dosetap_events.sqlite").path)
+        let database = documentsPath.appendingPathComponent("dosetap_events.sqlite")
+        #if DOSETAP_IPHONE_ONLY
+        self.init(dbPath: database.path, medicationFaultInjector: nil, recoveryNoticeDefaults: .standard)
+        #else
+        self.init(dbPath: database.path)
+        #endif
     }
 
     #if DEBUG

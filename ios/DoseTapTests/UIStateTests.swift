@@ -17,6 +17,16 @@ import SwiftUI
 
 @MainActor
 final class UISmokeTests: XCTestCase {
+    func testRecentBottleOpeningRequiresReviewAfterTenSeconds() {
+        let start = ContinuousClock.now
+        let recent = RecentBottleOpening(id: UUID(), savedAt: start)
+        XCTAssertTrue(recent.allowsQuickUndo(at: start))
+        XCTAssertTrue(recent.allowsQuickUndo(at: start.advanced(by: .milliseconds(9_999))))
+        XCTAssertFalse(recent.allowsQuickUndo(at: start.advanced(by: .seconds(10))))
+        XCTAssertFalse(recent.allowsQuickUndo(at: start.advanced(by: .seconds(60))))
+        XCTAssertFalse(recent.allowsQuickUndo(at: start.advanced(by: .seconds(-1))))
+    }
+
     func testCorrectedInWindowTimeOmitsHiddenReasonAndNotes() throws {
         let model = MorningCheckInViewModel(sessionId: "synthetic", sessionDate: "2026-09-10", loadRememberedSettings: false)
         let first = Date(timeIntervalSince1970: 1_800_000_000)
@@ -1119,6 +1129,13 @@ final class DashboardDoseIntegrityMetricTests: XCTestCase {
 // MARK: - UI/UX review fixes (DOSETAP-90, DOSETAP-91, DOSETAP-93)
 
 final class DoseControlCopyTests: XCTestCase {
+    func testLockCancelsAnUnusedReviewButKeepsSaveFailuresUntilClosed() {
+        XCTAssertTrue(DoseReviewLifecycle.dismissOnInactivity(saving: false, error: nil))
+        // Inactive arrives during a save. A failure arrives before background.
+        XCTAssertFalse(DoseReviewLifecycle.dismissOnInactivity(saving: true, error: nil))
+        XCTAssertFalse(DoseReviewLifecycle.dismissOnInactivity(saving: false, error: "Could not save"))
+    }
+
     private let allStatuses: [DoseStatus] = [.noDose1, .dose1TimeUnknown, .beforeWindow, .active, .nearClose, .closed, .completed, .finalizing]
 
     func test_spokenLabelContainsVisibleTitleForEveryStatus() {
@@ -1136,9 +1153,24 @@ final class DoseControlCopyTests: XCTestCase {
 
     func test_waitingStateSaysTapStartsEarlyReviewNotARecord() {
         let copy = DoseControlCopy.primary(status: .beforeWindow, isSkipped: false, hasDose2: false)
-        XCTAssertEqual(copy.title, "Waiting for Dose 2 window")
-        XCTAssertEqual(copy.subtitle, "Tap to review an early Dose 2")
+        let late = DoseControlCopy.primary(status: .closed, isSkipped: false, hasDose2: false)
+        XCTAssertEqual(copy.title, "Review Dose 2")
+        XCTAssertEqual(copy.title, late.title)
+        XCTAssertEqual(copy.subtitle, "Early · Only log a dose already taken")
+        XCTAssertEqual(late.subtitle, "Late · Only log a dose already taken")
         XCTAssertTrue(copy.accessibilityHint.contains("Nothing is recorded unless you confirm"))
+    }
+
+    func testDose2HoldNeedsAllThreeSecondsAndCannotLeaveTheControl() {
+        let hold = Dose2Hold(start: CGPoint(x: 40, y: 20), timestamp: 100)
+        XCTAssertFalse(hold.completed(at: 102.999))
+        XCTAssertFalse(hold.completed(at: .infinity))
+        XCTAssertFalse(Dose2Hold(start: .zero, timestamp: -.infinity).completed(at: 103))
+        XCTAssertTrue(hold.completed(at: 103))
+        let bounds = CGRect(x: 0, y: 0, width: 240, height: 64)
+        XCTAssertTrue(hold.contains(CGPoint(x: 72, y: 20), in: bounds))
+        XCTAssertFalse(hold.contains(CGPoint(x: 73, y: 20), in: bounds))
+        XCTAssertFalse(hold.contains(CGPoint(x: 40, y: -1), in: bounds))
     }
 
     func test_missedDose2OffersCorrection() {
@@ -1822,7 +1854,8 @@ final class MorningOutcomeReasonTests: XCTestCase {
             let firstTime = try XCTUnwrap(review.events.first { $0.eventType == "dose1" }?.timestamp)
             let plan = NightDoseEditPlan(dose1: .taken(at: firstTime, approximate: false, amountMg: nil), dose2: .skipped, reason: "Changed to skip")
             XCTAssertTrue(edSeed.repo.saveNightDoseEditPlan(plan, review: review, surface: "morning_check_in", source: "morning_reconciliation").isCommitted)
-            edVM.reloadAfterDoseEditorSave(feedback: "Updated", using: edSeed.repo)
+            edVM.reloadAfterDoseEditorSave(result: .success(message: "Updated"), using: edSeed.repo)
+            XCTAssertEqual(edVM.doseOrderFeedback?.kind, .success)
             XCTAssertTrue(edVM.showsDose2SkippedReason); XCTAssertEqual(edVM.dose2ReasonNotes, "")
         }
     }

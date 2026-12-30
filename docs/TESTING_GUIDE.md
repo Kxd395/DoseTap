@@ -75,6 +75,10 @@ xcodebuild test \
 
 Use a destination that exists on the machine running the test. Do not change product behavior merely to accommodate a missing simulator runtime.
 
+The hosted DoseTap scheme runs its unit tests serially with XCTest timeouts enabled. The default allowance is 120 seconds per test, the maximum is 240 seconds, and the job limit is 90 minutes. A timeout fails the check.
+
+For dose clock tests, inject both alarm and notification clients and use an isolated defaults suite. Disabling notifications leaves AlarmKit authorization independent. A shared alarm service can wait for a permission prompt on a fresh runner or schedule a real simulator alarm on an authorized one. Verify the wake deadline on the injected client using the simulated dose time. Keep physical alarm delivery checks separate.
+
 Key app suites currently include storage integration, medication transaction failure injection, session repository behavior, export, Apple Health and API adapters, notifications and timeline, UI state, URL routing, and WHOOP decoding. Discover exact file names rather than copying an old list.
 
 UI launches must explicitly select their content-size category. The main UI
@@ -116,6 +120,13 @@ bash tools/check_watch_embedding.sh <built-DoseTap.app> <built-DoseTapStaging.ap
 Core watch protocol, presentation, validator, session-boundary, cooldown, and queue logic are covered in `Tests/DoseCoreTests/` (`swift test` across default, UTC, and `America/New_York` timezones). iPhone WatchConnectivity routing, idempotency, snapshot building, and channel parity are covered in `ios/DoseTapTests/`. watchOS Simulator UI execution and paired physical watch/iPhone acceptance remain separate runtime and physical gates.
 
 ## Documentation and repository guards
+
+For the [version audit gate](../tools/readiness_audit.md), use macOS with full Git history. Test the reader against a disposable Xcode configuration and a fictional audit, then check the current version receipt.
+
+```bash
+python3 -B tools/tests/readiness_audit_test.py
+bash tools/check_readiness_audit.sh
+```
 
 ```bash
 bash tools/doc_lint.sh
@@ -201,7 +212,9 @@ Open gates: <what this run did not prove>
 
 ### iPhone safety and Studio CI
 
-The default per-test timeout is 180 seconds, with a 240-second maximum. The multi-relaunch Dose 2 confirmation/History journey explicitly uses 240 seconds: a hosted run completed its assertions at 184 seconds but exceeded the default. The two build-108 diary journeys that relaunch the app also use 240 seconds: they run first on a freshly booted hosted simulator, where app launches and the first keyboard use wait for the system to settle, and they completed at 188 and 200 seconds. Successful jobs take about 22 minutes, so the job limit is 45 minutes. Other cases retain the default; no assertions or selected cases are skipped. The journey targets the nested native switches and checks selection before saving as well as persistence after restart; the surrounding SwiftUI rows are not reliable tap targets.
+The safety job allows up to 480 seconds for each test and 120 minutes for the job. The export fixture job uses a 180-second default and a 240-second maximum per test. The runner checks for a passing result for every requested method, even when Xcode reports success.
+
+Run first-time setup at standard size and at the largest accessibility size. Check the supply and locked-phone alarm links. With notifications off, scroll to the full warning. Confirm that Continue stays disabled until the risk is acknowledged and that the Privacy & Data heading appears at the top of the next step. Repeat in landscape on a phone with a short viewport. Use a disposable installation and leave the daily diary alone.
 
 `ci-safety-studio.yml` runs the separate `DoseTapUITests` scheme for Dose 1 review without an alarm, Dose 2 cancel/background/explicit save, quick-log availability before each dose, and reset-cleanup warning persistence through setup, background/foreground, and restart, followed by explicit acknowledgment at standard and largest accessibility text sizes. The warning is an app-root panel so reset does not depend on a second modal being presented during confirmation dismissal. `tools/run_ci_iphone_tests.sh` requires each selected test to pass, applies execution timeouts, and retains the result bundle. These simulator checks do not establish signed-device alarm delivery or owner-observed acceptance.
 
@@ -211,6 +224,32 @@ cancellation, the optional wake answer, large text, and separate skipped and
 missed outcomes. Work-night checks cover continuing, changing a single date and
 editing the wake time without recording a dose. A relaunch with the same test
 database must preserve the prior night without inserting the fixture again.
+
+For DOSETAP-128, use a disposable session with Dose 1 recorded 148 minutes
+ago in Night Mode. Verify that releasing after 2.5 seconds shows an interruption
+and that a fresh three-second hold records exactly once. Confirm the record
+survives relaunch without reseeding. Check the same warning layout and
+countdown for Late. Run the coordinator clock tests to verify that crossing
+the boundary while a review is open still blocks stale confirmation.
+The UI runner requests 3.35 seconds for a full press because a requested
+3.0-second touch can arrive slightly short. DoseControlCopyTests checks
+the production elapsed-time comparison directly at 2.999 and 3.000 seconds.
+The app still requires three seconds.
+Rotate a large iPhone to landscape and back during Early review. Keep the
+selected wake answer and require a fresh uninterrupted hold. After retrying
+Dose 1 alarm setup, change to No alarm and verify the result on Tonight.
+Confirm an ordinary Dose 2 entry and check its receipt on Tonight. In the
+separate Extra Dose review, drag off the button and wait more than three
+seconds. Verify interruption, then use a fresh hold and check the extra
+entry receipt without scrolling back. Check Skip in Night Mode. Check the
+warning and confirmation controls in Light, Dark and Night modes. Inject a
+storage read failure during save in an isolated test diary. Verify the
+review still displays the error when Tonight changes to the storage warning.
+On a signed test device, verify
+VoiceOver opens a separate confirmation, Cancel leaves the diary untouched,
+and an interrupted save reports any failure on return. Exercise both
+inactive and background while the save resolves. The error must stay
+visible until closed. An unused confirmation must expire on inactivity.
 
 Each Dose 2 confirmation journey reuses its own isolated diary across launches.
 In the alarm case, the debug simulator exposes a one-time trigger only after
@@ -223,6 +262,21 @@ It uses the existing 240-second History allowance for two cold relaunches.
 At accessibility text sizes the questionnaire uses a scrollable section list.
 To exercise all six standard menu destinations without a follow-up scroll,
 run `DoseTapUITests/DoseTapUITests/testMorningSectionMenuJumps`.
+
+### Weekly work context (DOSETAP-135)
+
+Use a fictional diary. Run `swift test --filter WorkWakeScheduleTests` and
+the iPhone `MorningWorkPlanTests` and `ReportedNightContextTests`. Exercise
+the last shift before a day off, the first shift after it, an overnight shift,
+a dated exception, and a time-zone change between drafting and review.
+An old unfinished session must start with no work answer. A saved check-in
+must still show its original plan when the recurring week changes.
+
+The iPhone safety suite covers Settings, flexible shift hours, the saved plan
+after relaunch, and changing a single check-in. At accessibility sizes verify
+that the calendar opens the scrollable weekday list and the Save button never
+obscures the field being used. A planned shift alone must leave reported day
+type, confirmed attendance, safety answers, doses and alarms unchanged.
 
 The iPhone safety job covers the in-app alarm in Night Mode at standard and maximum text sizes, including blocked Snooze, Stop and large-text review cancellation. Run `DoseTapUITests/AlarmReadabilityUITests` locally for all three themes. The tests check the warning and controls within the alarm scroll area and verify Dose 2 stays pending after restarting without reseeding. Scheduled alarm delivery still needs a physical-device check.
 

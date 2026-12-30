@@ -258,7 +258,7 @@ struct PreSleepLogView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     if existingLog == nil && historyNight == nil {
-                        Button("Skip for tonight") {
+                        Button("Skip") {
                             if hasUnsavedChanges {
                                 pendingDiscardIsSkip = true
                                 showDiscardConfirmation = true
@@ -266,8 +266,8 @@ struct PreSleepLogView: View {
                                 skipForTonight()
                             }
                         }
+                        .accessibilityLabel("Skip for tonight")
                         .font(.subheadline)
-                        .foregroundColor(.secondary)
                     } else {
                         Button("Cancel") {
                             if hasUnsavedChanges {
@@ -284,15 +284,16 @@ struct PreSleepLogView: View {
                 
                 ToolbarItem(placement: .navigationBarTrailing) {
                     if historyNight == nil {
-                    Button {
-                        roomSetupMessage = loadLastAnswers()
-                        showMoreDetails = true
-                        roomSetupReveal += 1
-                        currentCard = 2
-                    } label: {
-                        Text("Use room setup")
-                            .font(.subheadline)
-                    }
+                        Button {
+                            roomSetupMessage = loadLastAnswers()
+                            showMoreDetails = true
+                            roomSetupReveal += 1
+                            currentCard = 2
+                        } label: {
+                            Label("Use room setup", systemImage: "bed.double")
+                                .labelStyle(.iconOnly)
+                        }
+                        .accessibilityHint("Load your previous room settings")
                     }
                 }
             }

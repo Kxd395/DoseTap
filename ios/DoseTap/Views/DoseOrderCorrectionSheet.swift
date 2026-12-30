@@ -7,7 +7,7 @@ struct DoseOrderCorrectionButton: View {
     var surface: String = "morning_check_in"
     var source: String = "morning_reconciliation"
     var style: ButtonPresentation = .prominent
-    let onSaved: (String) -> Void
+    let onSaved: (DoseActionCoordinator.ActionResult) -> Void
     @State private var showingCorrection = false
 
     enum ButtonPresentation {
@@ -27,9 +27,9 @@ struct DoseOrderCorrectionButton: View {
                         original: original,
                         surface: surface,
                         source: source
-                    ) { message in
+                    ) { result in
                         showingCorrection = false
-                        onSaved(message)
+                        onSaved(result)
                     }
                     .nightModePresentation()
                 }
@@ -66,7 +66,7 @@ private struct DoseOrderCorrectionSheet: View {
     let original: DoseCore.StoredDoseEvent
     let surface: String
     let source: String
-    let onSaved: (String) -> Void
+    let onSaved: (DoseActionCoordinator.ActionResult) -> Void
 
     @State private var firstTime: Date?
     @State private var adjustDose2 = false
@@ -81,7 +81,7 @@ private struct DoseOrderCorrectionSheet: View {
         original: DoseCore.StoredDoseEvent,
         surface: String,
         source: String,
-        onSaved: @escaping (String) -> Void
+        onSaved: @escaping (DoseActionCoordinator.ActionResult) -> Void
     ) {
         self.review = review
         self.original = original
@@ -365,7 +365,7 @@ private struct DoseOrderCorrectionSheet: View {
             )
             saving = false
             switch result {
-            case .success(let message), .attentionRequired(let message): onSaved(message)
+            case .success, .attentionRequired: onSaved(result)
             case .blocked(let message), .retryRequired(let message): error = message
             case .needsConfirm: error = "Review both doses before saving."
             }

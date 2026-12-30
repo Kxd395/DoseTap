@@ -4,22 +4,30 @@ import DoseCore
 // MARK: - Dose Timing Card
 struct DoseTimingCard: View {
     let sessionKey: String
+    var reviewedEvents: [DoseCore.StoredDoseEvent]? = nil
     @ObservedObject private var sessionRepo = SessionRepository.shared
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var row: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout())
+    }
 
     var body: some View {
-        let history = try? sessionRepo.historySnapshot(sessionDate: sessionKey)
-        let events = history?.events ?? []
+        let events = reviewedEvents ?? (try? sessionRepo.historySnapshot(sessionDate: sessionKey).events) ?? []
         let doses = NightDoseMeasurements(events)
         let hasDose1Skipped = events.contains { CanonicalDoseEventType(canonicalizing: $0.eventType) == .dose1Skipped }
         let unknown = doses.first?.hasUnknownOccurrenceTime == true || doses.second?.hasUnknownOccurrenceTime == true
         let interval = doses.exactFirst.flatMap { first in doses.exactSecond.map { $0.timeIntervalSince(first) } }
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("💊 Dose Timing")
+            row {
+                Label("Dose timing", systemImage: "pills.fill")
                     .font(.headline)
-                Spacer()
+                if !typeSize.isAccessibilitySize { Spacer() }
                 statusBadge(doses, skippedFirst: hasDose1Skipped, interval: interval, unknown: unknown)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             VStack(spacing: 8) {
                 if hasDose1Skipped {
@@ -34,20 +42,20 @@ struct DoseTimingCard: View {
 
                 if let interval, interval.isFinite, interval > 0 {
                     Divider()
-                    HStack {
+                    row {
                         Text("Interval")
                             .foregroundStyle(.secondary)
-                        Spacer()
+                        if !typeSize.isAccessibilitySize { Spacer() }
                         Text(formatInterval(interval))
                             .font(.headline)
                             .foregroundStyle(intervalColor(interval))
                     }
                 } else if doses.completed && interval == nil {
                     Divider()
-                    HStack {
+                    row {
                         Text("Interval")
                             .foregroundStyle(.secondary)
-                        Spacer()
+                        if !typeSize.isAccessibilitySize { Spacer() }
                         Text(unknown ? "Time unknown" : "Approximate time")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
@@ -56,7 +64,7 @@ struct DoseTimingCard: View {
             }
         }
         .padding()
-        .background(Color(.systemBackground))
+        .background(Color(.secondarySystemGroupedBackground))
         .cornerRadius(12)
         .shadow(radius: 2)
     }
@@ -114,14 +122,19 @@ struct DoseTimeRow: View {
     let icon: String
     var skipped: Bool = false
     var report: DoseCore.StoredDoseEvent? = nil
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack {
-            Image(systemName: icon)
-                .foregroundStyle(skipped ? .orange : .blue)
-            Text(label)
-                .foregroundStyle(.secondary)
-            Spacer()
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout())
+        layout {
+            Label {
+                Text(label).foregroundStyle(.secondary)
+            } icon: {
+                Image(systemName: icon).foregroundStyle(skipped ? .orange : Color.accentColor)
+            }
+            if !typeSize.isAccessibilitySize { Spacer() }
             if skipped {
                 Text("Skipped")
                     .foregroundStyle(.orange)
@@ -133,10 +146,12 @@ struct DoseTimeRow: View {
                 Text(time, style: .time)
                     .font(.headline)
             } else {
-                Text("—")
-                    .foregroundStyle(.gray)
+                Text("Not recorded")
+                    .foregroundStyle(.secondary)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }
 

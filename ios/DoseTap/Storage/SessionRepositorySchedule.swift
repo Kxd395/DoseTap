@@ -243,10 +243,19 @@ extension SessionRepository {
     public func savePreSleepLog(
         answers: PreSleepLogAnswers,
         completionState: String = "complete",
-        existingLog: StoredPreSleepLog? = nil
+        existingLog: StoredPreSleepLog? = nil,
+        upcomingNight: String? = nil
     ) throws -> StoredPreSleepLog {
         let now = clock()
         let sessionKey = existingLog?.sessionId ?? preSleepLogSessionKey(for: now)
+        if let upcomingNight {
+            guard !lastStorageReadFailed, activeSessionId == nil,
+                  sessionKey == upcomingNight, preSleepLogSessionKey(for: now) == upcomingNight,
+                  let review = closedNightReview(), review.sessionDate < upcomingNight else {
+                throw EventStorage.PreSleepLogStoreError.prepareFailed(
+                    "The night changed. Return to Tonight and review the pre-sleep date.")
+            }
+        }
 
         // Diagnostic logging: Pre-sleep started (Tier 2) - log on first save, not edits
         if existingLog == nil {

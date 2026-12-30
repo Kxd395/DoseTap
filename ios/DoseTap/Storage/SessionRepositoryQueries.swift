@@ -48,18 +48,19 @@ extension SessionRepository {
     /// A dose timestamp has no stored timezone in a legacy backup. Never inherit
     /// another session's offset or infer the original zone from today's device.
     func sessionPresentation(sessionID: String, date: String) throws -> (Date?, Bool) {
-        let source = try exportSourceSnapshot(sessionDate: date)
-        let unambiguous = !source.identityResolution.isRawOnly
-        func belongs(_ id: String?) -> Bool {
-            id == sessionID || (unambiguous && (id == nil || id == date))
-        }
-        let wakes = try eventExportRecords(sessionDate: date).filter {
-            $0.sourceTable == "sleep_events" && belongs($0.sessionId) && normalizeStoredEventType($0.eventType) == "wake_final"
-        }
-        let checkedIn = source.records.contains {
-            $0.sourceTable == "morning_checkins" && belongs($0.columns["session_id"]?.text)
-        }
-        return (wakes.map(\.timestampUTC).max(), checkedIn)
+        try storage.sessionPresentation(sessionID: sessionID, date: date, since: dose1Time)
+    }
+
+    /// A documented unknown time is only a sort key. Missing or conflicting rows do not qualify.
+    func canFinalizeWithWake(at wake: Date) -> Bool {
+        guard let first = dose1Time else { return true }
+        return wake >= first || EventStorage.isUnknownFirstDoseAnchor(first, in: checkedActiveDoseEvents)
+    }
+
+    /// A wake logged before a later Dose 1 does not end that dose's reminders.
+    var finalWakeForDose1: Date? {
+        guard dose1Time != nil, let wakeFinalTime, canFinalizeWithWake(at: wakeFinalTime) else { return nil }
+        return wakeFinalTime
     }
 
     /// A read failure is not an empty night. Require the projection and ledger
@@ -70,7 +71,7 @@ extension SessionRepository {
             throw ExportReadError.unreadable
         }
         guard snapshot.sessionEnd == nil, snapshot.terminalState == nil, snapshot.dose2Time == nil,
-              !snapshot.dose2Skipped, wakeFinalTime == nil, !checkInCompleted, let first = snapshot.dose1Time else { return nil }
+              !snapshot.dose2Skipped, finalWakeForDose1 == nil, !checkInCompleted, let first = snapshot.dose1Time else { return nil }
         guard let id = activeSessionId, let date = activeSessionDate, (snapshot.sessionId ?? snapshot.sessionDate) == id,
               snapshot.sessionDate == date, dose1Time == first, snapshot.snoozeCount == snoozeCount,
               dose2Time == nil, !dose2Skipped else { throw ExportReadError.unreadable }

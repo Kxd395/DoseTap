@@ -277,11 +277,29 @@ extension EventStorage {
 
     @discardableResult
     public func saveMorningCheckIn(_ checkIn: StoredMorningCheckIn, forSession sessionDate: String? = nil) -> Bool {
+        saveMorningCheckIn(checkIn, forSession: sessionDate, closedNight: nil)
+    }
+
+    func saveMorningCheckIn(_ checkIn: StoredMorningCheckIn, forSession sessionDate: String?,
+                            closedNight: ClosedNightReview?) -> Bool {
         let effectiveSessionDate = sessionDate ?? currentSessionDate()
 
         do {
             try withSQLiteTransaction {
-                try saveMorningCheckInRowOrThrow(checkIn, sessionDate: effectiveSessionDate)
+                if let review = closedNight {
+                    let snapshot = loadCurrentSessionState()
+                    guard !snapshot.readFailed, snapshot.sessionEnd != nil,
+                          snapshot.sessionId == review.id, snapshot.sessionDate == review.sessionDate,
+                          checkIn.sessionId == review.id, effectiveSessionDate == review.sessionDate,
+                          review.checkIn == nil || review.checkIn?.id == checkIn.id,
+                          let terminal = snapshot.terminalState,
+                          ["incomplete_missed_checkin", "incomplete_prep_rollover", "checkin_completed"].contains(terminal),
+                          let linked = try linkedClosedNight(history: historySnapshot(sessionDate: effectiveSessionDate),
+                                                             terminal: terminal),
+                          linked.matches(review) else { throw MedicationReadError.incomplete }
+                }
+                try saveMorningCheckInRowOrThrow(checkIn, sessionDate: effectiveSessionDate,
+                                                 replacing: closedNight == nil || closedNight?.checkIn != nil)
                 try upsertCheckInSubmissionOrThrow(
                     sourceRecordId: checkIn.id,
                     sessionId: checkIn.sessionId,
@@ -292,6 +310,24 @@ extension EventStorage {
                     responsesByQuestionID: morningResponsesByQuestionID(checkIn)
                 )
                 try replaceMorningCheckInSymptomEventsInCurrentTransaction(checkIn, sessionDate: effectiveSessionDate)
+                if let review = closedNight {
+                    // Keep both original end times. A failure in either update
+                    // rolls back the morning answers and symptoms as well.
+                    for sql in [
+                        "UPDATE current_session SET terminal_state='checkin_completed', updated_at=CURRENT_TIMESTAMP WHERE id=1 AND session_id=?1 AND session_date=?2 AND session_end_utc IS NOT NULL",
+                        "UPDATE sleep_sessions SET terminal_state='checkin_completed', updated_at=CURRENT_TIMESTAMP WHERE session_id=?1 AND session_date=?2 AND end_utc IS NOT NULL"
+                    ] {
+                        try executeMedicationStatement(sql, at: .update, requireChanges: true) { statement in
+                            sqlite3_bind_text(statement, 1, review.id, -1, SQLITE_TRANSIENT)
+                            sqlite3_bind_text(statement, 2, review.sessionDate, -1, SQLITE_TRANSIENT)
+                        }
+                    }
+                    let evidence = try medicationEvidenceInTransaction(for: review.sessionDate)
+                    guard evidence.isVerifiedMorningClosed, evidence.snapshot.sessionId == review.id,
+                          let saved = try linkedClosedNight(history: historySnapshot(sessionDate: review.sessionDate),
+                                                            terminal: "checkin_completed"),
+                          saved.checkIn?.id == checkIn.id else { throw MedicationReadError.incomplete }
+                }
             }
             storageLog.debug("Morning check-in saved: \(checkIn.id)")
             return true

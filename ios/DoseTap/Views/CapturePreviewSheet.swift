@@ -1,6 +1,7 @@
 import Photos
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct CapturePreviewSheet: View {
     let title: String
@@ -34,8 +35,14 @@ struct CapturePreviewSheet: View {
                     }
 
                     actionButton(title: "Copy", systemImage: "doc.on.doc") {
-                        UIPasteboard.general.image = image
-                        feedbackMessage = "Copied to clipboard."
+                        guard let png = image.pngData() else {
+                            feedbackMessage = "Could not copy this image."
+                            return
+                        }
+                        UIPasteboard.general.setItems([[UTType.png.identifier: png]], options: [
+                            .localOnly: true, .expirationDate: Date().addingTimeInterval(300)
+                        ])
+                        feedbackMessage = "Copied on this iPhone for five minutes."
                     }
 
                     actionButton(title: isSaving ? "Saving…" : "Save", systemImage: "photo.on.rectangle") {

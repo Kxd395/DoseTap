@@ -7,6 +7,9 @@ output="${2:?An output directory is required}"
 case "$mode" in
   safety)
     scheme=DoseTapUITests
+    # The multi-screen work-schedule journeys exceed three minutes on hosted Macs.
+    default_time=480
+    max_time=480
     tests=(
       DoseTapUITests/DoseTapUITests/testDose1ReviewNoAlarm
       DoseTapUITests/DoseTapUITests/testDose2ConfirmationCancelBackgroundAndExplicitSave
@@ -20,11 +23,27 @@ case "$mode" in
       DoseTapUITests/DoseTapUITests/testBedtimeLateCancelAndMissed
       DoseTapUITests/DoseTapUITests/testBedtimeLateLargeText
       DoseTapUITests/DoseTapUITests/testBedtimeEarlyHoldAndBackgroundCancellation
+      DoseTapUITests/DoseTapUITests/testBedtimeNearEarlyNowWithoutWakeAnswer
+      DoseTapUITests/DoseTapUITests/testBedtimeNearEarlyHoldPersistsAfterRelaunch
+      DoseTapUITests/DoseTapUITests/testBedtimeInWindowReceiptAndExtraHoldCancellation
       DoseTapUITests/DoseTapUITests/testBedtimeSkipConfirmOrCancelWithoutReason
       DoseTapUITests/DoseTapUITests/testWorkWarningContinueKeepsNightAndHidesCompletedAlarm
       DoseTapUITests/DoseTapUITests/testWorkWarningNonworkingExceptionDoesNotRecordDose
       DoseTapUITests/DoseTapUITests/testWorkWarningWakeEditorKeepsSaveVisibleAndDosePending
       DoseTapUITests/DoseTapUITests/testExpiredSessionLaunchDoesNotReenterRepository
+      DoseTapUITests/DoseTapUITests/testMissedMorningRestoresTonightWithoutNewDose
+      DoseTapUITests/DoseTapUITests/testMissedMorningWorkPlan
+      DoseTapUITests/DoseTapUITests/testMissedMorningWorkPlanLargeText
+      DoseTapUITests/DoseTapUITests/testMissedMorningWorkShiftHours
+      DoseTapUITests/DoseTapUITests/testMissedMorningWorkShiftHoursLargeText
+      DoseTapUITests/DoseTapUITests/testWeeklyScheduleSaveReopen
+      DoseTapUITests/DoseTapUITests/testWeeklyScheduleLargeText
+      DoseTapUITests/DoseTapUITests/testFirstRunReminderLargeText
+      DoseTapUITests/DoseTapUITests/testFirstRunReminderLandscape
+      DoseTapUITests/DoseTapUITests/testFirstRunSupplyAndAlarm
+      DoseTapUITests/DoseTapUITests/testSupplyTrackedQuantityLargeText
+      DoseTapUITests/DoseTapUITests/testSupplyTrackedPartialOpeningXXXL
+      DoseTapUITests/DoseTapUITests/testHistoryManualQuestionnairesCancelSaveEditAndRestart
       DoseTapUITests/DoseTapUITests/testQuickLogAvailabilityBeforeDose1
       DoseTapUITests/DoseTapUITests/testQuickLogAvailabilityBeforeDose2
       DoseTapUITests/DoseTapUITests/testResetCleanupWarningSurvivesSetupAndRelaunch
@@ -35,6 +54,8 @@ case "$mode" in
     ) ;;
   exports)
     scheme=DoseTap
+    default_time=180
+    max_time=240
     tests=(
       DoseTapTests/Build108UpgradeExportTests/testManualAndScheduledExportsFromBuild108Database
       DoseTapTests/ExportIntegrityTests/test_studioExport_preservesCheckInPayloadsAndInventoryRows
@@ -78,7 +99,7 @@ for test in "${tests[@]}"; do args+=("-only-testing:$test"); done
 DT_SCHEME="$scheme" tools/dt-test all "${args[@]}" \
   -derivedDataPath "$output/DerivedData" -resultBundlePath "$output/tests.xcresult" \
   -parallel-testing-enabled NO -test-timeouts-enabled YES \
-  -default-test-execution-time-allowance 180 -maximum-test-execution-time-allowance 240 \
+  -default-test-execution-time-allowance "$default_time" -maximum-test-execution-time-allowance "$max_time" \
   CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" 2>&1 | tee "$output/tests.log"
 for test in "${tests[@]}"; do
   method="${test##*/}"

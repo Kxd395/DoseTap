@@ -91,8 +91,8 @@ struct HistoryRecordsEditor: View {
                             surface: "history_editor",
                             source: "history_user_review",
                             style: .bordered
-                        ) { message in
-                            feedback = message
+                        ) { result in
+                            feedback = DoseActionResultPresentation(result: result).feedback?.message
                             load()
                             resetDraft()
                             onCommitted()
@@ -251,8 +251,8 @@ struct HistoryRecordsEditor: View {
                     sessionDate: sessionDate,
                     surface: "history_editor",
                     source: "history_user_review"
-                ) { message in
-                    feedback = message
+                ) { result in
+                    feedback = DoseActionResultPresentation(result: result).feedback?.message
                     load()
                     resetDraft()
                     onCommitted()
@@ -263,9 +263,15 @@ struct HistoryRecordsEditor: View {
                 Button("Cancel", role: .cancel) { removing = false }
                 Button(removing ? "Confirm Removal" : "Confirm Save", role: removing ? .destructive : nil) { save() }
             } message: {
-                Text(removing
+                let prompt = removing
                     ? "Remove this erroneous \(label(eventType)) record? \(isDose ? "Its original contents will remain in correction history. This does not mark a dose skipped." : "This sleep event will be deleted.")"
-                    : "Save \(label(eventType)) for \(selectedTime.formatted(date: .abbreviated, time: .shortened)) in treatment night \(sessionDate)? This records the past; it is not a dosing instruction.")
+                    : "Save \(label(eventType)) for \(selectedTime.formatted(date: .abbreviated, time: .shortened)) in treatment night \(sessionDate)? This records a past event. Follow your prescribed instructions."
+                if let review, review.sessionId == repo.activeSessionId, repo.dose1Time != nil,
+                   EventType.editsFinalWake(eventType, replacing: selectedSleep?.eventType) {
+                    Text(prompt + " A final wake at or after Dose 1 tells DoseTap to cancel this night's Dose 2 alerts. If you remove the wake, check reminders in Tonight.")
+                } else {
+                    Text(prompt)
+                }
             }
         }
     }
@@ -336,9 +342,8 @@ struct HistoryRecordsEditor: View {
             if doseChange {
                 result = await container.doseCoordinator.saveHistoryDoseChange(mutation, review: review, confirmed: true, warningConfirmed: true)
             } else {
-                let saved = repo.applyHistorySleepEvent(id: id, eventType: type, timestamp: time,
+                result = await container.doseCoordinator.saveHistorySleepEvent(id: id, eventType: type, timestamp: time,
                     notes: notes, review: review, original: originalSleep, remove: shouldRemove, confirmed: true)
-                result = saved.isCommitted ? .success(message: "History event saved") : .retryRequired(message: saved.failure?.detail ?? "History was not saved")
             }
             saving = false
             switch result {

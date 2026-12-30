@@ -102,6 +102,8 @@ Choose the smallest sufficient set, but do not skip a required touched-area gate
 - Behavior or contract changes: `bash tools/ssot_check.sh`.
 - SwiftPM or `DoseCore` changes: `swift build -q` and `swift test -q`.
 - App-facing changes: `bash tools/check_app_version.sh`.
+- Version or build changes require a [fresh readiness audit and independent review](tools/readiness_audit.md). Run `bash tools/check_readiness_audit.sh` before tagging.
+- Readiness gate changes require `python3 -B tools/tests/readiness_audit_test.py` and the version receipt check.
 - Changes under `ios/DoseTap/`, `ios/Core/`, `ios/DoseTapTests/`, or the Xcode project: build the `DoseTap` scheme for an iOS Simulator with code signing disabled.
 - Targeted Xcode tests: run when they directly cover the touched behavior.
 - User-facing UI: obtain an available-simulator proof signal; keep signed-device and owner-observed gates separate.
