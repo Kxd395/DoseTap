@@ -14,16 +14,13 @@ struct CompactDoseButton: View {
     /// button in `.finalizing` state.
     var showMorningCheckIn: Binding<Bool>? = nil
     @State private var dose1Review: DoseActionCoordinator.Dose1Review?
-    @State private var dose2Confirmation: DoseActionCoordinator.Dose2Confirmation?
-    @State private var bedtimeReview: DoseActionCoordinator.BedtimeDose2Review?
-    @State private var deferredBedtimeReview: DoseActionCoordinator.BedtimeDose2Review?
+    @Binding var dose2Confirmation: DoseActionCoordinator.Dose2Confirmation?
+    @Binding var bedtimeReview: DoseActionCoordinator.BedtimeDose2Review?
     @State private var actionFeedback: DoseActionFeedback?
     @State private var clearFeedbackTask: Task<Void, Never>?
     
     /// Centralized coordinator for all dose actions.
     var coordinator: DoseActionCoordinator
-    // The primary action disappears when the entry commits. Tonight owns its receipt.
-    let onDose2Committed: (DoseActionCoordinator.ActionResult) -> Void
     
     private let windowOpenMinutes: Double = 150
     
@@ -66,7 +63,7 @@ struct CompactDoseButton: View {
                             .font(.caption.weight(.medium))
                     }
                 }
-                .foregroundColor(primaryButtonTextColor)
+                .foregroundStyle(primaryButtonTextColor)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
                 // Grows with Dynamic Type; never shorter than the 44pt HIG minimum.
@@ -85,30 +82,6 @@ struct CompactDoseButton: View {
             .padding(.horizontal)
             .sheet(item: $dose1Review) { review in
                 Dose1ReviewSheet(review: review, coordinator: coordinator, onCommitted: handleActionResult)
-                    .nightModePresentation()
-            }
-            .sheet(item: $dose2Confirmation, onDismiss: {
-                if let pending = deferredBedtimeReview {
-                    deferredBedtimeReview = nil
-                    bedtimeReview = pending
-                }
-            }) { confirmation in
-                Dose2RecordConfirmationSheet(
-                    confirmation: confirmation,
-                    coordinator: coordinator,
-                    onCommitted: onDose2Committed,
-                    onSwitchToOutsideWindow: { selectedDate, wake in
-                        if let review = coordinator.transitionToOutsideWindowReview(from: confirmation, occurrence: selectedDate, wakeMethod: wake) {
-                            deferredBedtimeReview = review
-                        } else {
-                            handleActionResult(.blocked(reason: "The session changed. Reopen Record Dose 2 to review it."))
-                        }
-                    }
-                )
-                .nightModePresentation()
-            }
-            .sheet(item: $bedtimeReview) { review in
-                BedtimeDose2Sheet(review: review, coordinator: coordinator, onCommitted: onDose2Committed)
                     .nightModePresentation()
             }
 
@@ -279,7 +252,7 @@ struct CompactDoseButton: View {
 
     private var primaryButtonTextColor: Color {
         switch core.currentStatus {
-        case .active, .nearClose, .finalizing, .beforeWindow, .closed:
+        case .noDose1, .active, .nearClose, .finalizing, .beforeWindow, .closed:
             return .black
         case .dose1TimeUnknown:
             // White on system gray is below 3:1; use the primary label color.
@@ -292,7 +265,7 @@ struct CompactDoseButton: View {
     private var primaryButtonColor: Color {
         let theme = themeManager.currentTheme
         switch core.currentStatus {
-        case .noDose1: return theme == .night ? theme.buttonBackground : .blue
+        case .noDose1: return theme.reviewActionColor
         case .dose1TimeUnknown: return Color(.systemGray4)
         case .beforeWindow, .closed: return .orange
         case .active: return theme == .night ? theme.successColor : .green

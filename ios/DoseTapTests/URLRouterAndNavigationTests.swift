@@ -327,7 +327,9 @@ final class URLRouterTests: XCTestCase {
         XCTAssertEqual(router.selectedTab, .tonight)
         let review = try XCTUnwrap(router.dose1Review)
         XCTAssertNil(SessionRepository.shared.dose1Time)
+        XCTAssertTrue(coordinator.isDose1ReviewActive(review))
         coordinator.cancelDose1Review(review)
+        XCTAssertFalse(coordinator.isDose1ReviewActive(review))
         guard case .blocked = await coordinator.confirmDose1(review, targetMinutes: 165) else {
             return XCTFail("Dismissed deep-link review cannot record medication")
         }

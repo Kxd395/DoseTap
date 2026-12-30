@@ -93,6 +93,10 @@ final class DoseActionCoordinator: ObservableObject {
         return review
     }
 
+    func isDose1ReviewActive(_ review: Dose1Review) -> Bool {
+        pendingDose1Review == review
+    }
+
     func cancelDose1Review(_ review: Dose1Review? = nil) {
         if review == nil || pendingDose1Review == review {
             pendingDose1Review = nil
@@ -870,6 +874,10 @@ final class DoseActionCoordinator: ObservableObject {
         pendingBedtimeReview = review
         pendingDose2Confirmation = nil
         return review
+    }
+
+    func isBedtimeReviewActive(_ review: BedtimeDose2Review) -> Bool {
+        pendingBedtimeReview == review
     }
 
     func cancelBedtimeDose2Review(_ review: BedtimeDose2Review) {

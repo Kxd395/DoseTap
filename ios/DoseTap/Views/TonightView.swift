@@ -191,6 +191,10 @@ struct LegacyTonightView: View {
     @State private var showPreSleepLog = false
     @State private var showMedications = false
     @State private var showExtraDoseWarning = false  // For second dose 2 attempt
+    // Keep the sheets and their result alive when the primary button disappears.
+    @State private var dose2Confirmation: DoseActionCoordinator.Dose2Confirmation?
+    @State private var bedtimeReview: DoseActionCoordinator.BedtimeDose2Review?
+    @State private var deferredBedtimeReview: DoseActionCoordinator.BedtimeDose2Review?
     @State private var extraDoseConfirmation: DoseActionCoordinator.ExtraDoseConfirmation?
     @State private var showEditTonightDoses = false
     @State private var overrideFeedback: DoseActionFeedback?
@@ -520,8 +524,9 @@ struct LegacyTonightView: View {
                         sessionRepo: sessionRepo,
                         showExtraDoseWarning: $showExtraDoseWarning,
                         showMorningCheckIn: $showMorningCheckIn,
-                        coordinator: coordinator,
-                        onDose2Committed: handleOverrideActionResult
+                        dose2Confirmation: $dose2Confirmation,
+                        bedtimeReview: $bedtimeReview,
+                        coordinator: coordinator
                     )
                 }
 
@@ -578,8 +583,9 @@ struct LegacyTonightView: View {
                                 sessionRepo: sessionRepo,
                                 showExtraDoseWarning: $showExtraDoseWarning,
                                 showMorningCheckIn: $showMorningCheckIn,
-                                coordinator: coordinator,
-                                onDose2Committed: handleOverrideActionResult
+                                dose2Confirmation: $dose2Confirmation,
+                                bedtimeReview: $bedtimeReview,
+                                coordinator: coordinator
                             )
                         }
 
@@ -672,6 +678,32 @@ struct LegacyTonightView: View {
                 showExtraDoseWarning = false
                 extraDoseConfirmation = coordinator.prepareExtraDoseConfirmation(surface: .tonightButton)
             }
+        }
+        .sheet(item: $dose2Confirmation, onDismiss: {
+            if let pending = deferredBedtimeReview {
+                deferredBedtimeReview = nil
+                if coordinator.isBedtimeReviewActive(pending) {
+                    bedtimeReview = pending
+                }
+            }
+        }) { confirmation in
+            Dose2RecordConfirmationSheet(
+                confirmation: confirmation,
+                coordinator: coordinator,
+                onCommitted: handleOverrideActionResult,
+                onSwitchToOutsideWindow: { selectedDate, wake in
+                    if let review = coordinator.transitionToOutsideWindowReview(from: confirmation, occurrence: selectedDate, wakeMethod: wake) {
+                        deferredBedtimeReview = review
+                    } else {
+                        handleOverrideActionResult(.blocked(reason: "The session changed. Reopen Record Dose 2 to review it."))
+                    }
+                }
+            )
+            .nightModePresentation()
+        }
+        .sheet(item: $bedtimeReview) { review in
+            BedtimeDose2Sheet(review: review, coordinator: coordinator, onCommitted: handleOverrideActionResult)
+                .nightModePresentation()
         }
         .sheet(item: $extraDoseConfirmation) { confirmation in
             ExtraDoseRecordSheet(
@@ -1118,6 +1150,7 @@ struct TonightEventsSheet: View {
                     } label: {
                         Image(systemName: "plus")
                     }
+                    .accessibilityLabel("Add event")
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Done") {

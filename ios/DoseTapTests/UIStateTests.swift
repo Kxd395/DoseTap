@@ -1129,6 +1129,13 @@ final class DashboardDoseIntegrityMetricTests: XCTestCase {
 // MARK: - UI/UX review fixes (DOSETAP-90, DOSETAP-91, DOSETAP-93)
 
 final class DoseControlCopyTests: XCTestCase {
+    func testLockCancelsAnUnusedReviewButKeepsSaveFailuresUntilClosed() {
+        XCTAssertTrue(DoseReviewLifecycle.dismissOnInactivity(saving: false, error: nil))
+        // Inactive arrives during a save. A failure arrives before background.
+        XCTAssertFalse(DoseReviewLifecycle.dismissOnInactivity(saving: true, error: nil))
+        XCTAssertFalse(DoseReviewLifecycle.dismissOnInactivity(saving: false, error: "Could not save"))
+    }
+
     private let allStatuses: [DoseStatus] = [.noDose1, .dose1TimeUnknown, .beforeWindow, .active, .nearClose, .closed, .completed, .finalizing]
 
     func test_spokenLabelContainsVisibleTitleForEveryStatus() {

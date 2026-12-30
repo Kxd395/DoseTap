@@ -63,6 +63,9 @@ enum AppTheme: String, CaseIterable, Identifiable {
         }
     }
     
+    // Black text stays readable after the red Night Mode filter.
+    var reviewActionColor: Color { self == .night ? .orange : accentColor }
+
     var buttonBackground: Color {
         switch self {
         case .light: return accentColor
@@ -346,6 +349,17 @@ struct NightModePresentation: ViewModifier {
             .preferredColorScheme(themeManager.currentTheme.resolvedColorScheme)
             .accentColor(themeManager.currentTheme.accentColor)
             .applyNightModeFilter(themeManager.currentTheme)
+    }
+}
+
+struct DoseReviewPrimaryAction: ViewModifier {
+    @EnvironmentObject private var theme: ThemeManager
+
+    func body(content: Content) -> some View {
+        content
+            .buttonStyle(.borderedProminent)
+            .tint(theme.currentTheme.reviewActionColor)
+            .foregroundStyle(.black)
     }
 }
 

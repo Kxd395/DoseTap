@@ -162,7 +162,7 @@ struct Dose1ReviewSheet: View {
                         Text(retrySave ? "Retry saving Dose 1" : (noAlarm ? "Confirm Dose 1 taken · No alarm" : "Confirm Dose 1 taken & set alarm"))
                             .multilineTextAlignment(.center).frame(maxWidth: .infinity, minHeight: 44)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .modifier(DoseReviewPrimaryAction())
                     .accessibilityIdentifier("dose1-confirm-record")
                     .disabled(busy || (attemptedTime != nil && !retrySave))
                     }
@@ -179,13 +179,21 @@ struct Dose1ReviewSheet: View {
             }
         }
         .interactiveDismissDisabled(busy)
+        .onAppear {
+            // A URL may have queued the sheet before the phone locked.
+            if !committed && !busy && message == nil && !coordinator.isDose1ReviewActive(review) {
+                dismiss()
+            }
+        }
         .onDisappear {
             coordinator.cancelDose1Review(review)
         }
         .onChange(of: scenePhase) { phase in
             if phase != .active {
                 coordinator.cancelDose1Review()
-                if !committed && !busy { dismiss() }
+                if !committed && DoseReviewLifecycle.dismissOnInactivity(saving: busy, error: message) {
+                    dismiss()
+                }
             }
         }
     }

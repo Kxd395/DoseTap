@@ -1971,11 +1971,18 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(hold.waitForNonExistence(timeout: 5))
     }
 
+    // XCTest can deliver a requested 3.0s press just short of three seconds.
+    // Allow dispatch jitter in the UI journeys. DoseControlCopyTests checks
+    // the exact 2.999 / 3.000 boundary against the production hold logic.
+    private func finishEarlyRecordHold(_ hold: XCUIElement) {
+        hold.press(forDuration: 3.35)
+    }
+
     func testBedtimeNearEarlyNowWithoutWakeAnswer() {
         let hold = openBedtimeReview()
         XCTAssertTrue(hold.label.contains("Early"))
         captureDashboard("Early Dose 2 warning before the hold")
-        hold.press(forDuration: 3.0)
+        finishEarlyRecordHold(hold)
         let receipt = app.descendants(matching: .any)["tonight-record-feedback"].firstMatch
         XCTAssertTrue(receipt.waitForExistence(timeout: 4))
         XCTAssertTrue(receipt.label.contains("Early"))
@@ -1994,7 +2001,7 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(hold.isHittable)
         XCTAssertTrue(app.staticTexts["dose2-hold-interrupted"].waitForExistence(timeout: 2))
         captureDashboard("Early Dose 2 interrupted without saving")
-        hold.press(forDuration: 3.0)
+        finishEarlyRecordHold(hold)
         XCTAssertTrue(hold.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["night-outcome-open"].waitForExistence(timeout: 5))
         app.terminate()

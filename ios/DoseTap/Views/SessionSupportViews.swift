@@ -5,6 +5,14 @@ import DoseCore
 import UIKit
 #endif
 
+enum DoseReviewLifecycle {
+    // Both inactive and background can arrive during one lock. A save may
+    // finish between them. Keep its failure visible until explicitly closed.
+    static func dismissOnInactivity(saving: Bool, error: String?) -> Bool {
+        !saving && error == nil
+    }
+}
+
 struct FullSessionDetails: View {
     @ObservedObject var core: DoseTapCore
 
@@ -485,7 +493,7 @@ struct Dose2RecordConfirmationSheet: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("dose2-confirmation-expired-message")
                         Button("Close and Review Again") { dismiss() }
-                            .buttonStyle(.borderedProminent)
+                            .modifier(DoseReviewPrimaryAction())
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .accessibilityIdentifier("dose2-expired-close")
                     } else {
@@ -548,7 +556,7 @@ struct Dose2RecordConfirmationSheet: View {
                                 .multilineTextAlignment(.center)
                                 .frame(maxWidth: .infinity, minHeight: 44)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .modifier(DoseReviewPrimaryAction())
                         .accessibilityIdentifier("dose2-confirm-record")
                         .disabled(!canSubmitOrdinaryConfirm)
                     }
@@ -574,7 +582,7 @@ struct Dose2RecordConfirmationSheet: View {
         .onChange(of: scenePhase) { phase in
             if phase != .active {
                 coordinator.cancelDose2Confirmation(confirmation)
-                if !isSaving { dismiss() }
+                if DoseReviewLifecycle.dismissOnInactivity(saving: isSaving, error: errorMessage) { dismiss() }
             }
         }
     }
@@ -600,6 +608,7 @@ struct ExtraDoseRecordSheet: View {
                         Image(systemName: "exclamationmark.octagon.fill")
                             .font(.system(size: 52))
                             .foregroundColor(.red)
+                            .accessibilityHidden(true)
                         Text("Record Extra Dose Already Taken")
                             .font(.title2.bold())
                             .multilineTextAlignment(.center)
@@ -660,7 +669,7 @@ struct ExtraDoseRecordSheet: View {
         .onChange(of: scenePhase) { phase in
             if phase != .active {
                 coordinator.cancelExtraDoseConfirmation(confirmation)
-                if !isSaving { dismiss() }
+                if DoseReviewLifecycle.dismissOnInactivity(saving: isSaving, error: errorMessage) { dismiss() }
             }
         }
     }

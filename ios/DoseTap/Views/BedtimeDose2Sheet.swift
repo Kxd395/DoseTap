@@ -92,6 +92,11 @@ struct BedtimeDose2Sheet: View {
                     } else if review.skipOnly {
                         missedAction.buttonStyle(.borderedProminent).tint(.orange)
                     } else {
+                        if !valid {
+                            Text("Choose a Dose 2 time after Dose 1 and no later than now.")
+                                .font(.subheadline.bold())
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         DoseRecordHoldControl(entry: .dose2(label: label, actual: earlier)) { save(missed: false) }
                             .id(Selection(reviewID: review.id, earlier: earlier, wake: wake))
                             .disabled(!valid)
@@ -115,7 +120,7 @@ struct BedtimeDose2Sheet: View {
         .onChange(of: scenePhase) { phase in
             if phase != .active {
                 coordinator.cancelBedtimeDose2Review(review)
-                if !saving { dismiss() }
+                if DoseReviewLifecycle.dismissOnInactivity(saving: saving, error: error) { dismiss() }
             }
         }
     }
@@ -496,7 +501,7 @@ struct WorkTargetNotice: View {
         }
         .safeAreaInset(edge: .bottom) {
             Button("Save Wake Time") { save(working: true) }
-                .buttonStyle(.borderedProminent)
+                .modifier(DoseReviewPrimaryAction())
                 .controlSize(.large)
                 .padding()
         }

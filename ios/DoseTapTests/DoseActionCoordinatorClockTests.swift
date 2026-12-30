@@ -342,7 +342,9 @@ final class DoseActionCoordinatorClockTests: XCTestCase {
             guard case .blocked = await coordinator.confirmBedtimeDose2(review, occurrence: invalid) else { return XCTFail("Invalid time") }
         }
         let review = try XCTUnwrap(coordinator.prepareBedtimeDose2Review())
+        XCTAssertTrue(coordinator.isBedtimeReviewActive(review))
         coordinator.cancelDose2Confirmation()
+        XCTAssertFalse(coordinator.isBedtimeReviewActive(review))
         guard case .blocked = await coordinator.confirmBedtimeDose2(review) else { return XCTFail("Backgrounded") }
         let crossed = try XCTUnwrap(coordinator.prepareBedtimeDose2Review())
         dateProvider.advance(by: 30)
