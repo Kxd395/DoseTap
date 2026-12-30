@@ -494,10 +494,11 @@ struct Dose2RecordConfirmationSheet: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("dose2-confirmation-expired-message")
                         Button { dismiss() } label: {
-                            Text("Close and Review Again").foregroundStyle(.black)
+                            Text("Close and Review Again")
+                                .foregroundStyle(.black)
+                                .frame(maxWidth: .infinity, minHeight: 44)
                         }
                         .modifier(DoseReviewPrimaryAction())
-                        .frame(maxWidth: .infinity, minHeight: 44)
                         .accessibilityIdentifier("dose2-expired-close")
                     } else {
                         if case .outsideWindow(let timing, let selected) = earlierValidation {
@@ -583,6 +584,9 @@ struct Dose2RecordConfirmationSheet: View {
         }
         .tint(theme.currentTheme.reviewControlColor)
         .interactiveDismissDisabled(isSaving)
+        .onAppear {
+            if !isSaving && errorMessage == nil && isExpired { dismiss() }
+        }
         .onDisappear { coordinator.cancelDose2Confirmation(confirmation) }
         .onChange(of: scenePhase) { phase in
             if phase != .active {

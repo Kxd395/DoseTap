@@ -183,19 +183,42 @@ struct Dose2TimeChoice: View {
     @Binding var earlier: Date?
     var defaultEarlierLowerBound: Date? = nil
     @Environment(\.dynamicTypeSize) private var textSize
+    @EnvironmentObject private var theme: ThemeManager
 
-    private var timeOptions: some View {
-        Picker("Dose 2 taken at", selection: Binding(get: { earlier == nil }, set: { isNow in
+    private var recordingNow: Binding<Bool> {
+        Binding(get: { earlier == nil }, set: { isNow in
             let current = now()
             let minBound = defaultEarlierLowerBound.map { max(firstDose.addingTimeInterval(1), $0) }
                 ?? firstDose.addingTimeInterval(1)
             let earliest = min(current, minBound)
             earlier = isNow ? nil : max(earliest, current.addingTimeInterval(-600))
-        })) {
+        })
+    }
+
+    private var timeOptions: some View {
+        Picker("Dose 2 taken at", selection: recordingNow) {
             Text("Now").tag(true)
             Text("Earlier tonight").tag(false)
         }
         .labelsHidden()
+    }
+
+    // The native selected segment loses contrast under the Night Mode filter.
+    private func nightOption(_ title: LocalizedStringKey, isNow: Bool) -> some View {
+        let selected = recordingNow.wrappedValue == isNow
+        return Button {
+            if !selected { recordingNow.wrappedValue = isNow }
+        } label: {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .foregroundStyle(selected ? Color.black : Color.primary)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(selected ? Color.orange : .clear, in: RoundedRectangle(cornerRadius: 10))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     var body: some View {
@@ -204,6 +227,11 @@ struct Dose2TimeChoice: View {
         Section {
             if textSize.isAccessibilitySize {
                 timeOptions.pickerStyle(.inline)
+            } else if theme.currentTheme == .night {
+                HStack(spacing: 4) {
+                    nightOption("Now", isNow: true)
+                    nightOption("Earlier tonight", isNow: false)
+                }
             } else {
                 timeOptions.pickerStyle(.segmented)
             }

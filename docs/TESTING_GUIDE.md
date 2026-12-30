@@ -235,6 +235,9 @@ The UI runner requests 3.35 seconds for a full press because a requested
 3.0-second touch can arrive slightly short. DoseControlCopyTests checks
 the production elapsed-time comparison directly at 2.999 and 3.000 seconds.
 The app still requires three seconds.
+Rotate a large iPhone to landscape and back during Early review. Keep the
+selected wake answer and require a fresh uninterrupted hold. After retrying
+Dose 1 alarm setup, change to No alarm and verify the result on Tonight.
 Confirm an ordinary Dose 2 entry and check its receipt on Tonight. In the
 separate Extra Dose review, drag off the button and wait more than three
 seconds. Verify interruption, then use a fresh hold and check the extra

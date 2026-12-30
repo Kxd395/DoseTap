@@ -19,10 +19,15 @@ struct ContentView: View {
     @State private var isPreparingPageShare = false
     @State private var pageShareErrorMessage: String?
     @State private var isSidebarVisible: NavigationSplitViewVisibility = .automatic
+    @State private var recordingUsesSplitView: Bool?
     private let tabBarHeight: CGFloat = 64
 
-    /// `true` when running on iPad or in a regular-width environment (e.g. large iPhone landscape).
-    private var usesSplitView: Bool { horizontalSizeClass == .regular }
+    // Changing navigation containers destroys the presenting sheet's state.
+    // Adapt the contents on rotation, then switch containers after the result.
+    private var usesSplitView: Bool {
+        if urlRouter.selectedTab == .tonight, let recordingUsesSplitView { return recordingUsesSplitView }
+        return horizontalSizeClass == .regular
+    }
     private var core: DoseTapCore { container.core }
     private var doseCoordinator: DoseActionCoordinator { container.doseCoordinator }
     private var eventLogger: EventLogger { container.eventLogger }
@@ -51,6 +56,9 @@ struct ContentView: View {
         }
         .onChange(of: themeManager.currentTheme) { _ in
             themeManager.syncWindowInterfaceStyle()
+        }
+        .onChange(of: urlRouter.selectedTab) { tab in
+            if tab != .tonight { recordingUsesSplitView = nil }
         }
         .onReceive(sessionRepo.sessionDidChange) { _ in refreshNightAppearance() }
         .onReceive(appearanceClock) { _ in
@@ -146,7 +154,8 @@ struct ContentView: View {
     private func detailContent(for tab: AppTab) -> some View {
         switch tab {
         case .tonight:
-            LegacyTonightView(core: core, eventLogger: eventLogger, undoState: undoState, coordinator: doseCoordinator)
+            LegacyTonightView(core: core, eventLogger: eventLogger, undoState: undoState, coordinator: doseCoordinator,
+                              recordingUsesSplitView: $recordingUsesSplitView)
                 .environmentObject(themeManager)
                 .environmentObject(undoState)
         case .timeline:
@@ -174,7 +183,8 @@ struct ContentView: View {
             TabView(selection: $urlRouter.selectedTab) {
                 ZStack {
                     Color.clear
-                    LegacyTonightView(core: core, eventLogger: eventLogger, undoState: undoState, coordinator: doseCoordinator)
+                    LegacyTonightView(core: core, eventLogger: eventLogger, undoState: undoState, coordinator: doseCoordinator,
+                                      recordingUsesSplitView: $recordingUsesSplitView)
                         .environmentObject(themeManager)
                         .environmentObject(undoState)
                 }

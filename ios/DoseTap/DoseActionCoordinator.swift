@@ -1904,6 +1904,7 @@ struct DoseCompletionCleanupBanner: View {
                 .accessibilityIdentifier("tonight-completion-cleanup-message")
             Button(notice.isRetrying ? "Checking reminders…" : "Retry reminder check", action: onRetry)
                 .buttonStyle(.bordered)
+                .tint(theme.reviewControlColor)
                 .disabled(notice.isRetrying)
                 .accessibilityIdentifier("tonight-retry-completion-cleanup")
                 .accessibilityHint("Rechecks the saved session and retries cancelling Dose 2 reminders without recording another dose.")

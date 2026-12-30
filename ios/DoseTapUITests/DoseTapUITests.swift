@@ -1815,7 +1815,19 @@ final class DoseTapUITests: XCTestCase {
         let retry = app.buttons["dose1-retry-alarm"]
         revealDose1(retry); retry.tap()
         XCTAssertTrue(app.staticTexts["dose1-saved-result"].exists)
+        let change = app.buttons["dose1-change-alarm"]
+        revealDose1(change); change.tap()
+        let noAlarm = app.buttons["dose1-no-alarm"]
+        for _ in 0..<4 where !noAlarm.isHittable { app.swipeDown() }
+        XCTAssertTrue(noAlarm.waitForExistence(timeout: 5))
+        noAlarm.tap()
+        revealDose1(retry); retry.tap()
+        XCTAssertTrue(app.staticTexts["dose1-no-alarm-result"].waitForExistence(timeout: 10))
         app.buttons["dose1-close-review"].tap()
+        let receipt = app.descendants(matching: .any)["tonight-record-feedback"].firstMatch
+        XCTAssertTrue(receipt.waitForExistence(timeout: 4))
+        XCTAssertTrue(receipt.label.contains("No Dose 2 alarm"), "Use the updated reminder result on Tonight")
+        XCTAssertFalse(receipt.label.contains("alarm needs attention"))
         app.terminate()
         app.launchArguments.removeAll { $0.hasPrefix("--uitesting-dose1-review") || $0 == "--uitesting-auto-night-reset" }
         app.launchArguments.append("--uitesting-layout"); launchApp()
@@ -1999,6 +2011,18 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertTrue(hold.label.contains("Early"))
         XCTAssertTrue(hold.label.contains("Now"))
         app.buttons["dose2-wake-alarm"].tap()
+        XCUIDevice.shared.orientation = .landscapeRight
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let landscape = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            self.app.frame.width > self.app.frame.height && hold.exists
+        }, object: app)
+        wait(for: [landscape], timeout: 10)
+        XCUIDevice.shared.orientation = .portrait
+        let portrait = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            self.app.frame.width < self.app.frame.height && hold.isHittable
+        }, object: app)
+        wait(for: [portrait], timeout: 10)
+        XCTAssertEqual(app.buttons["dose2-wake-alarm"].value as? String, "Selected")
         hold.press(forDuration: 2.5)
         XCTAssertTrue(hold.isHittable)
         XCTAssertTrue(app.staticTexts["dose2-hold-interrupted"].waitForExistence(timeout: 2))

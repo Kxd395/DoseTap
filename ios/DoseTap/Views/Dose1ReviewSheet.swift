@@ -295,6 +295,16 @@ struct Dose1ReviewSheet: View {
             case .blocked(let detail): message = detail; alarmVerified = false
             case .needsConfirm: message = "Review tonight before changing the alarm."
             }
+            // Replace the queued receipt with the latest alarm outcome. A retry
+            // here never writes Dose 1 again, even if scheduling was unsuccessful.
+            switch result {
+            case .success, .attentionRequired, .blocked:
+                onCommitted(result)
+            case .retryRequired(let detail):
+                onCommitted(.attentionRequired(message: detail))
+            case .needsConfirm:
+                onCommitted(.blocked(reason: "Review tonight before changing the alarm."))
+            }
         }
     }
 }

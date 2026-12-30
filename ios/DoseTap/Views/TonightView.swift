@@ -202,6 +202,7 @@ struct LegacyTonightView: View {
     @State private var showEditTonightDoses = false
     @State private var overrideFeedback: DoseActionFeedback?
     @State private var receiptID = UUID()
+    @Binding private var recordingUsesSplitView: Bool?
     @State private var incompleteSessionDate: String? = nil
     @State private var showIncompleteCheckIn = false
     @State private var preSleepLog: StoredPreSleepLog? = nil
@@ -217,12 +218,14 @@ struct LegacyTonightView: View {
         eventLogger: EventLogger,
         undoState: UndoStateManager,
         coordinator: DoseActionCoordinator,
+        recordingUsesSplitView: Binding<Bool?> = .constant(nil),
         sessionRepo: SessionRepository? = nil
     ) {
         self.core = core
         self.eventLogger = eventLogger
         self.undoState = undoState
         self.coordinator = coordinator
+        self._recordingUsesSplitView = recordingUsesSplitView
         self._sessionRepo = ObservedObject(wrappedValue: sessionRepo ?? .shared)
     }
 
@@ -243,6 +246,9 @@ struct LegacyTonightView: View {
             } else {
                 NavigationStack { tonightContent }
             }
+        }
+        .onChange(of: presentingReview || overrideFeedback != nil) { reviewing in
+            recordingUsesSplitView = reviewing ? isInSplitView : nil
         }
         .sheet(item: $dose1Review) { review in
             Dose1ReviewSheet(review: review, coordinator: coordinator, onCommitted: handleOverrideActionResult)
@@ -291,11 +297,13 @@ struct LegacyTonightView: View {
         }
     }
 
+    private var presentingReview: Bool {
+        dose1Review != nil || dose2Confirmation != nil || deferredBedtimeReview != nil ||
+            bedtimeReview != nil || extraDoseConfirmation != nil || showEditTonightDoses
+    }
+
     private var visibleReceiptID: UUID? {
-        guard scenePhase == .active, dose1Review == nil, dose2Confirmation == nil,
-              deferredBedtimeReview == nil, bedtimeReview == nil,
-              extraDoseConfirmation == nil, !showEditTonightDoses else { return nil }
-        return receiptID
+        scenePhase == .active && !presentingReview ? receiptID : nil
     }
 
     @ViewBuilder private var recordingReceipt: some View {
@@ -421,6 +429,15 @@ struct LegacyTonightView: View {
         }
     }
 
+    private var reloadTonight: some View {
+        Button { sessionRepo.refreshForTimeChange() } label: {
+            Text("Reload Tonight").foregroundStyle(.black)
+        }
+        .modifier(DoseReviewPrimaryAction())
+        .controlSize(.large)
+        .accessibilityIdentifier("tonight-retry-evidence")
+    }
+
     private var readFailureContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -429,10 +446,7 @@ struct LegacyTonightView: View {
                     .font(.title2.bold())
                     .accessibilityAddTraits(.isHeader)
                 Text("Your medication records couldn’t be read. Unlock your phone and retry before relying on the dose status or reminders.")
-                Button("Reload Tonight") { sessionRepo.refreshForTimeChange() }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .accessibilityIdentifier("tonight-retry-evidence")
+                reloadTonight
             }
             .padding()
         }
@@ -448,10 +462,7 @@ struct LegacyTonightView: View {
                     .font(.title2.bold())
                     .accessibilityAddTraits(.isHeader)
                 Text("History already has medication information for tonight. Review that night before starting another record.")
-                Button("Reload Tonight") { sessionRepo.refreshForTimeChange() }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .accessibilityIdentifier("tonight-retry-evidence")
+                reloadTonight
             }
             .padding()
             otherRecordButtons
@@ -625,6 +636,7 @@ struct LegacyTonightView: View {
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.bordered)
+                .tint(themeManager.currentTheme.reviewControlColor)
                 .padding(.horizontal)
                 .padding(.top, 8)
                 .accessibilityIdentifier("tonight-edit-doses")
