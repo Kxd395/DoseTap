@@ -253,6 +253,7 @@ jobs:
   xcode-tests:
     name: Xcode simulator tests
     runs-on: macos-latest
+    timeout-minutes: 90
     needs: [ssot-lint, app-version-check]
     steps:
       - name: Checkout
@@ -340,6 +341,9 @@ jobs:
               -destination "$DESTINATION" \
               -derivedDataPath "$DERIVED_DATA" \
               -parallel-testing-enabled NO \
+              -test-timeouts-enabled YES \
+              -default-test-execution-time-allowance 120 \
+              -maximum-test-execution-time-allowance 240 \
               CODE_SIGNING_ALLOWED=NO \
               CODE_SIGN_IDENTITY="" \
               DEVELOPMENT_TEAM="" \

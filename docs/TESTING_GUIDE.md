@@ -75,6 +75,10 @@ xcodebuild test \
 
 Use a destination that exists on the machine running the test. Do not change product behavior merely to accommodate a missing simulator runtime.
 
+The hosted DoseTap scheme runs its unit tests serially with XCTest timeouts enabled. The default allowance is 120 seconds per test, the maximum is 240 seconds, and the job limit is 90 minutes. A timeout fails the check.
+
+For dose clock tests, inject both alarm and notification clients and use an isolated defaults suite. Disabling notifications leaves AlarmKit authorization independent. A shared alarm service can wait for a permission prompt on a fresh runner or schedule a real simulator alarm on an authorized one. Verify the wake deadline on the injected client using the simulated dose time. Keep physical alarm delivery checks separate.
+
 Key app suites currently include storage integration, medication transaction failure injection, session repository behavior, export, Apple Health and API adapters, notifications and timeline, UI state, URL routing, and WHOOP decoding. Discover exact file names rather than copying an old list.
 
 UI launches must explicitly select their content-size category. The main UI
