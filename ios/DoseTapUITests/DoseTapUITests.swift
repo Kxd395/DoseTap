@@ -1471,8 +1471,10 @@ final class DoseTapUITests: XCTestCase {
         let foodEditor = app.textViews["pre-last-food-notes"].firstMatch
         let foodInput = foodNotes.exists ? foodNotes : foodEditor
         reveal(foodInput)
-        app.buttons["pre-last-food-kind"].tap()
-        app.buttons["Meal"].tap()
+        let foodKind = app.buttons["pre-last-food-kind"]
+        foodKind.tap()
+        app.tapVisibleMenuRow("Meal")
+        XCTAssertTrue("\(foodKind.label) \(foodKind.value ?? "")".contains("Meal"))
         app.segmentedControls["pre-last-food-fat"].buttons["Yes"].tap()
         foodInput.tap(); foodInput.typeText("Fried chicken and fries")
         captureDashboard("Last food with high-fat answer in pre-sleep history")
@@ -1518,7 +1520,6 @@ final class DoseTapUITests: XCTestCase {
         XCTAssertEqual(app.buttons["pre-sleeping-arrangement"].value as? String, "Partner in the same bed", "Morning correction must not change the plan")
         reveal(foodInput)
         XCTAssertEqual(foodInput.value as? String, "Fried chicken and fries")
-        let foodKind = app.buttons["pre-last-food-kind"]
         XCTAssertTrue("\(foodKind.label) \(foodKind.value ?? "")".contains("Meal"))
         XCTAssertTrue(app.segmentedControls["pre-last-food-fat"].buttons["Yes"].isSelected)
         captureDashboard("Last food restored after restart in History")
@@ -2871,6 +2872,30 @@ final class DoseTapUITests: XCTestCase {
         }
     }
 
+    // Hosted simulators can miss XCTest's brief touch even with the control
+    // fully visible. Send one deliberate press and verify its effect. Retrying
+    // a toggle could undo the change, and pressing Save twice could mask a failure.
+    private func setWeeklySwitch(_ control: XCUIElement, to on: Bool,
+                                 file: StaticString = #filePath, line: UInt = #line) {
+        let expected = on ? "1" : "0"
+        guard control.value as? String != expected else { return }
+        XCTAssertTrue(control.isEnabled, file: file, line: line)
+        control.coordinate(withNormalizedOffset: .init(dx: 0.9, dy: 0.5)).press(forDuration: 0.18)
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: control)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed,
+                       "Expected \(control.identifier) to change to \(expected)", file: file, line: line)
+    }
+
+    private func saveWeeklySchedule(file: StaticString = #filePath, line: UInt = #line) {
+        let save = app.buttons["weekly-save"]
+        XCTAssertTrue(save.isEnabled, file: file, line: line)
+        XCTAssertTrue(save.isHittable, file: file, line: line)
+        save.press(forDuration: 0.18)
+        let receipt = app.alerts["Schedule saved"]
+        XCTAssertTrue(receipt.waitForExistence(timeout: 10), "No schedule save confirmation", file: file, line: line)
+        receipt.buttons["OK"].tap()
+    }
+
     func testWeeklyScheduleSaveReopen() { weeklyScheduleJourney() }
     func testWeeklyScheduleLargeText() { weeklyScheduleJourney() }
     private func weeklyScheduleJourney() {
@@ -2908,8 +2933,7 @@ final class DoseTapUITests: XCTestCase {
         }
         func set(_ id: String, _ on: Bool, down: Bool = false) {
             let control = app.switches[id]; reveal(control, down: down)
-            if (control.value as? String == "1") != on { control.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
-            XCTAssertEqual(control.value as? String, on ? "1" : "0")
+            setWeeklySwitch(control, to: on)
         }
         open()
         set("weekly-work-known", false); set("weekly-work-known", true)
@@ -2922,9 +2946,7 @@ final class DoseTapUITests: XCTestCase {
         goToWeeklyDay("Thursday")
         set("weekly-work-5", true)
         captureDashboard("Weekly schedule independent work and wake controls")
-        let save = app.buttons["weekly-save"]
-        XCTAssertTrue(save.isEnabled); XCTAssertTrue(save.isHittable); save.tap()
-        XCTAssertTrue(app.alerts["Schedule saved"].waitForExistence(timeout: 5)); app.alerts.buttons["OK"].tap()
+        saveWeeklySchedule()
         app.terminate(); launchApp(); open()
         goToWeeklyDay("Monday")
         let monday = app.switches["weekly-required-2"]; reveal(monday)
@@ -4373,9 +4395,7 @@ extension DoseTapUITests {
         func enable(_ identifier: String) {
             let toggle = app.switches[identifier]
             reveal(toggle)
-            if toggle.value as? String != "1" { toggle.coordinate(withNormalizedOffset: .init(dx: 0.9, dy: 0.5)).tap() }
-            let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == '1'"), object: toggle)
-            XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 4), .completed, identifier)
+            setWeeklySwitch(toggle, to: true)
         }
         func press(_ identifier: String) {
             let button = app.buttons[identifier].firstMatch
@@ -4415,9 +4435,7 @@ extension DoseTapUITests {
             }
         }
         captureDashboard("Morning work schedule opt-in")
-        app.buttons["weekly-save"].tap()
-        XCTAssertTrue(app.alerts["Schedule saved"].waitForExistence(timeout: 5))
-        app.alerts.buttons["OK"].tap()
+        saveWeeklySchedule()
         app.terminate()
         launchApp()
         XCTAssertTrue(finish.waitForExistence(timeout: 12))
